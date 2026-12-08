@@ -122,6 +122,13 @@ enum ActivityFormat {
         let total = Int(interval)
         return String(format: "%d:%02d", total / 60, total % 60)
     }
+
+    /// 请求体大小：1 KB 以下用字节，之上依次退化为 KB / MB。
+    static func bytes(_ value: Int) -> String {
+        if value < 1024 { return "\(value) B" }
+        if value < 1024 * 1024 { return String(format: "%.1f KB", Double(value) / 1024) }
+        return String(format: "%.1f MB", Double(value) / (1024 * 1024))
+    }
 }
 
 /// 一次上游尝试（已脱敏，不含正文 / 凭据）。
@@ -207,6 +214,8 @@ struct ActivityRowModel: Identifiable, Equatable {
     var didFallback: Bool = false
     var tokens: UsageTokens = UsageTokens()
     var performance: UsagePerformance? = nil
+    /// 入站请求形状（字节数/消息条数/推理块数）；无数据时不显示。
+    var requestShape: RequestShape? = nil
     var failureReason: String? = nil
     var statusCode: Int? = nil
     var outcome: String? = nil
@@ -339,6 +348,17 @@ struct ActivityRowModel: Identifiable, Equatable {
         return "第 \(missing.map(String.init).joined(separator: "、")) 次尝试未报告用量；表中 token 来自第 \(selected) 次尝试。"
     }
 
+    /// 请求形状一行：字节数 + 可选的消息条数 / 推理块数（0 明确写「无推理块」）。
+    private var requestShapeLine: String? {
+        guard let shape = requestShape else { return nil }
+        var parts = ["请求 \(ActivityFormat.bytes(shape.bodyBytes))"]
+        if let count = shape.messageCount { parts.append("\(count) 条消息") }
+        if let blocks = shape.reasoningBlocks {
+            parts.append(blocks == 0 ? "无推理块" : "\(blocks) 个推理块")
+        }
+        return parts.joined(separator: " · ")
+    }
+
     /// 展开详情文本行；只陈述已观测字段，未报告的不出现。
     var detailLines: [String] {
         if isAttemptRow { return attemptDetailLines }
@@ -387,6 +407,7 @@ struct ActivityRowModel: Identifiable, Equatable {
         if phase == .failed, tokens.input == nil, tokens.output == nil {
             lines.append("未收到上游用量报告。")
         }
+        if let shapeLine = requestShapeLine { lines.append(shapeLine) }
         return lines
     }
 
@@ -428,6 +449,7 @@ struct ActivityRowModel: Identifiable, Equatable {
         if tokens.input == nil, tokens.output == nil, !phase.isActive {
             lines.append("本次尝试未收到上游用量报告。")
         }
+        if let shapeLine = requestShapeLine { lines.append(shapeLine) }
         return lines
     }
 
@@ -806,6 +828,7 @@ extension ActivityRowModel {
             didFallback: !request.fallbacks.isEmpty || request.attempts.count > 1,
             tokens: request.tokens,
             performance: request.performance,
+            requestShape: request.requestShape,
             failureReason: request.failureReason,
             statusCode: request.statusCode,
             outcome: request.outcome,
@@ -855,6 +878,7 @@ extension ActivityRowModel {
                 didFallback: false,
                 tokens: attempt.tokens,
                 performance: attempt.performance,
+                requestShape: request.requestShape,
                 failureReason: attempt.reason,
                 statusCode: attempt.statusCode,
                 outcome: attempt.outcome.rawValue,

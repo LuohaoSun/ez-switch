@@ -316,7 +316,8 @@ struct TableRowLayout: Layout {
         }
     }
 
-    private func resolvedWidths(total: CGFloat, count: Int) -> [CGFloat] {
+    /// 解出每列宽度。权重为 0 的列锁在最小宽度（定宽列）；对测试开放，便于直接断言列宽。
+    func resolvedWidths(total: CGFloat, count: Int) -> [CGFloat] {
         guard count > 0 else { return [] }
         let available = max(0, total - spacing * CGFloat(count - 1))
         var widths = [CGFloat](repeating: 0, count: count)

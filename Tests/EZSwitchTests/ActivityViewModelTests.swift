@@ -353,93 +353,111 @@ struct ActivityViewModelTests {
         #expect(model.isRowHighlighted(second))
     }
 
-    // MARK: - 表列宽自适应
+    // MARK: - 表列宽
 
-    @Test("窄窗口下 API 类型 / 路由 / 上游模型三列各自独立，不合并")
-    func columnsKeepThreeDistinctWidths() {
-        let narrow = ActivityColumns(width: 420)
-        #expect(narrow.apiWidth > 0)
-        #expect(narrow.routeWidth > 0)
-        #expect(narrow.upstreamWidth > 0)
-        #expect(!narrow.showTime)
-        #expect(!narrow.showElapsed)
-        #expect(!narrow.showTTFT)
-        #expect(!narrow.showTPS)
-        #expect(narrow.ttftWidth == 0)
-        #expect(narrow.tpsIncludingWidth == 0)
-
-        // TTFT 宽度可控，与「耗时」同档出现；TPS 更占宽度，等窗口更大再显示。
-        let medium = ActivityColumns(width: 900)
-        #expect(medium.showTime)
-        #expect(medium.showElapsed)
-        #expect(medium.showTTFT)
-        #expect(!medium.showTPS)
-        #expect(medium.ttftWidth > 0)
-        #expect(medium.tpsIncludingWidth == 0)
-
-        let wide = ActivityColumns(width: 1000)
-        #expect(wide.showTime)
-        #expect(wide.showElapsed)
-        #expect(wide.showTTFT)
-        #expect(wide.showTPS)
-        #expect(wide.ttftWidth > 0)
-        #expect(wide.tpsIncludingWidth > 0)
-        #expect(wide.apiWidth >= narrow.apiWidth)
-        #expect(wide.routeWidth >= narrow.routeWidth)
-        #expect(wide.upstreamWidth >= narrow.upstreamWidth)
-
-        // 时间 / API / 路由是短标签，保持定宽：更宽的窗口不把它们撑大。
-        let extraWide = ActivityColumns(width: 1400)
-        #expect(extraWide.routeWidth == wide.routeWidth)
-        #expect(extraWide.apiWidth == wide.apiWidth)
+    /// 表头与数据行各有 11 个子视图，必须与列规格的列数一致，否则整行错位。
+    @Test("列规格每列都有最小宽度与权重")
+    func columnSpecIsConsistent() {
+        let layout = ActivityColumns.layout
+        #expect(layout.minWidths.count == 11)
+        #expect(layout.weights.count == layout.minWidths.count)
+        // 只有路由、上游模型两个文本列参与伸展，其余全部是定宽列。
+        let flexible = layout.weights.enumerated().filter { $0.element > 0 }.map(\.offset)
+        #expect(flexible == [3, 4])
     }
 
-    /// 剩余宽度按权重摊给能吃的列，不让「上游模型」一列独吞：
-    /// 宽窗口下上游模型仍是最宽的一列，但不再是「吃掉全部剩宽、右侧数字列挤成一条」。
-    @Test("宽窗口下剩余宽度按权重分配，上游模型不独吞")
-    func columnsShareSurplusByWeight() {
-        let wide = ActivityColumns(width: 1400)
-        #expect(wide.upstreamWidth > wide.tokenWidth)
-        #expect(wide.upstreamWidth > wide.statusWidth)
-        #expect(wide.upstreamWidth > wide.ttftWidth)
-        // 数字列随窗口一起变宽，而不是固定在最小宽度上。
-        let normal = ActivityColumns(width: 900)
-        #expect(wide.tokenWidth > normal.tokenWidth)
-        #expect(wide.ttftWidth >= normal.ttftWidth)
-        // 输入 / 输出共用同一宽度，两列数值才对得齐。
-        #expect(wide.tokenWidth == ActivityColumns(width: 1400).tokenWidth)
-    }
-
-    /// 所有列宽 + 间隔 + leading 不能超过可用宽度：否则列会被 SwiftUI 二次压缩，
-    /// 表头与行又会错位（这正是之前「滚动条吃掉宽度就错位」的根因）。
-    /// 极宽窗口下允许右侧留白（各列触顶后不再伸展），但不能溢出。
-    @Test("各档窗口下总列宽不超可用宽度")
-    func columnsFitAvailableWidth() {
-        for width: CGFloat in [420, 600, 720, 820, 900, 960, 1000, 1120, 1400, 1920] {
-            let c = ActivityColumns(width: width)
-            let views = 2 + (c.showTime ? 1 : 0)
-                + (c.showTTFT ? 1 : 0) + (c.showElapsed ? 1 : 0) + (c.showTPS ? 1 : 0)
-            var total = c.leading + c.apiWidth + c.routeWidth + c.upstreamWidth
-                + c.statusWidth + c.tokenWidth * 2
-                + c.ttftWidth + c.elapsedWidth + c.tpsIncludingWidth + c.timeWidth
-            total += CGFloat(views - 1) * c.spacing
-            #expect(total <= width + 0.5, "宽 \(width) 时总列宽 \(total) 溢出")
+    /// 宽窗口：定宽列保持规格宽度，余量全部进入路由 / 上游模型，整行恰好铺满。
+    @Test("余量只进入路由与上游模型，定宽列不变")
+    func surplusGoesToTextColumns() {
+        let layout = ActivityColumns.layout
+        let mins = layout.minWidths
+        for total: CGFloat in [ActivityColumns.minContentWidth + 40, 850, 1136, 1600] {
+            let widths = layout.resolvedWidths(total: total, count: mins.count)
+            for (index, weight) in layout.weights.enumerated() where weight == 0 {
+                #expect(widths[index] == mins[index], "宽 \(total) 时定宽列 \(index) 被改动")
+            }
+            #expect(widths[3] >= mins[3] && widths[4] >= mins[4])
+            // 上游模型权重更高，分到的余量更多。
+            #expect(widths[4] > widths[3])
+            let sum = widths.reduce(0, +) + layout.spacing * CGFloat(widths.count - 1)
+            #expect(abs(sum - total) < 0.5, "宽 \(total) 时整行没有铺满：\(sum)")
         }
     }
 
-    /// 数字列触顶后不再变宽：宽窗口的余量归上游模型，避免右侧数字列被拉成一条散开的空档。
-    @Test("数字列有上限，宽窗口余量归上游模型")
-    func numericColumnsAreCapped() {
-        let wide = ActivityColumns(width: 1400)
-        let extraWide = ActivityColumns(width: 1920)
-        #expect(wide.tokenWidth <= 84.5)
-        #expect(extraWide.tokenWidth <= 84.5)
-        #expect(extraWide.ttftWidth <= 84.5)
-        #expect(extraWide.statusWidth <= 96.5)
-        #expect(extraWide.tpsIncludingWidth <= 104.5)
-        #expect(extraWide.upstreamWidth <= 512.5)
+    /// 最小内容宽度刚好放下全部列：文本列落在各自最小宽度，不再被压缩。
+    @Test("最小内容宽度刚好放得下全部列")
+    func minimumContentWidthFitsExactly() {
+        let layout = ActivityColumns.layout
+        let widths = layout.resolvedWidths(total: ActivityColumns.minContentWidth,
+                                           count: layout.minWidths.count)
+        #expect(widths == layout.minWidths)
     }
 
+    /// 设置窗口最小 1000、侧栏最宽 250（`SettingsView` / `NativeSettingsSplit` 的字面量）时，
+    /// 详情区仍必须放得下请求表；否则右侧的 TTFT / 耗时 / TPS 会被卡片裁掉。
+    @Test("设置窗口最窄时请求表仍放得下")
+    func requestTableFitsInSmallestSettingsWindow() {
+        let smallestDetail: CGFloat = 1000 - 250 - 1
+        #expect(smallestDetail >= LogWindowView.minimumWidth,
+                "活动页最小宽度 \(LogWindowView.minimumWidth) 超过设置窗口最窄时的详情区 \(smallestDetail)")
+    }
+
+    /// 每个定宽列都放得下最坏情况的内容——「数字折行 / 被截断」这类问题的回归防线。
+    /// 用与视图相同的字体量取真实渲染宽度，所以改字号或改列宽时这里会第一时间报警。
+    @Test("定宽列放得下最坏内容")
+    func fixedColumnsFitWorstCaseContent() {
+        func measured<V: View>(_ view: V) -> CGFloat {
+            NSHostingController(rootView: view.fixedSize())
+                .sizeThatFits(in: CGSize(width: 10_000, height: 10_000)).width
+        }
+        func number(_ text: String) -> CGFloat {
+            measured(Text(text).font(ActivityTypeScale.number).monospacedDigit())
+        }
+        func widest(_ values: [CGFloat]) -> CGFloat { values.max() ?? 0 }
+
+        #expect(number("23:59:59") <= ActivityColumns.time, "时间列放不下")
+        #expect(widest([ActivityFormat.tokenCell(888_888), ActivityFormat.tokenCell(1_234_567)].map(number))
+                <= ActivityColumns.tokens, "输入 / 输出列放不下")
+        #expect(widest([ActivityFormat.ttft(999), ActivityFormat.ttft(99_900),
+                        ActivityFormat.ttft(123_400)].map(number))
+                <= ActivityColumns.ttft, "TTFT 列放不下")
+        #expect(widest([ActivityFormat.elapsed(ms: 59_900),
+                        ActivityFormat.elapsed(ms: (123 * 60 + 45) * 1000)].map(number))
+                <= ActivityColumns.elapsed, "耗时列放不下")
+        #expect(widest([ActivityFormat.rate(886.4), ActivityFormat.rate(1234.5)].map(number))
+                <= ActivityColumns.tps, "TPS 列放不下")
+
+        // 状态胶囊：取全部阶段与常见回退写法的真实 statusText，含左右内边距。
+        let statuses = [
+            row(phase: .inFlight), row(phase: .receiving),
+            row(phase: .succeeded), row(phase: .succeeded, didFallback: true),
+            row(phase: .failed), row(phase: .cancelled),
+            row(phase: .fallenBack, statusCode: 429, attemptResult: .httpError),
+            row(phase: .fallenBack, statusCode: 504, attemptResult: .httpError),
+            row(phase: .fallenBack, attemptResult: .networkError),
+            row(phase: .fallenBack, attemptResult: .streamError),
+        ].map(\.statusText)
+        let pill = widest(statuses.map { measured(Text($0).font(ActivityTypeScale.pill)) })
+            + ActivityColumns.statusPillInset * 2
+        #expect(pill <= ActivityColumns.status, "状态胶囊 \(pill) 放不下")
+
+        let badge = widest(ActivityProtocolKind.allCases.map {
+            measured(Text($0.badgeTitle).font(ActivityTypeScale.badge))
+        }) + ActivityColumns.badgeInset * 2
+        #expect(badge <= ActivityColumns.api, "协议徽标 \(badge) 放不下")
+
+        // 表头文字同样不能被挤。
+        let headers: [(String, CGFloat)] = [
+            ("时间", ActivityColumns.time), ("API 类型", ActivityColumns.api),
+            ("状态", ActivityColumns.status), ("输入", ActivityColumns.tokens),
+            ("输出", ActivityColumns.tokens), ("TTFT", ActivityColumns.ttft),
+            ("耗时", ActivityColumns.elapsed), ("TPS", ActivityColumns.tps),
+        ]
+        for (title, column) in headers {
+            #expect(measured(Text(title).font(ActivityTypeScale.cell)) <= column,
+                    "表头「\(title)」放不下")
+        }
+    }
 
     // MARK: - 请求级性能明细
 

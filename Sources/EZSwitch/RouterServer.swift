@@ -273,12 +273,17 @@ enum RequestProcessor {
         // countTokens 不做用量/性能记账，也不改首选与冷却。
         let account = !isCountTokens
 
-        // 3. body 里的 model（= fake model id）。Gemini 的 model 在路径里，不解析 body。
+        // 3. body 里的 model（= fake model id）。Gemini 的 model 在路径里，不取 body 字段；
+        // 但两种协议都尽量解析 body 以统计请求形状。Gemini 超限（多为内联图片）只记字节数。
         let bodyData = body.getBytes(at: body.readerIndex, length: body.readableBytes).map { Data($0) } ?? Data()
-        if !isGemini {
-            let parsed: Any? = try? JSONSerialization.jsonObject(with: bodyData)
-            requested = (parsed as? [String: Any])?["model"] as? String
+        var parsedBody: [String: Any]?
+        if !isGemini || bodyData.count <= RequestShape.geminiParseLimit {
+            parsedBody = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
         }
+        if !isGemini {
+            requested = parsedBody?["model"] as? String
+        }
+        let shape = RequestShape.inspect(endpoint: endpoint, parsed: parsedBody, bodyBytes: bodyData.count)
 
         // 请求开始时的权威代次快照：完成成功时若代次已变（手动选择或更晚的一次成功），
         // 迟到的完成不得覆盖新的首选。
@@ -290,7 +295,7 @@ enum RequestProcessor {
                 Log.shared.log("502 [\(endpoint.rawValue)] model=\(req) 未绑定可用远端")
                 let message = "model '\(req)' has no usable remote (bind one via menu bar)"
                 recordEarlyFailure(activityStore, requested: req, endpoint: endpoint, method: head.method,
-                                   status: 502, reason: "no usable remote")
+                                   status: 502, reason: "no usable remote", shape: shape)
                 if isGemini {
                     await writeGeminiError(channel: channel, status: 502, message: message)
                 } else {
@@ -304,7 +309,7 @@ enum RequestProcessor {
                 Log.shared.log("404 [\(endpoint.rawValue)] unknown model=\(requested ?? "(nil)") known=\(known)")
                 let message = "unknown model id '\(requested ?? "")'"
                 recordEarlyFailure(activityStore, requested: requested, endpoint: endpoint, method: head.method,
-                                   status: 404, reason: "unknown model")
+                                   status: 404, reason: "unknown model", shape: shape)
                 if isGemini {
                     await writeGeminiError(channel: channel, status: 404, message: message)
                 } else {
@@ -328,7 +333,8 @@ enum RequestProcessor {
             Log.shared.log("502 [\(endpoint.rawValue)] model=\(fake.fakeModelID) 无可用上游")
             recordEarlyFailure(activityStore, requested: fake.fakeModelID, endpoint: endpoint,
                                method: head.method, status: 502,
-                               reason: unbound ? "no usable remote" : "no candidate supports endpoint")
+                               reason: unbound ? "no usable remote" : "no candidate supports endpoint",
+                               shape: shape)
             if isGemini {
                 await writeGeminiError(channel: channel, status: 502, message: message)
             } else {
@@ -352,7 +358,8 @@ enum RequestProcessor {
         let activity = ActivityTracker(store: activityStore, requestID: requestID,
                                        route: fake.fakeModelID,
                                        routeName: fake.displayName.isEmpty ? fake.fakeModelID : fake.displayName,
-                                       endpoint: endpoint.rawValue, method: head.method.rawValue)
+                                       endpoint: endpoint.rawValue, method: head.method.rawValue,
+                                       shape: shape)
         defer { activity.finishIfNeeded() }
         activity.start(at: requestStarted)
         var headWritten = false
@@ -423,7 +430,7 @@ enum RequestProcessor {
                                       fake: fake, remote: remote, endpoint: endpoint,
                                       attempt: attempt, status: status, outcome: "httpError",
                                       started: attemptStarted, tokens: upstream.usage?.tokens,
-                                      performance: upstream.performance?.performance)
+                                      performance: upstream.performance?.performance, shape: shape)
                     }
                     // 一旦这条链上出现过认证失败，就不把最终成功的备录取为新首选。
                     suppressPreferred = suppressPreferred || FallbackPolicy.isCredentialFailure(status)
@@ -460,7 +467,7 @@ enum RequestProcessor {
                         recordAttempt(recordUsage, requestID: requestID, timestamp: requestStarted,
                                       fake: fake, remote: remote, endpoint: endpoint,
                                       attempt: attempt, status: nil, outcome: "cancelled",
-                                      started: attemptStarted, tokens: nil, performance: nil)
+                                      started: attemptStarted, tokens: nil, performance: nil, shape: shape)
                     }
                     activity.finishAttempt(attempt: attempt, outcome: .cancelled, statusCode: nil,
                                            reason: nil, tokens: UsageTokens(), performance: nil)
@@ -479,7 +486,7 @@ enum RequestProcessor {
                     recordAttempt(recordUsage, requestID: requestID, timestamp: requestStarted,
                                   fake: fake, remote: remote, endpoint: endpoint,
                                   attempt: attempt, status: nil, outcome: "networkError",
-                                  started: attemptStarted, tokens: nil, performance: nil)
+                                  started: attemptStarted, tokens: nil, performance: nil, shape: shape)
                     // 仅当确实还有下一个候选要开始时，才留下回退事件。
                     if index + 1 < compatible.count {
                         pendingFallback = (from: remote.routeLabel,
@@ -631,7 +638,7 @@ enum RequestProcessor {
                           fake: fake, remote: remote, endpoint: endpoint,
                           attempt: selectedAttempt, status: upstream.response.statusCode, outcome: outcome,
                           started: selectedStarted, tokens: upstream.usage?.tokens,
-                          performance: upstream.performance?.performance)
+                          performance: upstream.performance?.performance, shape: shape)
         }
         // 活动终结与是否记账无关（countTokens 也终结）。选中 attempt 的 tokens/性能此时才完整。
         let terminalReason: String?
@@ -660,14 +667,15 @@ enum RequestProcessor {
     /// `reason` 只传短标签，不含正文/URL/凭据。
     private static func recordEarlyFailure(_ store: ActivityStore?, requested: String?,
                                            endpoint: EndpointKind, method: HTTPMethod,
-                                           status: Int, reason: String) {
+                                           status: Int, reason: String,
+                                           shape: RequestShape? = nil) {
         guard let store else { return }
         let id = UUID()
         let now = Date()
         let route = requested ?? ""
         store.start(ActivityRequestStart(requestID: id, route: route, routeName: route,
                                          endpoint: endpoint.rawValue, method: method.rawValue,
-                                         startedAt: now))
+                                         startedAt: now, shape: shape))
         store.finish(requestID: id, status: .failed, outcome: "routerError", statusCode: status,
                      reason: reason, selectedAttempt: nil, tokens: UsageTokens(),
                      performance: nil, at: Date())
@@ -678,7 +686,8 @@ enum RequestProcessor {
                                       fake: FakeModel, remote: RemoteModel, endpoint: EndpointKind,
                                       attempt: Int, status: Int?, outcome: String,
                                       started: Date, tokens: UsageTokens?,
-                                      performance: UsagePerformance? = nil) {
+                                      performance: UsagePerformance? = nil,
+                                      shape: RequestShape? = nil) {
         guard let recordUsage else { return }
         var record = UsageRecord(requestID: requestID,
                                  timestamp: timestamp,
@@ -695,6 +704,7 @@ enum RequestProcessor {
                                  tokens: tokens ?? UsageTokens())
         // 成功 / 失败 / 取消都记可观测的性能字段；统计层自行排除失败与取消。
         record.performance = performance
+        record.request = shape
         recordUsage(record)
     }
 
@@ -822,24 +832,27 @@ private final class ActivityTracker {
     private let routeName: String
     private let endpoint: String
     private let method: String
+    private let shape: RequestShape?
     private var started = false
     private var finished = false
 
     init(store: ActivityStore?, requestID: UUID, route: String, routeName: String,
-         endpoint: String, method: String) {
+         endpoint: String, method: String, shape: RequestShape? = nil) {
         self.store = store
         self.requestID = requestID
         self.route = route
         self.routeName = routeName
         self.endpoint = endpoint
         self.method = method
+        self.shape = shape
     }
 
     func start(at date: Date) {
         guard let store, !started else { return }
         started = true
         store.start(ActivityRequestStart(requestID: requestID, route: route, routeName: routeName,
-                                         endpoint: endpoint, method: method, startedAt: date))
+                                         endpoint: endpoint, method: method, startedAt: date,
+                                         shape: shape))
     }
 
     func startAttempt(attempt: Int, remote: RemoteModel, upstreamEndpoint: EndpointKind, at date: Date) {

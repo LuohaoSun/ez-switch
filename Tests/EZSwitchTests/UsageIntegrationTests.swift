@@ -376,6 +376,36 @@ struct UsageIntegrationTests {
         #expect(records[0].tokens.output == 2)
     }
 
+    @Test func recordsRequestShapeForChatBody() async throws {
+        let upstream = mockSession { _ in
+            UsageMockURLProtocol.Reply(status: 200,
+                headers: ["Content-Type": "application/json"],
+                chunks: [Data(#"{"choices":[],"usage":{"prompt_tokens":4,"completion_tokens":2}}"#.utf8)])
+        }
+        defer { UsageMockURLProtocol.handler = nil }
+
+        let only = remote("Solo", "solo-model", baseURL: "https://solo.test/v1")
+        let fake = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: only.id)
+        let router = Router()
+        router.update(AppConfig(port: 0, remotes: [only], fakes: [fake]))
+
+        let spy = UsageRecordSpy()
+        let server = RouterServer(router: router, recordUsage: { spy.record($0) }, session: upstream)
+        try server.start(port: 0)
+        defer { server.stop() }
+        let port = try #require(server.boundPort)
+
+        let body = #"{"model":"main","messages":[{"role":"user","content":"hi"},{"role":"assistant","reasoning_content":"thought","content":"ok"}]}"#
+        let session = URLSession(configuration: .ephemeral)
+        _ = try await post(session, port: port, path: "/v1/chat/completions", body: body)
+
+        let records = await waitFor(spy, count: 1)
+        #expect(records.count == 1)
+        #expect(records[0].request?.messageCount == 2)
+        #expect(records[0].request?.reasoningBlocks == 1)
+        #expect(records[0].request?.bodyBytes == Data(body.utf8).count)
+    }
+
     @Test func cancelledStreamRecordsPartialUsageOnce() async throws {
         let firstChunk = Data("data: {\"usage\":{\"prompt_tokens\":5}}\n\n".utf8)
         let secondChunk = Data("data: {\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":9}}\n\n".utf8)

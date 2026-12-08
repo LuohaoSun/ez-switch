@@ -78,6 +78,17 @@ struct ActivityStoreTests {
         #expect(entry?.endedAt == nil)
     }
 
+    @Test func startCarriesRequestShape() {
+        let id = UUID()
+        let store = makeStore()
+        let shape = RequestShape(bodyBytes: 900, messageCount: 2, reasoningBlocks: 1)
+        store.start(ActivityRequestStart(requestID: id, route: "gpt-fake", routeName: "gpt-fake",
+                                         endpoint: "chat", method: "POST", startedAt: Date(),
+                                         shape: shape))
+
+        #expect(request(store.snapshot(), id)?.requestShape == shape)
+    }
+
     @Test func elapsedUsesMonotonicClockForInFlightRequests() {
         let id = UUID()
         let clock = TestClock()

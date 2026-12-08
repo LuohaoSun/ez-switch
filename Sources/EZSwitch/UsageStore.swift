@@ -236,11 +236,9 @@ final class UsageStore: @unchecked Sendable {
         do {
             // 全新库直接建出完整 v2 表；已存在的表此句为 no-op（不会补列，故下面按需 ALTER）。
             try execute(handle, Self.schemaSQL)
-            // v2：仅补齐缺失的 nullable 性能列。用 table_info 探测而非盲目 ALTER，
-            // 兼容 v0/v1 或被外部手工建过的旧表（可能已含部分新列），避免 duplicate column。
-            if version < 2 {
-                try ensurePerformanceColumns(handle)
-            }
+            // 可选列：用 table_info 探测逐列补齐（幂等）。兼容 v0/v1 或被外部手工建过的旧表
+            // （可能已含部分新列），避免 duplicate column；已是 v2 的旧库也能补上后续新增列。
+            try ensureAdditiveColumns(handle)
             if version < Self.schemaVersion {
                 try execute(handle, "PRAGMA user_version = \(Self.schemaVersion);")
             }
@@ -251,11 +249,11 @@ final class UsageStore: @unchecked Sendable {
         }
     }
 
-    /// 逐列探测 `usage_records`，只为缺失的性能列执行 `ALTER TABLE ... ADD COLUMN`（nullable）。
+    /// 逐列探测 `usage_records`，只为缺失的可选列执行 `ALTER TABLE ... ADD COLUMN`（nullable）。
     /// 旧行在这些列上保持 NULL，不重写、不重建表。
-    private func ensurePerformanceColumns(_ handle: OpaquePointer) throws {
+    private func ensureAdditiveColumns(_ handle: OpaquePointer) throws {
         let existing = try Set(tableColumns(handle, table: "usage_records"))
-        for column in Self.performanceColumns where !existing.contains(column.name) {
+        for column in Self.additiveColumns where !existing.contains(column.name) {
             try execute(handle, "ALTER TABLE usage_records ADD COLUMN \(column.name) \(column.definition);")
         }
     }
@@ -301,8 +299,9 @@ final class UsageStore: @unchecked Sendable {
           (id, request_id, ts, route_id, route_name, remote_id, provider, model, endpoint,
            attempt, status, outcome, duration_ms, input_tokens, output_tokens,
            cached_input_tokens, cache_write_tokens, reasoning_tokens,
-           streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);
+           streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count,
+           body_bytes, message_count, reasoning_blocks)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);
         """
         let statement = try prepare(db, sql)
         defer { sqlite3_finalize(statement) }
@@ -325,6 +324,7 @@ final class UsageStore: @unchecked Sendable {
         bindOptionalInt(statement, 17, record.tokens.cacheWrite)
         bindOptionalInt(statement, 18, record.tokens.reasoning)
         bindPerformance(statement, startingAt: 19, record.performance)
+        bindRequestShape(statement, startingAt: 24, record.request)
         try stepToDone(db, statement)
     }
 
@@ -341,6 +341,18 @@ final class UsageStore: @unchecked Sendable {
         bindOptionalDouble(statement, index + 2, Self.sanitizedDuration(performance.requestTTFTMS))
         bindOptionalDouble(statement, index + 3, Self.sanitizedDuration(performance.generationMS))
         sqlite3_bind_int64(statement, index + 4, Int64(max(0, performance.outputDeltaCount)))
+    }
+
+    /// 请求形状三列：`request == nil` 时全写 NULL（旧记录无形状数据）。
+    private func bindRequestShape(_ statement: OpaquePointer, startingAt index: Int32,
+                                  _ request: RequestShape?) {
+        guard let request else {
+            for offset in 0..<3 { sqlite3_bind_null(statement, index + Int32(offset)) }
+            return
+        }
+        sqlite3_bind_int64(statement, index, Int64(request.bodyBytes))
+        bindOptionalInt(statement, index + 1, request.messageCount)
+        bindOptionalInt(statement, index + 2, request.reasoningBlocks)
     }
 
     /// 非有限或负数时长视为无效 → NULL；`nil` 保持 `nil`。
@@ -788,7 +800,8 @@ final class UsageStore: @unchecked Sendable {
         SELECT ts, request_id, route_id, route_name, provider, model, endpoint, attempt, status,
                outcome, duration_ms, input_tokens, output_tokens, cached_input_tokens,
                cache_write_tokens, reasoning_tokens,
-               streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count
+               streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count,
+               body_bytes, message_count, reasoning_blocks
         FROM usage_records
         WHERE ts >= ? AND ts < ?
         ORDER BY ts ASC, id ASC;
@@ -830,6 +843,10 @@ final class UsageStore: @unchecked Sendable {
                 Self.csvNumber(performance?.requestTTFTMS),
                 Self.csvNumber(performance?.generationMS),
                 performance.map { String($0.outputDeltaCount) } ?? "",
+                // 请求形状列：无形状数据（旧记录）留空；计数未知也留空，不写成 0。
+                optionalInt(statement, 21).map(String.init) ?? "",
+                optionalInt(statement, 22).map(String.init) ?? "",
+                optionalInt(statement, 23).map(String.init) ?? "",
             ]
             lines.append(fields.map(Self.csvField).joined(separator: ","))
         }
@@ -999,7 +1016,10 @@ final class UsageStore: @unchecked Sendable {
         ttft_ms REAL,
         request_ttft_ms REAL,
         generation_ms REAL,
-        output_delta_count INTEGER
+        output_delta_count INTEGER,
+        body_bytes INTEGER,
+        message_count INTEGER,
+        reasoning_blocks INTEGER
     );
     CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_records(ts);
     CREATE INDEX IF NOT EXISTS idx_usage_request ON usage_records(request_id);
@@ -1008,17 +1028,21 @@ final class UsageStore: @unchecked Sendable {
     CREATE INDEX IF NOT EXISTS idx_usage_model ON usage_records(provider, model);
     """
 
-    /// v2 追加的 nullable 性能列（列名 + 定义）。迁移时按 table_info 只补缺失项。
-    /// 列顺序：streaming、ttft_ms、request_ttft_ms、generation_ms、output_delta_count。
-    private static let performanceColumns: [(name: String, definition: String)] = [
+    /// 可选列（列名 + 定义）。迁移时按 table_info 只补缺失项。
+    /// 列顺序：streaming、ttft_ms、request_ttft_ms、generation_ms、output_delta_count，
+    /// 随后是请求形状三列 body_bytes、message_count、reasoning_blocks。
+    private static let additiveColumns: [(name: String, definition: String)] = [
         ("streaming", "INTEGER"),
         ("ttft_ms", "REAL"),
         ("request_ttft_ms", "REAL"),
         ("generation_ms", "REAL"),
         ("output_delta_count", "INTEGER"),
+        ("body_bytes", "INTEGER"),
+        ("message_count", "INTEGER"),
+        ("reasoning_blocks", "INTEGER"),
     ]
 
-    private static let csvHeader = "timestamp,requestID,routeID,routeName,provider,model,endpoint,attempt,status,outcome,durationMS,inputTokens,outputTokens,cachedInputTokens,cacheWriteTokens,reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount"
+    private static let csvHeader = "timestamp,requestID,routeID,routeName,provider,model,endpoint,attempt,status,outcome,durationMS,inputTokens,outputTokens,cachedInputTokens,cacheWriteTokens,reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount,bodyBytes,messageCount,reasoningBlocks"
 }
 
 // MARK: - 错误

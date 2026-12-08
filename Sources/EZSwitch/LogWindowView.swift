@@ -9,9 +9,11 @@ enum ActivityTypeScale {
     static let labelMedium = Font.system(size: 12, weight: .medium)
     /// 表格单元格、表头及辅助说明（11pt）。
     static let cell = Font.system(size: 11)
-    /// 数字列：圆角数字，保持等宽对齐。
-    static let number = Font.system(.caption, design: .rounded)
-    static let tokenNumber = Font.system(.callout, design: .rounded)
+    /// 数字列（时间 / token / TTFT / 耗时 / TPS）：11pt 圆体数字，配合 `monospacedDigit()` 逐位等宽。
+    /// 所有数字列同一字号，强弱只靠颜色区分；列宽按它实测（见 `ActivityColumns`）。
+    static let number = Font.system(size: 11, design: .rounded)
+    /// 状态胶囊文字（11pt medium）：与数字列、表头同一字号，胶囊高度才与行内其他元素协调。
+    static let pill = Font.system(size: 11, weight: .medium)
     static let compactNumber = Font.system(.caption2, design: .rounded)
     /// 协议徽标（10pt）。
     static let badge = Font.system(size: 10)
@@ -26,12 +28,19 @@ enum ActivityTypeScale {
 /// 活动页：顶部实时流向图（请求 → EZSwitch → 上游），下方简洁请求表。
 /// 工具栏保留暂停 / 复制，搜索走 `.searchable`；点图节点只高亮，不改动列表内容。
 struct LogWindowView: View {
+    /// 页面左右外边距（窄于 620 时收紧；`minimumWidth` 之内恒为 20）。
+    private static let wideHorizontalPadding: CGFloat = 20
+
+    /// 请求表放得下全部列所需的最小页面宽度：列规格的最小内容宽 + 卡片内边距 + 页面左右外边距。
+    /// 独立活动窗口用它做最小宽度；设置窗口（最小 1000、侧栏最宽 250）里的详情区恒大于它。
+    static let minimumWidth: CGFloat = ActivityColumns.minContentWidth
+        + ActivityColumns.cardInset * 2 + wideHorizontalPadding * 2
+
     @StateObject private var model = ActivityViewModel()
 
     var body: some View {
         GeometryReader { geo in
-            let hPad: CGFloat = geo.size.width < 620 ? 12 : 20
-            let columns = ActivityColumns(width: max(geo.size.width - hPad * 2, 320))
+            let hPad: CGFloat = geo.size.width < 620 ? 12 : Self.wideHorizontalPadding
             VStack(spacing: 0) {
                 // 实时流向图固定在顶部：请求表单独滚动，图不会跟着滚出视野。
                 graphSection
@@ -39,7 +48,7 @@ struct LogWindowView: View {
                     .padding(.top, 12)
                     .padding(.bottom, 10)
 
-                requestTable(columns: columns)
+                requestTable
                     .padding(.horizontal, hPad)
 
                 foot
@@ -139,8 +148,8 @@ struct LogWindowView: View {
 
     /// 请求卡：标题固定，表头钉在滚动区顶部。
     /// 表头必须和数据行待在同一个 `ScrollView` 里：滚动条会吃掉内容宽度，
-    /// 表头若留在外面就会比行宽，「上游模型」这个弹性列一压缩，它右边的列集体左移。
-    private func requestTable(columns: ActivityColumns) -> some View {
+    /// 表头若留在外面就会比行宽，弹性文本列一压缩，它右边的列集体左移。
+    private var requestTable: some View {
         VStack(spacing: 0) {
             listHeader
                 .padding(.horizontal, 12)
@@ -154,7 +163,7 @@ struct LogWindowView: View {
                             emptyState
                         } else {
                             ForEach(model.visibleRows) { row in
-                                ActivityRequestRow(row: row, columns: columns,
+                                ActivityRequestRow(row: row,
                                                    accent: model.color(for: row.groupID),
                                                    isHighlighted: model.isRowHighlighted(row),
                                                    isExpanded: model.isExpanded(row.id),
@@ -164,7 +173,7 @@ struct LogWindowView: View {
                         }
                     } header: {
                         VStack(spacing: 0) {
-                            ActivityListHeader(columns: columns)
+                            ActivityListHeader()
                             Divider()
                         }
                     }
