@@ -136,9 +136,11 @@ struct RouterApp: App {
         }
 
         Window("活动", id: "logs") {
+            // 请求表 11 列常驻：窗口窄于最小宽度会把右侧的性能列裁掉，所以这里给出最小宽度。
             LogWindowView()
+                .frame(minWidth: LogWindowView.minimumWidth)
         }
-        .defaultSize(width: 560, height: 420)
+        .defaultSize(width: 860, height: 420)
         .commands {
             CommandGroup(replacing: .appInfo) {
                 Button("关于 \(AppBrand.name)") {

@@ -38,7 +38,8 @@ struct UsageStoreTests {
         cachedInput: Int? = nil,
         cacheWrite: Int? = nil,
         reasoning: Int? = nil,
-        performance: UsagePerformance? = nil
+        performance: UsagePerformance? = nil,
+        request: RequestShape? = nil
     ) -> UsageRecord {
         UsageRecord(id: id, requestID: requestID, timestamp: timestamp, routeID: routeID,
                     routeName: routeName, remoteID: remoteID, provider: provider, model: model,
@@ -46,7 +47,7 @@ struct UsageStoreTests {
                     durationMS: durationMS,
                     tokens: UsageTokens(input: input, output: output, cachedInput: cachedInput,
                                         cacheWrite: cacheWrite, reasoning: reasoning),
-                    performance: performance)
+                    performance: performance, request: request)
     }
 
     private func day(_ year: Int, _ month: Int, _ day: Int, hour: Int = 12, minute: Int = 0) -> Date {
@@ -417,15 +418,43 @@ struct UsageStoreTests {
                                             to: start.addingTimeInterval(3600))
         let lines = csv.components(separatedBy: "\r\n").filter { !$0.isEmpty }
         #expect(lines.count == 3) // header + 2 rows
-        #expect(lines[0].hasSuffix("reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount"))
+        #expect(lines[0].hasSuffix("reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount,bodyBytes,messageCount,reasoningBlocks"))
 
         let legacy = lines[1].components(separatedBy: ",")
-        #expect(legacy.count == 21)
-        #expect(legacy.suffix(5).allSatisfy { $0.isEmpty })
+        #expect(legacy.count == 24)
+        // 末 8 列 = 性能 5 列 + 请求形状 3 列，旧记录全为空。
+        #expect(legacy.suffix(8).allSatisfy { $0.isEmpty })
 
         let streaming = lines[2].components(separatedBy: ",")
-        #expect(streaming.count == 21)
-        #expect(Array(streaming.suffix(5)) == ["true", "120.500", "40.250", "2000.000", "8"])
+        #expect(streaming.count == 24)
+        #expect(Array(streaming.suffix(8)) == ["true", "120.500", "40.250", "2000.000", "8", "", "", ""])
+    }
+
+    @Test
+    func csvAppendsRequestShapeColumns() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let start = day(2026, 5, 10)
+        let store = UsageStore(url: url)
+        store.record(record(timestamp: start,
+                            request: RequestShape(bodyBytes: 2048, messageCount: 3, reasoningBlocks: 1)))
+        // 无形状数据 → 三列留空（不写成 0）。
+        store.record(record(timestamp: start.addingTimeInterval(1)))
+        try await store.flush()
+
+        let csv = try await store.exportCSV(from: start.addingTimeInterval(-1),
+                                            to: start.addingTimeInterval(3600))
+        let lines = csv.components(separatedBy: "\r\n").filter { !$0.isEmpty }
+        #expect(lines.count == 3)
+        #expect(lines[0].hasSuffix("bodyBytes,messageCount,reasoningBlocks"))
+
+        let withShape = lines[1].components(separatedBy: ",")
+        #expect(withShape.count == 24)
+        #expect(Array(withShape.suffix(3)) == ["2048", "3", "1"])
+
+        let withoutShape = lines[2].components(separatedBy: ",")
+        #expect(withoutShape.count == 24)
+        #expect(Array(withoutShape.suffix(3)) == ["", "", ""])
     }
 
     // MARK: - 清理
@@ -508,6 +537,10 @@ struct UsageStoreTests {
         #expect(try rawHasColumn(url, "request_ttft_ms"))
         #expect(try rawHasColumn(url, "generation_ms"))
         #expect(try rawHasColumn(url, "output_delta_count"))
+        // 请求形状列同样按需补齐（旧库打开后即可写入 26 列）。
+        #expect(try rawHasColumn(url, "body_bytes"))
+        #expect(try rawHasColumn(url, "message_count"))
+        #expect(try rawHasColumn(url, "reasoning_blocks"))
         #expect(try rawIsNull(url, "legacy", "streaming"))
         #expect(try rawIsNull(url, "legacy", "ttft_ms"))
     }

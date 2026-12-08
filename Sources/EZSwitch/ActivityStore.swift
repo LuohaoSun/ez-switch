@@ -110,6 +110,8 @@ struct ActivityRequest: Sendable, Equatable, Identifiable {
     /// 选中 attempt 的 token（在途时可能已观测到部分）。
     var tokens: UsageTokens
     var performance: UsagePerformance?
+    /// 入站请求形状（字节数/消息条数/推理块数）；未解析或旧快照为 nil。
+    var requestShape: RequestShape? = nil
 }
 
 /// 一次 `snapshot()` 的结果：在途请求在前，其后是已完成请求，各自内部按最新优先。
@@ -128,6 +130,7 @@ struct ActivityRequestStart: Sendable {
     var endpoint: String
     var method: String
     var startedAt: Date
+    var shape: RequestShape? = nil
 }
 
 struct ActivityAttemptStart: Sendable {
@@ -200,7 +203,8 @@ final class ActivityStore: @unchecked Sendable {
                                           statusCode: nil, failureReason: nil,
                                           firstResponseAt: nil, selectedAttempt: nil,
                                           attempts: [], fallbacks: [],
-                                          tokens: UsageTokens(), performance: nil)
+                                          tokens: UsageTokens(), performance: nil,
+                                          requestShape: start.shape)
             active[start.requestID] = Record(request: request, startedMonotonic: clock(),
                                              attemptMonotonic: [:])
         }

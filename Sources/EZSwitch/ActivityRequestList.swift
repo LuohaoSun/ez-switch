@@ -1,107 +1,72 @@
 import SwiftUI
 
-/// 请求表的列宽：按可用宽度自适应，窄窗口先隐藏 TPS，再隐藏 TTFT、耗时、时间。
-/// 「API 类型」「路由」「上游模型」各自独立成列，窄窗口也不合并。
+/// 请求表的列规格。
 ///
-/// 剩余宽度的分配：不再让「上游模型」一列独吞（宽窗口会出现中间大片留白、
-/// 右侧数字列反而挤在边上），而是按权重摊给真正能吃宽度的列——上游模型 3.5、
-/// 状态 1.2、TPS 1.2、输入/输出/TTFT/耗时各 1。时间/API/路由是短标签，定宽不参与伸展。
-struct ActivityColumns {
-    let showTime: Bool
-    let showElapsed: Bool
-    /// 请求级首字等待列：比吞吐轻得多，更早出现，中等宽度就能看到。
-    let showTTFT: Bool
-    /// 请求级吞吐列（TPS 含 TTFT）：最占宽度，最后出现。
-    let showTPS: Bool
-    let leading: CGFloat
-    let timeWidth: CGFloat
-    let apiWidth: CGFloat
-    let routeWidth: CGFloat
-    let upstreamWidth: CGFloat
-    let statusWidth: CGFloat
-    /// 输入、输出共用同一宽度，两列数值起点才对得齐。
-    let tokenWidth: CGFloat
-    let elapsedWidth: CGFloat
-    let ttftWidth: CGFloat
-    let tpsIncludingWidth: CGFloat
-    let spacing: CGFloat
+/// 与用量 / 性能明细一样交给 `TableRowLayout`（权重 + 最小宽度 + 固定列间距）分配宽度：
+/// - 数字、状态、协议这类短内容列是**定宽列**（权重 0，锁在「最坏内容 + 少量余量」的宽度），
+///   `148,220`、`999 ms`、`1234.5` 这类最长的值也放得下，不会折行或被截成 `148,2…`；
+/// - 只有「路由」「上游模型」两个文本列按权重分余量，窄了先收缩，超长靠中间截断兜底；
+/// - 列间距固定，不随窗口忽大忽小；多出来的宽度只留在左对齐文本列的右侧，与其他表格一致。
+///
+/// 宽度由布局按「真实提议宽度」解出，表头与数据行同在一个滚动区里，天然同宽——
+/// 不需要事先扣掉卡片内边距，也不怕滚动条吃掉宽度。
+/// 所有列常驻，「API 类型」「路由」「上游模型」各自独立成列：靠 `minContentWidth`
+/// 约束窗口最小宽度保证放得下，而不是隐藏或挤压列。
+enum ActivityColumns {
+    /// 表头与数据行共用的卡片内边距。
+    static let cardInset: CGFloat = 12
+    /// 固定列间距（用量 / 性能明细是 12pt；这里有 11 列，取 8pt，把宽度让给文本列）。
+    static let spacing: CGFloat = 8
 
-    init(width: CGFloat) {
-        let w = max(width, 320)
-        let narrow = w < 600
-        self.spacing = narrow ? 6 : (w >= 1080 ? 12 : 9)
-        self.leading = 22
-        self.showTime = w >= 720
-        self.showElapsed = w >= 820
-        // TTFT 只有数字、宽度可控，和「耗时」同档出现；TPS 更宽，等窗口再大一些才加。
-        self.showTTFT = w >= 820
-        self.showTPS = w >= 960
+    // MARK: 定宽列
+    //
+    // 宽度 = 最坏内容的实测宽度 + 2~4pt 余量，按 11pt 圆体数字、11pt 胶囊、10pt 徽标实测。
+    // `ActivityViewModelTests` 用同一组字体量取最坏内容，列宽不够会直接失败。
 
-        // 起始宽度只保证内容放得下；多余宽度按下面的权重分配。
-        let timeBase: CGFloat = 56
-        let apiBase: CGFloat = narrow ? 60 : 66
-        let routeBase: CGFloat = narrow ? 64 : 92
-        let upstreamBase: CGFloat = narrow ? 72 : 104
-        let statusBase: CGFloat = narrow ? 62 : 70
-        let tokenBase: CGFloat = narrow ? 44 : 50
-        let ttftBase: CGFloat = narrow ? 48 : 52
-        let elapsedBase: CGFloat = narrow ? 46 : 52
-        let tpsBase: CGFloat = 60
+    /// 展开箭头 + 进行中圆点。
+    static let leading: CGFloat = 20
+    /// `23:59:59`（实测 50）。
+    static let time: CGFloat = 52
+    /// `Responses` 徽标含内边距（实测 65）。
+    static let api: CGFloat = 68
+    /// `429 已回退` / `↩ 连接失败` 状态胶囊含内边距（实测 72）。
+    static let status: CGFloat = 76
+    /// 输入 / 输出共用：`148,220`（实测 47）；超过 7 个字符的数字已退化成 `1.2M`。
+    static let tokens: CGFloat = 50
+    /// `999 ms`（实测 40）、`123.4 s`（实测 41）。
+    static let ttft: CGFloat = 44
+    /// `59.9 s`（实测 34）、`123:45`（实测 40）。
+    static let elapsed: CGFloat = 42
+    /// `1234.5`（实测 40）。
+    static let tps: CGFloat = 44
 
-        // 参与伸展的列：起始宽度只保证内容放得下，多余宽度按权重摊分。
-        // 每一列都有上限——宽窗口下让列无限变宽只是把内容拉散，
-        // 极端宽的窗口宁可右侧留白，也不拉出一条空荡荡的长行。
-        var slots: [(base: CGFloat, weight: CGFloat, cap: CGFloat?)] = [
-            (upstreamBase, 3.5, 512),
-            (statusBase, 1.2, 96),
-            (tokenBase, 1, 84),
-            (tokenBase, 1, 84),
-        ]
-        if self.showTTFT { slots.append((ttftBase, 1, 84)) }
-        if self.showElapsed { slots.append((elapsedBase, 1, 84)) }
-        if self.showTPS { slots.append((tpsBase, 1.2, 104)) }
+    // MARK: 文本列
 
-        // HStack：leading + 各数据列一共 views 个视图，间隔就是 views-1 段。
-        let views = 1 + (self.showTime ? 1 : 0) + 2 + slots.count
-        let gapsWidth = CGFloat(views - 1) * self.spacing
-        let baseSum = apiBase + routeBase + (self.showTime ? timeBase : 0)
-            + slots.reduce(0) { $0 + $1.base }
-        var granted = slots.map(\.base)
-        var leftover = max(0, w - self.leading - gapsWidth - baseSum)
-        // 按权重的比例加水，触顶的列把余量让给还没触顶的列；上游模型无上限，最终兜住全部余量。
-        for _ in 0..<4 {
-            guard leftover > 0.5 else { break }
-            let open = slots.indices.filter { i in
-                guard let cap = slots[i].cap else { return true }
-                return granted[i] < cap - 0.5
-            }
-            let weightSum = open.reduce(CGFloat(0)) { $0 + slots[$1].weight }
-            guard weightSum > 0 else { break }
-            let unit = leftover / weightSum
-            var used: CGFloat = 0
-            for i in open {
-                let want = slots[i].weight * unit
-                let room = slots[i].cap.map { max(0, $0 - granted[i]) } ?? want
-                let add = min(want, room)
-                granted[i] += add
-                used += add
-            }
-            leftover -= used
-        }
+    static let routeMin: CGFloat = 48
+    static let upstreamMin: CGFloat = 80
+    /// 路由名常是模型 ID（`claude-sonnet-4-5`），上游模型又有 provider / model 两行，
+    /// 两列都容易超长；上游模型名更长，分到约 1.5 倍的余量。
+    static let routeWeight: CGFloat = 1
+    static let upstreamWeight: CGFloat = 1.5
 
-        self.upstreamWidth = granted[0]
-        self.statusWidth = granted[1]
-        self.tokenWidth = granted[2]
-        var index = 4
-        self.ttftWidth = self.showTTFT ? granted[index] : 0
-        if self.showTTFT { index += 1 }
-        self.elapsedWidth = self.showElapsed ? granted[index] : 0
-        if self.showElapsed { index += 1 }
-        self.tpsIncludingWidth = self.showTPS ? granted[index] : 0
-        self.timeWidth = self.showTime ? timeBase : 0
-        self.apiWidth = apiBase
-        self.routeWidth = routeBase
+    /// 状态胶囊、协议徽标的左右内边距（视图与列宽测试共用）。
+    static let statusPillInset: CGFloat = 7
+    static let badgeInset: CGFloat = 6
+
+    /// 列顺序：展开箭头 / 时间 / API 类型 / 路由 / 上游模型 / 状态 / 输入 / 输出 / TTFT / 耗时 / TPS。
+    /// 表头与数据行的子视图必须与它一一对应。
+    static let layout = TableRowLayout(
+        minWidths: [leading, time, api, routeMin, upstreamMin, status, tokens, tokens, ttft, elapsed, tps],
+        weights: [0, 0, 0, routeWeight, upstreamWeight, 0, 0, 0, 0, 0, 0],
+        spacing: spacing)
+
+    /// 放得下全部列所需的最小内容宽度（不含卡片内边距）。窗口再窄就只能裁剪，所以窗口最小宽度要跟着它走。
+    static var minContentWidth: CGFloat {
+        layout.minWidths.reduce(0, +) + spacing * CGFloat(layout.minWidths.count - 1)
     }
+
+    /// 展开详情的左缩进：对齐「API 类型」列起点（卡片内边距 + 展开箭头列 + 时间列 + 两段间距）。
+    static let detailLeading: CGFloat = cardInset + leading + spacing + time + spacing
 }
 
 /// 性能列的 help / accessibility 口径说明（表头与数据行共用，避免两处口径漂移）。
@@ -111,49 +76,40 @@ enum ActivityPerformanceHelp {
     static let validity = "仅成功完成的流式尝试显示最终值；已回退、进行中、非流式、失败或数据不足显示 —。"
 }
 
-/// 表头：与请求行同列宽。
-struct ActivityListHeader: View {
-    let columns: ActivityColumns
+private extension View {
+    /// 表格单元：占满列宽与行高，内容按 `alignment` 对齐（文本靠左、数字靠右），行内垂直居中。
+    func activityCell(_ alignment: Alignment) -> some View {
+        frame(maxWidth: .infinity, maxHeight: .infinity, alignment: alignment)
+    }
+}
 
+/// 表头：与请求行同一份列规格。
+struct ActivityListHeader: View {
     var body: some View {
-        HStack(spacing: columns.spacing) {
-            Color.clear.frame(width: columns.leading, height: 1)
-            if columns.showTime {
-                Text("时间").frame(width: columns.timeWidth, alignment: .leading)
-            }
-            Text("API 类型")
+        ActivityColumns.layout {
+            Color.clear.frame(height: 1)
+            Text("时间").lineLimit(1).activityCell(.leading)
+            Text("API 类型").lineLimit(1).activityCell(.leading)
+            Text("路由").lineLimit(1).activityCell(.leading)
+            Text("上游模型").lineLimit(1).activityCell(.leading)
+            Text("状态").lineLimit(1).activityCell(.leading)
+            Text("输入").lineLimit(1).activityCell(.trailing)
+            Text("输出").lineLimit(1).activityCell(.trailing)
+            Text("TTFT")
                 .lineLimit(1)
-                .frame(width: columns.apiWidth, alignment: .leading)
-            Text("路由")
+                .activityCell(.trailing)
+                .help("\(ActivityPerformanceHelp.ttft)\n\(ActivityPerformanceHelp.validity)")
+                .accessibilityLabel("TTFT（首字等待）")
+            Text("耗时").lineLimit(1).activityCell(.trailing)
+            Text("TPS")
                 .lineLimit(1)
-                .frame(width: columns.routeWidth, alignment: .leading)
-            Text("上游模型")
-                .lineLimit(1)
-                .frame(width: columns.upstreamWidth, alignment: .leading)
-            Text("状态").frame(width: columns.statusWidth, alignment: .leading)
-            Text("输入").frame(width: columns.tokenWidth, alignment: .trailing)
-            Text("输出").frame(width: columns.tokenWidth, alignment: .trailing)
-            if columns.showTTFT {
-                Text("TTFT")
-                    .lineLimit(1)
-                    .frame(width: columns.ttftWidth, alignment: .trailing)
-                    .help("\(ActivityPerformanceHelp.ttft)\n\(ActivityPerformanceHelp.validity)")
-                    .accessibilityLabel("TTFT（首字等待）")
-            }
-            if columns.showElapsed {
-                Text("耗时").frame(width: columns.elapsedWidth, alignment: .trailing)
-            }
-            if columns.showTPS {
-                Text("TPS 含 TTFT")
-                    .lineLimit(1).minimumScaleFactor(0.8)
-                    .frame(width: columns.tpsIncludingWidth, alignment: .trailing)
-                    .help("\(ActivityPerformanceHelp.tpsIncluding)\n\(ActivityPerformanceHelp.validity)")
-                    .accessibilityLabel("TPS（含 TTFT）")
-            }
+                .activityCell(.trailing)
+                .help("\(ActivityPerformanceHelp.tpsIncluding)\n\(ActivityPerformanceHelp.validity)")
+                .accessibilityLabel("TPS（含 TTFT）")
         }
         .font(ActivityTypeScale.cell)
         .foregroundStyle(.secondary)
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ActivityColumns.cardInset)
         .padding(.vertical, 7)
         .background(AppDesign.inset)
     }
@@ -163,11 +119,13 @@ struct ActivityListHeader: View {
 /// 展开状态由 `ActivityViewModel.expandedIDs` 持有，避免 `@State`（仅 CLT 环境不支持其宏）。
 struct ActivityRequestRow: View {
     let row: ActivityRowModel
-    let columns: ActivityColumns
     let accent: Color
     let isHighlighted: Bool
     let isExpanded: Bool
     let onToggleExpand: () -> Void
+
+    /// 与 `ActivityFormat` 一致的缺失值占位；缺失值统一淡一档显示。
+    private static let missing = "—"
 
     @StateObject private var hover = HoverState()
 
@@ -189,7 +147,7 @@ struct ActivityRequestRow: View {
     }
 
     private var summary: some View {
-        HStack(spacing: columns.spacing) {
+        ActivityColumns.layout {
             HStack(spacing: 4) {
                 Image(systemName: "chevron.right")
                     .font(ActivityTypeScale.microSymbol)
@@ -197,68 +155,46 @@ struct ActivityRequestRow: View {
                     .rotationEffect(.degrees(isExpanded ? 90 : 0))
                 Circle().fill(row.isActive ? accent : Color.clear).frame(width: 6, height: 6)
             }
-            .frame(width: columns.leading, alignment: .leading)
+            .activityCell(.leading)
 
-            if columns.showTime {
-                Text(ActivityFormat.time(row.startedAt))
-                    .font(ActivityTypeScale.number).monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: columns.timeWidth, alignment: .leading)
-            }
+            numberCell(ActivityFormat.time(row.startedAt), alignment: .leading)
 
-            apiCell
+            protocolBadge
+                .activityCell(.leading)
 
             Text(row.routeName)
                 .font(ActivityTypeScale.labelMedium)
                 .lineLimit(1).truncationMode(.middle)
-                .frame(width: columns.routeWidth, alignment: .leading)
+                .activityCell(.leading)
                 .help(row.routeName)
 
             upstreamCell
 
             Text(row.statusText)
-                .font(ActivityTypeScale.labelMedium)
+                .font(ActivityTypeScale.pill)
                 .foregroundStyle(row.tone.color)
                 .lineLimit(1)
                 .minimumScaleFactor(0.85)
-                .padding(.horizontal, 7)
+                .padding(.horizontal, ActivityColumns.statusPillInset)
                 .padding(.vertical, 2)
                 .background(row.tone.color.opacity(0.12), in: Capsule())
-                .frame(width: columns.statusWidth, alignment: .leading)
+                .activityCell(.leading)
                 .help(statusHelp)
 
-            Text(ActivityFormat.tokenCell(row.tokens.input))
-                .font(ActivityTypeScale.tokenNumber).monospacedDigit()
-                .frame(width: columns.tokenWidth, alignment: .trailing)
-            Text(ActivityFormat.tokenCell(row.tokens.output))
-                .font(ActivityTypeScale.tokenNumber).monospacedDigit()
-                .frame(width: columns.tokenWidth, alignment: .trailing)
+            numberCell(ActivityFormat.tokenCell(row.tokens.input), emphasized: true)
+            numberCell(ActivityFormat.tokenCell(row.tokens.output), emphasized: true)
 
-            if columns.showTTFT {
-                Text(row.ttftText)
-                    .font(ActivityTypeScale.number).monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: columns.ttftWidth, alignment: .trailing)
-                    .help("\(ActivityPerformanceHelp.ttft)\n当前：\(row.ttftText)\n\(ActivityPerformanceHelp.validity)")
-                    .accessibilityLabel("TTFT（首字等待） \(row.ttftText)")
-            }
+            numberCell(row.ttftText)
+                .help("\(ActivityPerformanceHelp.ttft)\n当前：\(row.ttftText)\n\(ActivityPerformanceHelp.validity)")
+                .accessibilityLabel("TTFT（首字等待） \(row.ttftText)")
 
-            if columns.showElapsed {
-                Text(row.durationText)
-                    .font(ActivityTypeScale.number).monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: columns.elapsedWidth, alignment: .trailing)
-            }
-            if columns.showTPS {
-                Text(row.tpsIncludingTTFTText)
-                    .font(ActivityTypeScale.number).monospacedDigit()
-                    .foregroundStyle(.secondary)
-                    .frame(width: columns.tpsIncludingWidth, alignment: .trailing)
-                    .help("\(ActivityPerformanceHelp.tpsIncluding)\n当前：\(row.tpsIncludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
-                    .accessibilityLabel("TPS（含 TTFT） \(row.tpsIncludingTTFTText)")
-            }
+            numberCell(row.durationText)
+
+            numberCell(row.tpsIncludingTTFTText)
+                .help("\(ActivityPerformanceHelp.tpsIncluding)\n当前：\(row.tpsIncludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
+                .accessibilityLabel("TPS（含 TTFT） \(row.tpsIncludingTTFTText)")
         }
-        .padding(.horizontal, 12)
+        .padding(.horizontal, ActivityColumns.cardInset)
         .padding(.vertical, 9)
         .contentShape(Rectangle())
         .onTapGesture {
@@ -266,16 +202,32 @@ struct ActivityRequestRow: View {
         }
     }
 
+    /// 数字单元：全部数字列同一字体（11pt 圆体、逐位等宽），强弱只靠颜色——
+    /// token 用主色，时间与性能列用次色，缺失值（「—」）再淡一档，不和有值的数字抢眼。
+    /// 数字宁可略微越出列宽，也不折行、不被截成「148,2…」。
+    private func numberCell(_ text: String, alignment: Alignment = .trailing,
+                            emphasized: Bool = false) -> some View {
+        let style: AnyShapeStyle
+        if text == Self.missing {
+            style = AnyShapeStyle(HierarchicalShapeStyle.tertiary)
+        } else {
+            style = emphasized
+                ? AnyShapeStyle(HierarchicalShapeStyle.primary)
+                : AnyShapeStyle(HierarchicalShapeStyle.secondary)
+        }
+        return Text(text)
+            .font(ActivityTypeScale.number).monospacedDigit()
+            .foregroundStyle(style)
+            .lineLimit(1)
+            .fixedSize(horizontal: true, vertical: false)
+            .activityCell(alignment)
+    }
+
     /// 状态胶囊的悬停说明。多次尝试时在这里补出尝试序号——表格不再单列「尝试」，
     /// 但回退了几次仍然看得到（明细、复制文本里也有）。
     private var statusHelp: String {
         guard row.attemptCount > 1 else { return row.statusText }
         return "\(row.statusText) · 第 \(row.attemptIndex)/\(row.attemptCount) 次尝试"
-    }
-
-    private var apiCell: some View {
-        protocolBadge
-            .frame(width: columns.apiWidth, alignment: .leading)
     }
 
     /// 上游模型列：provider 与 model 分两行，长文本尾部截断、悬停可看全称。
@@ -297,26 +249,19 @@ struct ActivityRequestRow: View {
                     .lineLimit(1)
             }
         }
-        .frame(width: columns.upstreamWidth, alignment: .leading)
+        .activityCell(.leading)
         .help(row.identityModelText)
     }
 
+    /// 协议徽标：中性底色 + 次色文字。颜色留给状态胶囊表达成败，
+    /// 协议名称本身已经写在字上，不再用四种色相重复编码（Responses / Gemini 还曾同为绿色系）。
     private var protocolBadge: some View {
         Text(row.protocolKind.badgeTitle)
             .font(ActivityTypeScale.badge)
-            .foregroundStyle(protocolColor)
+            .foregroundStyle(.secondary)
             .lineLimit(1).minimumScaleFactor(0.8)
-            .padding(.horizontal, 6).padding(.vertical, 1)
-            .background(protocolColor.opacity(0.13), in: Capsule())
-    }
-
-    private var protocolColor: Color {
-        switch row.protocolKind {
-        case .chat: return ActivityPalette.color(forSlot: 0)
-        case .responses: return ActivityPalette.color(forSlot: 5)
-        case .messages: return ActivityPalette.color(forSlot: 2)
-        case .gemini: return ActivityPalette.color(forSlot: 1)
-        }
+            .padding(.horizontal, ActivityColumns.badgeInset).padding(.vertical, 1)
+            .background(AppDesign.inset, in: Capsule())
     }
 
     private var detail: some View {
@@ -340,13 +285,8 @@ struct ActivityRequestRow: View {
         }
         .padding(.top, 2)
         .padding(.bottom, 10)
-        .padding(.leading, detailLeading)
-        .padding(.trailing, 12)
+        .padding(.leading, ActivityColumns.detailLeading)
+        .padding(.trailing, ActivityColumns.cardInset)
         .textSelection(.enabled)
-    }
-
-    private var detailLeading: CGFloat {
-        let base = 12 + columns.leading + columns.spacing
-        return columns.showTime ? base + columns.timeWidth + columns.spacing : base
     }
 }
