@@ -38,7 +38,10 @@ struct CollapsibleCardHeader<DragID: Hashable & Codable & Sendable, Title: View,
             // 箭头与展开体共用同一时长/曲线，收起与展开时两处过渡一致。
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isExpanded)
 
+            // 尾部控件取自身理想宽度：原生 Menu 在新系统上横向可无限伸展，不固定会和标题按钮平分
+            // 剩余宽度，标题被无谓截断、“自动切换”被挤成两行。
             accessory()
+                .fixedSize(horizontal: true, vertical: false)
         }
     }
 }
