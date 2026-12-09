@@ -24,6 +24,7 @@ python3 Scripts/check-ui-style.py
 - 卡片内不再套卡片：内嵌块用单层 `AppDesign.inset` 底色，不加第二道描边。原生表格已经带分隔线时，外层不再补线。
 - 长文本用 `lineLimit` + `minimumScaleFactor` + `allowsTightening`，避免列宽和行高跳动；表格列宽由 `TableRowLayout` 的权重与最小宽度统一分配。
 - 空/加载/错误状态用 `AppPageState`（整页）或 `EmptyState`（列表内就地操作），不各自拼图标和留白。
+- 卡片可能落在 260pt 的窄列里（供应商卡按宽度自适应分列，见 `AdaptiveColumnsLayout`）：卡片内部不写死宽度，名称截断而不是换行。`CollapsibleCardHeader` 对尾部控件（开关、更多菜单）取自身理想宽度（横向 `fixedSize`）：原生 `Menu` 在横向上可无限伸展，不固定就会和标题按钮平分剩余宽度，把标题无谓截断、把“自动切换”挤成两行。
 
 ## 3. 卡片表面唯一实现
 

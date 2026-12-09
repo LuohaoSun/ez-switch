@@ -21,7 +21,15 @@ private enum WorkspaceSheet: Identifiable {
 @MainActor
 private final class WorkspaceDraft: ObservableObject {
     @Published var query = ""
-    @Published var collapsedProviders = Set<String>()
+    /// 已收起的供应商卡片。写入 `UserDefaults`：切换页面或重启应用后保持用户的展开/收起选择，
+    /// 新增的供应商默认展开。
+    @Published var collapsedProviders: Set<String> {
+        didSet {
+            guard collapsedProviders != oldValue else { return }
+            collapsedStorage.save(collapsedProviders)
+        }
+    }
+    private let collapsedStorage = CollapsedProviderStorage()
     @Published var collapsedRoutes = Set<UUID>()
     @Published var supplierTableHeights: [String: CGFloat] = [:]
     @Published var sheet: WorkspaceSheet?
@@ -29,6 +37,10 @@ private final class WorkspaceDraft: ObservableObject {
     @Published var routeToDelete: UUID?
     /// 跨所有供应商卡片共享的单个选中模型；任一时刻最多一张卡片显示选中。
     @Published var selectedModelID: UUID?
+
+    init() {
+        collapsedProviders = collapsedStorage.load()
+    }
 }
 
 struct RouteWorkspaceView: View {
@@ -36,7 +48,10 @@ struct RouteWorkspaceView: View {
     /// 通用扩展状态信号：连接器连接变化时 revision 递增，据此重算供应商卡片不可用提示。
     @ObservedObject private var runtime = ExtensionRuntime.shared
     @StateObject private var ui = WorkspaceDraft()
-    private var groups: [RemoteGroup] { store.remoteGroups(matching: ui.query) }
+    /// 供应商卡片按名称排序（与访达一致）；配置里保存的供应商顺序不受影响。
+    private var groups: [RemoteGroup] {
+        ProviderOrdering.sortedByName(store.remoteGroups(matching: ui.query), name: \.provider)
+    }
     private var remoteByID: [UUID: RemoteModel] {
         Dictionary(uniqueKeysWithValues: store.config.remotes.map { ($0.id, $0) })
     }
@@ -103,7 +118,10 @@ struct RouteWorkspaceView: View {
         )) {
             Button("取消", role: .cancel) { ui.providerToDelete = nil }
             Button("删除", role: .destructive) {
-                if let name = ui.providerToDelete { store.removeProvider(name) }
+                if let name = ui.providerToDelete {
+                    store.removeProvider(name)
+                    ui.collapsedProviders.remove(name)
+                }
                 ui.providerToDelete = nil
             }
         } message: {
@@ -179,8 +197,12 @@ struct RouteWorkspaceView: View {
                     .help("共 \(configuredModelCount) 个模型")
                 Spacer(minLength: 0)
             }
-            TextField("搜索供应商或模型", text: $ui.query)
-                .textFieldStyle(.roundedBorder)
+            // 搜索框排在“全部收起”按钮之前：键盘焦点环的起点仍是搜索框，而不是这个次要按钮。
+            HStack(spacing: 8) {
+                TextField("搜索供应商或模型", text: $ui.query)
+                    .textFieldStyle(.roundedBorder)
+                collapseAllButton
+            }
             if store.config.remotes.isEmpty {
                 EmptyState(title: "添加第一个供应商",
                            detail: "先配置地址、凭据和模型，再拖到右侧路由。",
@@ -188,10 +210,17 @@ struct RouteWorkspaceView: View {
                            actionTitle: "添加供应商") { ui.sheet = .newProvider }
                 Spacer()
             } else {
-                NativeReorderableCards(items: groups, spacing: 10, enabled: ui.query.isEmpty,
-                                       move: { store.moveProviders(sources: $0, before: $1) }) { group in
-                    supplierGroup(group)
+                // 卡片按名称排序，宽度够时自动分成 2 列、3 列……；每列独立向下堆叠。
+                ScrollView {
+                    AdaptiveColumnsLayout {
+                        ForEach(groups) { group in
+                            supplierGroup(group)
+                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+                        }
+                    }
+                    .padding(.bottom, 20)
                 }
+                .scrollIndicators(.never)
             }
         }
         .padding(.horizontal, AppDesign.Space.section)
@@ -200,26 +229,60 @@ struct RouteWorkspaceView: View {
         .background(AppDesign.canvas)
     }
 
+    /// 一键收起/展开当前列出的全部供应商：供应商多时先收起，一屏看清全部名称再展开需要的那张。
+    /// 搜索时命中的卡片强制展开，此时按钮不可用。
+    @ViewBuilder
+    private var collapseAllButton: some View {
+        let names = groups.map(\.provider)
+        if names.count > 1 {
+            let allCollapsed = names.allSatisfy { ui.collapsedProviders.contains($0) }
+            Button {
+                if allCollapsed { ui.collapsedProviders.subtract(names) }
+                else { ui.collapsedProviders.formUnion(names) }
+            } label: {
+                Image(systemName: allCollapsed ? "rectangle.expand.vertical"
+                                               : "rectangle.compress.vertical")
+                    .foregroundStyle(Color.secondary)
+                    .frame(width: 22, height: 20)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .disabled(!ui.query.isEmpty)
+            .help(allCollapsed ? "展开全部供应商" : "收起全部供应商")
+            .accessibilityLabel(allCollapsed ? "展开全部供应商" : "收起全部供应商")
+        }
+    }
+
     private func supplierGroup(_ group: RemoteGroup) -> some View {
         let expanded = !ui.query.isEmpty || !ui.collapsedProviders.contains(group.provider)
+        let pendingCredentials = group.modelRemotes.filter(\.needsCredentials).count
         return VStack(alignment: .leading, spacing: 0) {
             CollapsibleCardHeader(
                 dragID: group.id,
-                dragEnabled: ui.query.isEmpty,
+                // 供应商按名称排序，不再提供拖动排序；模型行拖到右侧路由、供应商内排序不受影响。
+                dragEnabled: false,
                 isExpanded: expanded,
                 toggle: {
                     guard ui.query.isEmpty else { return }
                     if expanded { ui.collapsedProviders.insert(group.provider) }
                     else { ui.collapsedProviders.remove(group.provider) }
                 },
-                accessibilityLabel: "供应商 \(group.provider)，\(group.modelRemotes.count) 个模型",
-                help: ui.query.isEmpty ? "展开或收起；拖动标题调整供应商顺序" : "展开或收起"
+                accessibilityLabel: "供应商 \(group.provider)，\(group.modelRemotes.count) 个模型"
+                    + (pendingCredentials > 0 ? "，\(pendingCredentials) 个待配置凭据" : ""),
+                help: "展开或收起"
             ) {
                 HStack(spacing: 8) {
                     providerBrandIcon(group)
                         .frame(width: 18, height: 18)
                     Text(group.provider).font(.subheadline.bold()).lineLimit(1)
                     Spacer(minLength: 8)
+                    // 收起后看不到模型行里的橙色提示，所以在标题上留一个汇总标记。
+                    if pendingCredentials > 0 {
+                        Image(systemName: "exclamationmark.circle.fill")
+                            .font(.caption)
+                            .foregroundStyle(AppDesign.warning)
+                            .help("\(pendingCredentials) 个模型待配置凭据")
+                    }
                     Text("\(group.modelRemotes.count)").font(.caption).foregroundStyle(.secondary)
                 }
             } accessory: {
