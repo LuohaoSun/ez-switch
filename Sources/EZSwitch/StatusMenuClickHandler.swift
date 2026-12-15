@@ -57,6 +57,14 @@ final class MainStatusItem: NSObject {
             }
     }
 
+    // 状态栏按钮可能随桌面背景变色。每次展开时以应用外观为准，包含路由子菜单。
+    static func applyAppearance(_ appearance: NSAppearance, to menu: NSMenu) {
+        menu.appearance = appearance
+        for item in menu.items {
+            if let submenu = item.submenu { applyAppearance(appearance, to: submenu) }
+        }
+    }
+
     @objc private func pressed(_ button: NSStatusBarButton) {
         guard let menu else { return }
         let timestamp: TimeInterval
@@ -76,6 +84,7 @@ final class MainStatusItem: NSObject {
             state.closed(at: ProcessInfo.processInfo.systemUptime)
             button.highlight(false)
         }
+        Self.applyAppearance(NSApp.effectiveAppearance, to: menu)
         let y = button.isFlipped ? button.bounds.maxY : button.bounds.minY
         menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: y), in: button)
     }

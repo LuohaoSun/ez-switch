@@ -3,6 +3,20 @@ import SwiftUI
 @testable import EZSwitch
 
 struct StatusMenuClickTests {
+    @MainActor @Test func reusedMenuAndRoutesFollowAppearanceChanges() throws {
+        guard #available(macOS 15, *) else { return }
+        _ = NSApplication.shared
+        let menu = NSHostingMenu(rootView: Menu("路由") { Button("模型") {} })
+        menu.update()
+        for name in [NSAppearance.Name.aqua, .darkAqua, .aqua] {
+            let appearance = try #require(NSAppearance(named: name))
+            MainStatusItem.applyAppearance(appearance, to: menu)
+            let submenu = try #require(menu.items.first?.submenu)
+            #expect(menu.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name)
+            #expect(submenu.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == name)
+        }
+    }
+
     @MainActor @Test func mainMenuOpensWithPanelAndOmitsAddressCopy() throws {
         guard #available(macOS 15, *) else { return }
         _ = NSApplication.shared
