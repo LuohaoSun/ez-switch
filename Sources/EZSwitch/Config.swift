@@ -782,7 +782,6 @@ final class ConfigStore: ObservableObject {
     let usageStore: UsageStore
 
     private var server: RouterServer?
-    private var cliServer: CLIControlServer?
     private var dirSource: DispatchSourceFileSystemObject?
     private var reloadTask: Task<Void, Never>?
     private var started = false
@@ -1810,14 +1809,6 @@ final class ConfigStore: ObservableObject {
             try s.start(port: port)
             runningPort = port
             Log.shared.log("server: listening on http://127.0.0.1:\(port)")
-            let control = CLIControlServer(configURL: configURL)
-            do {
-                try control.start(store: self)
-                cliServer = control
-                Log.shared.log("cli: listening on \(CLIControlPath.socket(for: configURL).path)")
-            } catch {
-                Log.shared.log("cli: start failed: \(error)")
-            }
         } catch {
             serverError = "Server failed on port \(port): \(error)"
             Log.shared.log("server: start failed: \(error)")

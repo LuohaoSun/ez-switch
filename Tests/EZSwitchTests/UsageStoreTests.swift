@@ -418,25 +418,29 @@ struct UsageStoreTests {
                                             to: start.addingTimeInterval(3600))
         let lines = csv.components(separatedBy: "\r\n").filter { !$0.isEmpty }
         #expect(lines.count == 3) // header + 2 rows
-        #expect(lines[0].hasSuffix("reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount,bodyBytes,messageCount,reasoningBlocks"))
+        #expect(lines[0].hasSuffix("reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount,bodyBytes,messageCount,reasoningBlocks,preparationMS,connectionMS,uploadMS,responseWaitMS,firstOutputMS"))
 
         let legacy = lines[1].components(separatedBy: ",")
-        #expect(legacy.count == 24)
-        // 末 8 列 = 性能 5 列 + 请求形状 3 列，旧记录全为空。
-        #expect(legacy.suffix(8).allSatisfy { $0.isEmpty })
+        #expect(legacy.count == 29)
+        #expect(legacy.suffix(13).allSatisfy { $0.isEmpty })
 
         let streaming = lines[2].components(separatedBy: ",")
-        #expect(streaming.count == 24)
-        #expect(Array(streaming.suffix(8)) == ["true", "120.500", "40.250", "2000.000", "8", "", "", ""])
+        #expect(streaming.count == 29)
+        #expect(Array(streaming[16..<21]) == ["true", "120.500", "40.250", "2000.000", "8"])
+        #expect(streaming.suffix(8).allSatisfy { $0.isEmpty })
     }
 
     @Test
-    func csvAppendsRequestShapeColumns() async throws {
+    func csvKeepsRequestShapeColumnsAndAppendsBreakdown() async throws {
         let url = try makeDatabaseURL()
         defer { cleanup(url) }
         let start = day(2026, 5, 10)
         let store = UsageStore(url: url)
+        let phases = TTFTBreakdown(preparationMS: 1.25, connectionMS: 0, uploadMS: 22.5,
+                                   responseWaitMS: 70, firstOutputMS: 6.25)
         store.record(record(timestamp: start,
+                            performance: UsagePerformance(streaming: true, ttftMS: 100,
+                                                          requestTTFTMS: 500, breakdown: phases),
                             request: RequestShape(bodyBytes: 2048, messageCount: 3, reasoningBlocks: 1)))
         // 无形状数据 → 三列留空（不写成 0）。
         store.record(record(timestamp: start.addingTimeInterval(1)))
@@ -446,15 +450,16 @@ struct UsageStoreTests {
                                             to: start.addingTimeInterval(3600))
         let lines = csv.components(separatedBy: "\r\n").filter { !$0.isEmpty }
         #expect(lines.count == 3)
-        #expect(lines[0].hasSuffix("bodyBytes,messageCount,reasoningBlocks"))
+        #expect(lines[0].hasSuffix("bodyBytes,messageCount,reasoningBlocks,preparationMS,connectionMS,uploadMS,responseWaitMS,firstOutputMS"))
 
         let withShape = lines[1].components(separatedBy: ",")
-        #expect(withShape.count == 24)
-        #expect(Array(withShape.suffix(3)) == ["2048", "3", "1"])
+        #expect(withShape.count == 29)
+        #expect(Array(withShape[21..<24]) == ["2048", "3", "1"])
+        #expect(Array(withShape.suffix(5)) == ["1.250", "0.000", "22.500", "70.000", "6.250"])
 
         let withoutShape = lines[2].components(separatedBy: ",")
-        #expect(withoutShape.count == 24)
-        #expect(Array(withoutShape.suffix(3)) == ["", "", ""])
+        #expect(withoutShape.count == 29)
+        #expect(withoutShape.suffix(8).allSatisfy { $0.isEmpty })
     }
 
     // MARK: - 清理
@@ -537,12 +542,85 @@ struct UsageStoreTests {
         #expect(try rawHasColumn(url, "request_ttft_ms"))
         #expect(try rawHasColumn(url, "generation_ms"))
         #expect(try rawHasColumn(url, "output_delta_count"))
-        // 请求形状列同样按需补齐（旧库打开后即可写入 26 列）。
+        // 请求形状列同样按需补齐。
         #expect(try rawHasColumn(url, "body_bytes"))
         #expect(try rawHasColumn(url, "message_count"))
         #expect(try rawHasColumn(url, "reasoning_blocks"))
         #expect(try rawIsNull(url, "legacy", "streaming"))
         #expect(try rawIsNull(url, "legacy", "ttft_ms"))
+    }
+
+    @Test
+    func addsNullableBreakdownToExistingV2WithoutLosingTTFT() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let start = day(2026, 5, 10)
+        try rawExec(url, Self.v1SchemaSQL)
+        try rawExec(url, """
+        ALTER TABLE usage_records ADD COLUMN streaming INTEGER;
+        ALTER TABLE usage_records ADD COLUMN ttft_ms REAL;
+        ALTER TABLE usage_records ADD COLUMN request_ttft_ms REAL;
+        ALTER TABLE usage_records ADD COLUMN generation_ms REAL;
+        ALTER TABLE usage_records ADD COLUMN output_delta_count INTEGER;
+        ALTER TABLE usage_records ADD COLUMN body_bytes INTEGER;
+        ALTER TABLE usage_records ADD COLUMN message_count INTEGER;
+        ALTER TABLE usage_records ADD COLUMN reasoning_blocks INTEGER;
+        INSERT INTO usage_records
+          (id, request_id, ts, route_id, route_name, remote_id, provider, model, endpoint,
+           attempt, status, outcome, duration_ms, streaming, ttft_ms, request_ttft_ms, body_bytes)
+        VALUES ('v2', 'req', \(start.timeIntervalSince1970), 'r1', 'R1', 'm1', 'P', 'M', 'chat',
+                1, 200, 'success', 350, 1, 100, 150, 4096);
+        PRAGMA user_version = 2;
+        """)
+        let store = UsageStore(url: url)
+        let end = start.addingTimeInterval(60)
+        let summary = try await store.performanceSnapshot(from: start, to: end, grouping: .model).summary
+        #expect(summary.ttftMeanMS == 100)
+        #expect(summary.requestTTFTMeanMS == 150)
+        #expect(summary.breakdown == nil)
+        #expect(summary.requestBreakdown == nil)
+        #expect(try rawUserVersion(url) == 2)
+        let columns = ["preparation_ms", "connection_ms", "upload_ms", "response_wait_ms", "first_output_ms"]
+        for column in columns {
+            #expect(try rawIsNull(url, "v2", column))
+        }
+        let reopened = UsageStore(url: url)
+        let csv = try await reopened.exportCSV(from: start, to: end)
+        #expect(csv.hasSuffix(",4096,,,,,,,\r\n"))
+    }
+
+    @Test
+    func invalidOrPartialBreakdownsAreDroppedAsAUnit() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let start = day(2026, 5, 10)
+        let end = start.addingTimeInterval(60)
+        let store = UsageStore(url: url)
+        let phases = TTFTBreakdown(preparationMS: 1, connectionMS: 0, uploadMS: 10,
+                                   responseWaitMS: 80, firstOutputMS: 9)
+        let valid = UsagePerformance(streaming: true, ttftMS: 100, requestTTFTMS: 120, breakdown: phases)
+        let invalidID = UUID()
+        var mismatched = valid
+        mismatched.ttftMS = 50
+        store.record(record(id: invalidID, timestamp: start, performance: mismatched))
+        let changes = ["connection_ms = NULL", "connection_ms = 'invalid'", "upload_ms = 99",
+                       "preparation_ms = -1, upload_ms = 12"]
+        for index in changes.indices {
+            store.record(record(timestamp: start, model: "m\(index)", performance: valid))
+        }
+        try await store.flush()
+        #expect(try rawIsNull(url, invalidID.uuidString, "upload_ms"))
+        for (index, change) in changes.enumerated() {
+            try rawExec(url, "UPDATE usage_records SET \(change) WHERE model = 'm\(index)';")
+        }
+        let summary = try await store.performanceSnapshot(from: start, to: end, grouping: .model).summary
+        #expect(summary.ttftSamples == 5)
+        #expect(summary.breakdown == nil)
+        #expect(summary.requestBreakdown == nil)
+        let csv = try await store.exportCSV(from: start, to: end)
+        let lines = csv.components(separatedBy: "\r\n").filter { !$0.isEmpty }.dropFirst()
+        #expect(lines.count == 5)
+        #expect(lines.allSatisfy { $0.hasSuffix(",,,,,") })
     }
 
     @Test

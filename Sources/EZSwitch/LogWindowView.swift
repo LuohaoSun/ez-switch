@@ -28,22 +28,22 @@ enum ActivityTypeScale {
 /// 活动页：顶部实时流向图（请求 → EZSwitch → 上游），下方简洁请求表。
 /// 工具栏保留暂停 / 复制，搜索走 `.searchable`；点图节点只高亮，不改动列表内容。
 struct LogWindowView: View {
-    /// 页面左右外边距（窄于 620 时收紧；`minimumWidth` 之内恒为 20）。
-    private static let wideHorizontalPadding: CGFloat = 20
+    /// 最小宽度下为系统常驻滚动条留出空间，宽窗口继续使用原有页边距。
+    private static let compactPadding: CGFloat = 12
 
     /// 请求表放得下全部列所需的最小页面宽度：列规格的最小内容宽 + 卡片内边距 + 页面左右外边距。
     /// 独立活动窗口用它做最小宽度；设置窗口（最小 1000、侧栏最宽 250）里的详情区恒大于它。
     static let minimumWidth: CGFloat = ActivityColumns.minContentWidth
-        + ActivityColumns.cardInset * 2 + wideHorizontalPadding * 2
+        + ActivityColumns.cardInset * 2 + compactPadding * 2 + 16
 
     @StateObject private var model = ActivityViewModel()
 
     var body: some View {
         GeometryReader { geo in
-            let hPad: CGFloat = geo.size.width < 620 ? 12 : Self.wideHorizontalPadding
+            let hPad: CGFloat = geo.size.width < Self.minimumWidth + 16 ? Self.compactPadding : 20
             VStack(spacing: 0) {
                 // 实时流向图固定在顶部：请求表单独滚动，图不会跟着滚出视野。
-                graphSection
+                graphSection(height: geo.size.height)
                     .padding(.horizontal, hPad)
                     .padding(.top, 12)
                     .padding(.bottom, 10)
@@ -80,31 +80,42 @@ struct LogWindowView: View {
         .onDisappear { model.stop() }
     }
 
-    /// 顶部仪表卡：状态行 + 实时流向拓扑 + 溢出说明。
-    private var graphSection: some View {
-        VStack(alignment: .leading, spacing: 0) {
+    /// 限制流向图占用的高度，较矮的窗口仍能查看请求表。
+    private func graphSection(height: CGFloat) -> some View {
+        let graphHeight = ActivityRouteGraph.height(forNodeCount: model.graphRows.count)
+        let available = max(90, height - 275)
+        return VStack(alignment: .leading, spacing: 0) {
             statusLine
-            ActivityRouteGraph(
-                rows: model.graphRows,
-                activeCount: model.activeCount,
-                selection: model.selection,
-                colorFor: { model.color(for: $0) },
-                isRequestRelated: { model.isRequestRelated($0) },
-                isUpstreamRelated: { model.isUpstreamRelated($0) },
-                onToggleRequest: { model.toggle(request: $0) },
-                onToggleUpstream: { model.toggle(upstream: $0) },
-                onClear: { model.clearSelection() }
-            )
-            .padding(.top, 8)
-
-            if let overflow = model.graphOverflowText {
-                Text(overflow)
-                    .font(ActivityTypeScale.cell)
-                    .foregroundStyle(.secondary)
-                    .padding(.top, 6)
+            if model.showRouteGraph {
+                Spacer().frame(height: 8)
+                if graphHeight > available {
+                    ScrollView { routeGraph }.frame(height: available)
+                } else {
+                    routeGraph
+                }
+                if let overflow = model.graphOverflowText {
+                    Text(overflow)
+                        .font(ActivityTypeScale.cell)
+                        .foregroundStyle(.secondary)
+                        .padding(.top, 6)
+                }
             }
         }
         .cardSurface(padding: AppDesign.Space.card)
+    }
+
+    private var routeGraph: some View {
+        ActivityRouteGraph(
+            rows: model.graphRows,
+            activeCount: model.activeCount,
+            selection: model.selection,
+            colorFor: { model.color(for: $0) },
+            isRequestRelated: { model.isRequestRelated($0) },
+            isUpstreamRelated: { model.isUpstreamRelated($0) },
+            onToggleRequest: { model.toggle(request: $0) },
+            onToggleUpstream: { model.toggle(upstream: $0) },
+            onClear: { model.clearSelection() }
+        )
     }
 
     private var statusLine: some View {
@@ -115,7 +126,15 @@ struct LogWindowView: View {
             Text(model.statusSummary)
                 .font(ActivityTypeScale.label)
                 .foregroundStyle(.secondary)
+                .lineLimit(1)
             Spacer(minLength: 0)
+            Button {
+                model.showRouteGraph.toggle()
+            } label: {
+                Label("流向图", systemImage: model.showRouteGraph ? "chevron.up" : "chevron.down")
+            }
+            .controlSize(.small)
+            .help(model.showRouteGraph ? "收起请求流向图" : "展开请求流向图")
         }
     }
 
@@ -211,7 +230,7 @@ struct LogWindowView: View {
 
     private var footText: String {
         var parts: [String] = []
-        parts.append(model.paused ? "显示已暂停 · 恢复后继续更新" : "每秒刷新 · 点击条目查看缓存、首字与回退过程")
+        parts.append(model.paused ? "显示已暂停 · 恢复后继续更新" : "每秒刷新 · 点击条目查看详情")
         if model.capacity > 0 { parts.append("保留最近 \(model.capacity) 个请求") }
         if model.evictedCount > 0 { parts.append("已超出保留上限 \(model.evictedCount) 个请求") }
         return parts.joined(separator: "　·　")

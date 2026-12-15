@@ -54,6 +54,20 @@ struct ActivityViewModelTests {
                          elapsedMS: elapsedMS, attemptResult: attemptResult)
     }
 
+    @Test func timingUsesItsOwnScopeWithoutRequiringTPS() {
+        let parts = TTFTBreakdown(preparationMS: 10, connectionMS: 10, uploadMS: 40,
+                                  responseWaitMS: 30, firstOutputMS: 10)
+        let perf = UsagePerformance(streaming: true, ttftMS: 100, requestTTFTMS: 200, breakdown: parts)
+        var item = row(performance: perf)
+        #expect(item.requestPerformanceDetail == nil)
+        #expect(item.ttftBreakdown?.networkShare == 0.25)
+        item.requestID = UUID()
+        #expect(item.ttftBreakdown?.networkShare == 0.5)
+        item.phase = .cancelled
+        #expect(item.ttftBreakdown == nil)
+        #expect(row(performance: UsagePerformance(streaming: true, ttftMS: 5)).ttftBreakdown == nil)
+    }
+
     /// 后端 `ActivityRequest` 夹具：用于覆盖 `apply(_:)` 快照接入缝（含 `generatedAt` 计时）。
     private func request(id: UUID,
                          status: ActivityStatus,
@@ -355,11 +369,11 @@ struct ActivityViewModelTests {
 
     // MARK: - 表列宽
 
-    /// 表头与数据行各有 11 个子视图，必须与列规格的列数一致，否则整行错位。
+    /// 表头与数据行各有 12 个子视图，必须与列规格的列数一致，否则整行错位。
     @Test("列规格每列都有最小宽度与权重")
     func columnSpecIsConsistent() {
         let layout = ActivityColumns.layout
-        #expect(layout.minWidths.count == 11)
+        #expect(layout.minWidths.count == 12)
         #expect(layout.weights.count == layout.minWidths.count)
         // 只有路由、上游模型两个文本列参与伸展，其余全部是定宽列。
         let flexible = layout.weights.enumerated().filter { $0.element > 0 }.map(\.offset)
@@ -452,6 +466,7 @@ struct ActivityViewModelTests {
             ("状态", ActivityColumns.status), ("输入", ActivityColumns.tokens),
             ("输出", ActivityColumns.tokens), ("TTFT", ActivityColumns.ttft),
             ("耗时", ActivityColumns.elapsed), ("TPS", ActivityColumns.tps),
+            ("含TTFT", ActivityColumns.tps), ("不含TTFT", ActivityColumns.tps),
         ]
         for (title, column) in headers {
             #expect(measured(Text(title).font(ActivityTypeScale.cell)) <= column,
@@ -478,6 +493,7 @@ struct ActivityViewModelTests {
         // 10 × 1000 / (200 + 800) = 10.0。
         #expect(model.ttftText == "200 ms")
         #expect(model.tpsIncludingTTFTText == "10.0")
+        #expect(model.tpsExcludingTTFTText == "12.5")
         #expect(model.requestPerformanceDetail?.ttftMS == 200)
     }
 
@@ -505,6 +521,7 @@ struct ActivityViewModelTests {
             #expect(model.requestPerformanceDetail == nil)
             #expect(model.ttftText == "—")
             #expect(model.tpsIncludingTTFTText == "—")
+            #expect(model.tpsExcludingTTFTText == "—")
         }
 
         let nonStreaming = row(phase: .succeeded, tokens: tokens,
@@ -822,6 +839,8 @@ struct ActivityViewModelTests {
         // 逐尝试口径：TTFT 用该次尝试自身（100ms），不是请求级 999ms。
         #expect(newest.ttftText == "100 ms")
         #expect(newest.tpsIncludingTTFTText == "40.0")
+        #expect(newest.tpsExcludingTTFTText == "50.0")
+        #expect(model.copyText().contains("TPS(含TTFT) 40.0  TPS(不含TTFT) 50.0"))
 
         #expect(older.attemptIndex == 1)
         #expect(older.attemptCount == 2)
@@ -831,6 +850,7 @@ struct ActivityViewModelTests {
         #expect(older.identityModelText == "OpenAI · gpt-5")
         #expect(older.elapsedMS == 800)
         #expect(older.ttftText == "—")
+        #expect(older.tpsExcludingTTFTText == "—")
         #expect(older.groupID == id)
         #expect(newest.groupID == id)
         #expect(older.detailLines.contains(where: { $0.contains("已切换到 DeepSeek · deepseek-chat") }))

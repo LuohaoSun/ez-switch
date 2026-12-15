@@ -244,28 +244,17 @@ struct MenuUsageSummaryTests {
     // MARK: - 菜单打开过滤
 
     @Test
-    func menuFilterKeepsRootOnly() {
-        #expect(MenuUsageSummary.shouldRefreshForMenu(NSMenu(title: "root")))
-
-        let parentMenu = NSMenu(title: "parent")
-        let item = NSMenuItem(title: "models", action: nil, keyEquivalent: "")
-        parentMenu.addItem(item)
-        let submenu = NSMenu(title: "sub")
-        parentMenu.setSubmenu(submenu, for: item)
-        #expect(!MenuUsageSummary.shouldRefreshForMenu(submenu))
-
-        #expect(!MenuUsageSummary.shouldRefreshForMenu(nil))
-        #expect(!MenuUsageSummary.shouldRefreshForMenu("not a menu"))
-    }
-
-    @Test
-    func rootMenuTrackingTriggersRefresh() async {
+    func onlyMonitorOpeningTriggersRefresh() async {
         let recorder = Recorder()
         let center = NotificationCenter()
         let summary = MenuUsageSummary(load: countingLoader(recorder),
                                        coalesceInterval: 0, notificationCenter: center)
 
         center.post(name: NSMenu.didBeginTrackingNotification, object: NSMenu(title: "root"))
+        await Task.yield()
+        await summary.waitForIdle()
+        #expect(recorder.count == 0)
+        summary.invalidate()
         #expect(await waitUntil { summary.todayTokens == 1 })
         await summary.waitForIdle()
         #expect(recorder.count == 1)

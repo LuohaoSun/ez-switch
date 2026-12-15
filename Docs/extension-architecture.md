@@ -19,10 +19,10 @@
 
 ## 组合点
 
-`Sources/EZSwitch/BuiltinExtensions.swift` 是**唯一**在主干中指名具体可选扩展（当前只有出站代理）与连接器的地方。它集中三件事：
+`Sources/EZSwitch/BuiltinExtensions.swift` 统一注册具体可选扩展与连接器。
 
 - `connectors`：向 `ExtensionRegistry` 提供连接器定义（当前列表为空，没有内置连接器）；
-- `panes`：向设置页提供扩展卡片（出站代理一张独立可折叠卡片；注册了连接器时，每个连接器各一张）；
+- `panes` 向设置页提供出站代理、命令行工具、Token 监控等独立卡片。
 - `start`：在启动时接入 `ExtensionRuntime`。
 
 除该文件与各扩展自身目录外，主干不出现任何扩展专有名称。
@@ -32,6 +32,8 @@
 扩展的实现、状态、专有 UI 与测试集中在一处：
 
 - 出站代理面板：`Sources/EZSwitch/Extensions/Proxy/`（通用策略与传输在主干 `OutboundPolicy.swift`，不属任何连接器）
+- `Sources/EZSwitch/Extensions/CLI/` 管理命令行安装、命令执行和控制套接字。客户端单独编译为 `ezs`，随扩展一起裁剪。`extensions.cli.enabled` 缺省为真，兼容旧配置。
+- `Sources/EZSwitch/Extensions/TPS/` 管理菜单栏、弹窗和分钟采样。`extensions.tps.enabled` 缺省为假。宿主仅传递字节增量、有效事件数量、尝试时间及统计数据。停用后不再创建观察器。
 - 连接器（当前无内置）：约定集中在 `Sources/EZSwitch/Extensions/<连接器>/`，专有测试在 `Tests/EZSwitchTests/Extensions/<连接器>/`
 
 目录按扩展划分，便于整体增删，不需要在主干各文件中散点摘除。
@@ -42,7 +44,10 @@
 
 - `EZSWITCH_DISABLE_PROXY=1`：排除 `Extensions/Proxy` 源码与测试，不定义 `EZSWITCH_PROXY_EXTENSION`；通用出站接口保留，组合点返回直连策略，已保存的代理配置原样保留。
 
-默认包含该扩展，`BuiltinExtensions` 通过条件注册组合；连接器框架本身不受影响，只是当前没有内置连接器可注册。
+- `EZSWITCH_DISABLE_CLI=1` 排除命令行扩展、`ezs` 可执行文件与对应测试。打包时也跳过该文件。
+- `EZSWITCH_DISABLE_TPS=1` 排除菜单栏 TPS 扩展、采样与曲线测试。活动列表仍可显示每次请求的两种 TPS。
+
+省略开关时三项都编入应用，可在设置中分别控制运行时开关。
 
 ## 移除契约
 
@@ -87,6 +92,7 @@ bash Scripts/check-extension-boundaries.sh
 
 # 2) 无代理构建与测试：排除代理源码与专有测试的全量编译 + 测试
 EZSWITCH_DISABLE_PROXY=1 swift test
+EZSWITCH_DISABLE_CLI=1 EZSWITCH_DISABLE_TPS=1 EZSWITCH_DISABLE_PROXY=1 swift test
 
 # 3) 常规构建与测试：含全部扩展
 swift test

@@ -68,6 +68,34 @@ struct PerformanceViewModelTests {
         return PerformanceGroupRow(id: title, title: title, subtitle: "", summary: summary)
     }
 
+    @Test func networkShareRespectsGroupingAndMissingValues() {
+        var a = makeRow("A")
+        let first = TTFTBreakdown(preparationMS: 5, connectionMS: 10, uploadMS: 40,
+                                  responseWaitMS: 20, firstOutputMS: 25)
+        a.summary.breakdown = TTFTBreakdownSummary(mean: first, samples: 2)
+        var withFallback = first
+        withFallback.priorWaitMS = 100
+        a.summary.requestBreakdown = TTFTBreakdownSummary(mean: withFallback, samples: 2)
+        var b = makeRow("B")
+        var other = first
+        other.responseWaitMS += 50
+        b.summary.breakdown = TTFTBreakdownSummary(mean: other, samples: 1)
+        b.summary.requestBreakdown = b.summary.breakdown
+        let rows = [makeRow("Unknown"), a, b]
+        for grouping in [UsageGrouping.provider, .model, .route] {
+            let sorted = PerformanceSort.sorted(rows, by: .networkShare, grouping: grouping, ascending: false)
+            #expect(sorted.map(\.title) == (grouping == .route ? ["B", "A", "Unknown"] : ["A", "B", "Unknown"]))
+        }
+        #expect(PerformanceFormat.networkShare(nil) == "—")
+        #expect(PerformanceFormat.networkShare(0) == "0.0%")
+        #expect(PerformanceFormat.networkShare(1.01) == "—")
+        #expect(PerformanceFormat.networkShare(0.375) == "37.5%")
+        let model = UsageViewModel()
+        model.expandedTimingGroups.insert("A")
+        model.performanceGrouping = .route
+        #expect(model.expandedTimingGroups.isEmpty)
+    }
+
     private func makeSnapshot(attempts: Int,
                               ttftMean: Double? = nil,
                               requestSamples: Int = 0,

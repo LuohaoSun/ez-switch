@@ -33,7 +33,7 @@ enum ControlClientError: Error, LocalizedError, Equatable {
             return "control socket path is too long"
         case .socket(let code):
             let reason = String(cString: strerror(code))
-            return "cannot reach EZ Switch (\(reason)); make sure the app is running"
+            return "cannot reach EZ Switch (\(reason)); make sure the app is running and the CLI extension is enabled"
         case .responseTooLarge:
             return "control response exceeded 1 MiB"
         case .responseMissing:

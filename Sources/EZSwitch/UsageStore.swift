@@ -12,8 +12,7 @@ import SQLite3
 final class UsageStore: @unchecked Sendable {
 
     /// 当前 schema 版本；升级时必须写迁移，且不得清空已有数据。
-    /// v2：追加流式性能列（streaming/ttft_ms/request_ttft_ms/generation_ms/output_delta_count），
-    /// 全部为 nullable，旧记录保持 NULL，一律不重建表。
+    /// v2：流式性能、请求形状及首输出分阶段耗时均为可选列，按需补齐后旧记录保持 NULL。
     static let schemaVersion: Int32 = 2
 
     /// 成功写入或清除后发布，作为"今日用量"等派生视图的失效信号。
@@ -81,6 +80,125 @@ final class UsageStore: @unchecked Sendable {
 
     // MARK: - 查询
 
+    struct SecondTotals: Equatable, Sendable {
+        var input = 0.0
+        var output = 0.0
+    }
+
+    struct MinuteTotals: Sendable {
+        var input = 0
+        var output = 0.0
+        var sent: Int?
+        var received: Int?
+        // 仅回填滚动窗口覆盖的秒，不将整分钟数据平摊成秒级读数。
+        var seconds: [Int: SecondTotals] = [:]
+    }
+
+    /// 先排入与 record 相同的串行队列，再启用实时计数。包括尚未结束的当前分钟，
+    /// 使重启前在该分钟内已结束的请求也能在下一次刷新时显示。
+    func loadRecentMinutes(endingAt now: Date, completion: @escaping @Sendable (Result<[Int: MinuteTotals], Error>) -> Void) {
+        queue.async { [self] in
+            completion(Result { try recentMinutes(requireDB(force: true), endingAt: now) })
+        }
+    }
+
+    private func recentMinutes(_ db: OpaquePointer, endingAt now: Date) throws -> [Int: MinuteTotals] {
+        let end = now.timeIntervalSince1970
+        let first = Int(end / 60) - 60
+        let lower = Double(first * 60)
+        let recent = Int(end) - 60
+        var totals: [Int: MinuteTotals] = [:]
+        // ts 是整个请求的起点。回退时用两种 TTFT 的差值修正尝试起点。
+        // 输出可能跨越窗口左边界，查询中也纳入窗口之前开始、窗口内结束的请求。
+        let rows = try prepare(db, """
+            SELECT ts, duration_ms, input_tokens, output_tokens, ttft_ms, request_ttft_ms, generation_ms
+            FROM usage_records WHERE ts < ? AND (ts >= ? OR
+              ts + (duration_ms + COALESCE(request_ttft_ms, 0)) / 1000.0 >= ?)
+            AND (input_tokens IS NOT NULL OR output_tokens IS NOT NULL)
+            """)
+        defer { sqlite3_finalize(rows) }
+        sqlite3_bind_double(rows, 1, end)
+        sqlite3_bind_double(rows, 2, lower)
+        sqlite3_bind_double(rows, 3, lower)
+        while try nextRow(db, rows) {
+            let ts = sqlite3_column_double(rows, 0)
+            let wait = sanitizedDouble(rows, 4)
+            let prior = wait.map { max(0, (sanitizedDouble(rows, 5) ?? $0) - $0) } ?? 0
+            let start = ts + prior / 1000
+            guard start < end else { continue }
+            if start >= lower, let input = optionalInt(rows, 2), input > 0 {
+                let key = Int(start / 60)
+                let current = totals[key]?.input ?? 0
+                totals[key, default: MinuteTotals()].input = current + min(input, Int.max - current)
+                if Int(start) >= recent {
+                    totals[key, default: MinuteTotals()].seconds[Int(start), default: SecondTotals()].input += Double(input)
+                }
+            }
+            guard let output = optionalInt(rows, 3), output > 0 else { continue }
+            if let wait, let generation = sanitizedDouble(rows, 6), generation > 0 {
+                let begin = start + wait / 1000
+                let finish = min(end, begin + generation / 1000)
+                let visible = max(lower, begin)
+                guard finish > visible else { continue }
+                for minute in Int(visible / 60)...Int(finish / 60) {
+                    let left = Double(minute * 60)
+                    let overlap = min(finish, left + 60) - max(visible, left)
+                    guard overlap > 0 else { continue }
+                    totals[minute, default: MinuteTotals()].output += Double(output) * overlap / (finish - begin)
+                }
+                if finish > Double(recent) {
+                    for second in max(recent, Int(visible))..<Int(ceil(finish)) {
+                        let overlap = min(finish, Double(second + 1)) - max(begin, Double(second))
+                        totals[second / 60, default: MinuteTotals()].seconds[second, default: SecondTotals()].output +=
+                            Double(output) * overlap / (finish - begin)
+                    }
+                }
+            } else {
+                let finish = start + (sanitizedDouble(rows, 1) ?? 0) / 1000
+                if finish >= lower && finish <= end {
+                    totals[Int(finish / 60), default: MinuteTotals()].output += Double(output)
+                    if Int(finish) >= recent {
+                        totals[Int(finish / 60), default: MinuteTotals()].seconds[Int(finish), default: SecondTotals()].output += Double(output)
+                    }
+                }
+            }
+        }
+        let traffic = try prepare(db, "SELECT minute, sent, received FROM transfer_minutes WHERE minute BETWEEN ? AND ?")
+        defer { sqlite3_finalize(traffic) }
+        bindOptionalInt(traffic, 1, first)
+        bindOptionalInt(traffic, 2, first + 60)
+        while try nextRow(db, traffic) {
+            let minute = Int(sqlite3_column_int64(traffic, 0))
+            totals[minute, default: MinuteTotals()].sent = optionalInt(traffic, 1)
+            totals[minute, default: MinuteTotals()].received = optionalInt(traffic, 2)
+        }
+        return totals
+    }
+
+    private func nextRow(_ db: OpaquePointer, _ statement: OpaquePointer) throws -> Bool {
+        switch sqlite3_step(statement) {
+        case SQLITE_ROW: return true
+        case SQLITE_DONE: return false
+        default: throw UsageStoreError.sqlite(message: lastErrorMessage(db), code: sqlite3_errcode(db))
+        }
+    }
+
+    /// 仅缓存已结束分钟的双向正文计数；重复保存同一分钟只覆盖，不叠加。
+    func saveTransfer(minute: Int, sent: Int, received: Int) {
+        queue.async { [self] in
+            do {
+                let db = try requireDB()
+                let row = try prepare(db, "INSERT OR REPLACE INTO transfer_minutes(minute,sent,received) VALUES (?,?,?)")
+                defer { sqlite3_finalize(row) }
+                bindOptionalInt(row, 1, minute)
+                bindOptionalInt(row, 2, sent)
+                bindOptionalInt(row, 3, received)
+                try stepToDone(db, row)
+                try execute(db, "DELETE FROM transfer_minutes WHERE minute < \(minute - 59)")
+            } catch { Log.shared.log("usage: transfer history unavailable: \(error)") }
+        }
+    }
+
     /// 统计 `[from, to)` 内的用量，按本地日历天分桶（含 DST）。
     /// `includeHourly` 为 true 时额外按本地日历小时分桶（`hours`）；默认 false，不执行小时查询。
     func snapshot(from: Date, to: Date, grouping: UsageGrouping,
@@ -116,7 +234,7 @@ final class UsageStore: @unchecked Sendable {
     func clear() async throws {
         try await onQueue { [self] in
             let db = try requireDB(force: true)
-            try execute(db, "DELETE FROM usage_records;")
+            try execute(db, "DELETE FROM usage_records; DELETE FROM transfer_minutes;")
             writeError = nil
             postDidChange()
         }
@@ -230,7 +348,7 @@ final class UsageStore: @unchecked Sendable {
     }
 
     /// schema 与 user_version 在同一事务内提交；失败回滚，已存在的库保持原样。
-    /// 各版本迁移步骤按序追加：只对“旧于该版本”的库执行，已是最新的库不再触碰。
+    /// 同一版本也按列检查，兼容尚未采集请求形状或分阶段耗时的库。
     private func migrate(_ handle: OpaquePointer, from version: Int32) throws {
         try execute(handle, "BEGIN IMMEDIATE;")
         do {
@@ -299,9 +417,9 @@ final class UsageStore: @unchecked Sendable {
           (id, request_id, ts, route_id, route_name, remote_id, provider, model, endpoint,
            attempt, status, outcome, duration_ms, input_tokens, output_tokens,
            cached_input_tokens, cache_write_tokens, reasoning_tokens,
-           streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count,
-           body_bytes, message_count, reasoning_blocks)
-        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?);
+           \(Self.performanceColumns), body_bytes, message_count, reasoning_blocks)
+        VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9, ?10,?11,?12,?13,?14,?15,?16,?17,?18,
+                ?19,?20,?21,?22,?23, ?24,?25,?26,?27,?28, ?29,?30,?31);
         """
         let statement = try prepare(db, sql)
         defer { sqlite3_finalize(statement) }
@@ -324,7 +442,7 @@ final class UsageStore: @unchecked Sendable {
         bindOptionalInt(statement, 17, record.tokens.cacheWrite)
         bindOptionalInt(statement, 18, record.tokens.reasoning)
         bindPerformance(statement, startingAt: 19, record.performance)
-        bindRequestShape(statement, startingAt: 24, record.request)
+        bindRequestShape(statement, startingAt: 29, record.request)
         try stepToDone(db, statement)
     }
 
@@ -333,7 +451,7 @@ final class UsageStore: @unchecked Sendable {
     private func bindPerformance(_ statement: OpaquePointer, startingAt index: Int32,
                                  _ performance: UsagePerformance?) {
         guard let performance else {
-            for offset in 0..<5 { sqlite3_bind_null(statement, index + Int32(offset)) }
+            for offset in 0..<10 { sqlite3_bind_null(statement, index + Int32(offset)) }
             return
         }
         sqlite3_bind_int(statement, index, performance.streaming ? 1 : 0)
@@ -341,6 +459,15 @@ final class UsageStore: @unchecked Sendable {
         bindOptionalDouble(statement, index + 2, Self.sanitizedDuration(performance.requestTTFTMS))
         bindOptionalDouble(statement, index + 3, Self.sanitizedDuration(performance.generationMS))
         sqlite3_bind_int64(statement, index + 4, Int64(max(0, performance.outputDeltaCount)))
+
+        // 只存本次尝试的完整分段。请求级的先前等待由两种 TTFT 之差推导。
+        let phases = performance.streaming && performance.breakdown?.priorWaitMS == 0
+            ? performance.breakdown?.validated(for: performance.ttftMS) : nil
+        bindOptionalDouble(statement, index + 5, phases?.preparationMS)
+        bindOptionalDouble(statement, index + 6, phases?.connectionMS)
+        bindOptionalDouble(statement, index + 7, phases?.uploadMS)
+        bindOptionalDouble(statement, index + 8, phases?.responseWaitMS)
+        bindOptionalDouble(statement, index + 9, phases?.firstOutputMS)
     }
 
     /// 请求形状三列：`request == nil` 时全写 NULL（旧记录无形状数据）。
@@ -579,6 +706,7 @@ final class UsageStore: @unchecked Sendable {
     ///   是 TTFT 的资格分母（无论是否带 usage）。
     /// - TTFT 均值样本：成功流式且有合法 attempt TTFT（`ttftMeanMS`）/ 合法 request TTFT
     ///   （`requestTTFTMeanMS`）；两者独立计数，缺 usage 不影响 TTFT。
+    /// - 分阶段均值只计入完整且与 TTFT 匹配的样本，尝试与请求各自独立计数。
     /// - TPS 有效队列：成功流式 + 有限非负 attempt TTFT + 有限非负 request TTFT +
     ///   有限正 generation + outputTokens≥2 + deltaCount≥2。
     ///   三个速率均为 Σ输出 / Σ时长，绝不取逐请求速率的算术平均：
@@ -597,7 +725,7 @@ final class UsageStore: @unchecked Sendable {
         guard from < to else { return snapshot }
         let sql = """
         SELECT route_id, route_name, provider, model, outcome, status, output_tokens, request_id,
-               streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count
+               \(Self.performanceColumns)
         FROM usage_records
         WHERE ts >= ? AND ts < ?
         ORDER BY ts ASC, id ASC;
@@ -675,6 +803,37 @@ final class UsageStore: @unchecked Sendable {
         return snapshot
     }
 
+    /// 各阶段共用同一组有效样本，均值之比即各阶段总时长之比。
+    private struct BreakdownAccumulator {
+        private var samples = 0
+        private var sum = TTFTBreakdown(preparationMS: 0, connectionMS: 0, uploadMS: 0,
+                                        responseWaitMS: 0, firstOutputMS: 0)
+
+        mutating func add(_ phases: TTFTBreakdown?) {
+            guard let phases else { return }
+            samples += 1
+            sum.preparationMS += phases.preparationMS
+            sum.connectionMS += phases.connectionMS
+            sum.uploadMS += phases.uploadMS
+            sum.responseWaitMS += phases.responseWaitMS
+            sum.firstOutputMS += phases.firstOutputMS
+            sum.priorWaitMS += phases.priorWaitMS
+        }
+
+        var summary: TTFTBreakdownSummary? {
+            guard samples > 0 else { return nil }
+            let count = Double(samples)
+            let mean = TTFTBreakdown(preparationMS: sum.preparationMS / count,
+                                     connectionMS: sum.connectionMS / count,
+                                     uploadMS: sum.uploadMS / count,
+                                     responseWaitMS: sum.responseWaitMS / count,
+                                     firstOutputMS: sum.firstOutputMS / count,
+                                     priorWaitMS: sum.priorWaitMS / count)
+            guard mean.totalMS.isFinite, mean.totalMS > 0 else { return nil }
+            return TTFTBreakdownSummary(mean: mean, samples: samples)
+        }
+    }
+
     /// 单组/总览的性能累加器（引用类型：字典内原地累加，避免逐行复制样本数组）。
     /// 求和量一律用 `Double`，既避免 Int 溢出，也让加权速率的分母/分子全程保持浮点。
     private final class PerformanceAggregator {
@@ -692,6 +851,8 @@ final class UsageStore: @unchecked Sendable {
         private var ttftCount = 0
         private var requestTTFTSum = 0.0
         private var requestTTFTCount = 0
+        private var breakdown = BreakdownAccumulator()
+        private var requestBreakdown = BreakdownAccumulator()
         // TPS 有效队列：含 / 不含 TTFT 的三个速率共用同一批样本（只换分母，保证可直接对照）。
         private var tpsCount = 0
         private var tpsOutputSum = 0.0
@@ -730,6 +891,8 @@ final class UsageStore: @unchecked Sendable {
                 requestTTFTSum += requestTTFT
                 requestTTFTCount += 1
             }
+            breakdown.add(performance.breakdown)
+            requestBreakdown.add(performance.requestBreakdown)
             // TPS 有效队列：成功流式 + 双 TTFT + 合法生成时长 + 输出/增量下限，缺一即不进。
             // 分母覆盖整个响应期（TTFT + 生成时长），攒批一次性下发的样本也照常计入。
             guard let ttft, let requestTTFT,
@@ -755,6 +918,8 @@ final class UsageStore: @unchecked Sendable {
             summary.tpsSamples = tpsCount
             summary.ttftMeanMS = Self.mean(sum: ttftSum, count: ttftCount)
             summary.requestTTFTMeanMS = Self.mean(sum: requestTTFTSum, count: requestTTFTCount)
+            summary.breakdown = breakdown.summary
+            summary.requestBreakdown = requestBreakdown.summary
             summary.tpsIncludingTTFT = Self.rate(outputSum: tpsOutputSum,
                                                  timeSumMS: tpsTTFTSum + tpsGenerationSum, count: tpsCount)
             summary.requestTpsIncludingTTFT = Self.rate(outputSum: tpsOutputSum,
@@ -800,8 +965,7 @@ final class UsageStore: @unchecked Sendable {
         SELECT ts, request_id, route_id, route_name, provider, model, endpoint, attempt, status,
                outcome, duration_ms, input_tokens, output_tokens, cached_input_tokens,
                cache_write_tokens, reasoning_tokens,
-               streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count,
-               body_bytes, message_count, reasoning_blocks
+               \(Self.performanceColumns), body_bytes, message_count, reasoning_blocks
         FROM usage_records
         WHERE ts >= ? AND ts < ?
         ORDER BY ts ASC, id ASC;
@@ -844,9 +1008,14 @@ final class UsageStore: @unchecked Sendable {
                 Self.csvNumber(performance?.generationMS),
                 performance.map { String($0.outputDeltaCount) } ?? "",
                 // 请求形状列：无形状数据（旧记录）留空；计数未知也留空，不写成 0。
-                optionalInt(statement, 21).map(String.init) ?? "",
-                optionalInt(statement, 22).map(String.init) ?? "",
-                optionalInt(statement, 23).map(String.init) ?? "",
+                optionalInt(statement, 26).map(String.init) ?? "",
+                optionalInt(statement, 27).map(String.init) ?? "",
+                optionalInt(statement, 28).map(String.init) ?? "",
+                Self.csvNumber(performance?.breakdown?.preparationMS),
+                Self.csvNumber(performance?.breakdown?.connectionMS),
+                Self.csvNumber(performance?.breakdown?.uploadMS),
+                Self.csvNumber(performance?.breakdown?.responseWaitMS),
+                Self.csvNumber(performance?.breakdown?.firstOutputMS),
             ]
             lines.append(fields.map(Self.csvField).joined(separator: ","))
         }
@@ -929,19 +1098,31 @@ final class UsageStore: @unchecked Sendable {
 
     /// 读取时长列并对磁盘上的历史值再做一次防御性归一：非有限或负数归 `nil`。
     private func sanitizedDouble(_ statement: OpaquePointer, _ index: Int32) -> Double? {
-        guard sqlite3_column_type(statement, index) != SQLITE_NULL else { return nil }
+        // SQLite 会把非数值文本隐式转成 0，不能视作实测的零耗时。
+        let type = sqlite3_column_type(statement, index)
+        guard type == SQLITE_FLOAT || type == SQLITE_INTEGER else { return nil }
         return Self.sanitizedDuration(sqlite3_column_double(statement, index))
     }
 
-    /// 从 `streaming` 起始列读取一条性能采样；`streaming IS NULL` 表示该记录无性能数据。
-    /// 其后四列依序为 ttft_ms、request_ttft_ms、generation_ms、output_delta_count。
+    /// 与 `performanceColumns` 对齐。分段缺失或不匹配时仍保留原始 TTFT 和 TPS。
     private func readPerformance(_ statement: OpaquePointer, streamingIndex: Int32) -> UsagePerformance? {
         guard sqlite3_column_type(statement, streamingIndex) != SQLITE_NULL else { return nil }
-        return UsagePerformance(streaming: sqlite3_column_int(statement, streamingIndex) != 0,
-                                ttftMS: sanitizedDouble(statement, streamingIndex + 1),
-                                requestTTFTMS: sanitizedDouble(statement, streamingIndex + 2),
-                                generationMS: sanitizedDouble(statement, streamingIndex + 3),
-                                outputDeltaCount: Int(sqlite3_column_int64(statement, streamingIndex + 4)))
+        var result = UsagePerformance(streaming: sqlite3_column_int(statement, streamingIndex) != 0,
+                                      ttftMS: sanitizedDouble(statement, streamingIndex + 1),
+                                      requestTTFTMS: sanitizedDouble(statement, streamingIndex + 2),
+                                      generationMS: sanitizedDouble(statement, streamingIndex + 3),
+                                      outputDeltaCount: Int(sqlite3_column_int64(statement, streamingIndex + 4)))
+        if result.streaming,
+           let preparation = sanitizedDouble(statement, streamingIndex + 5),
+           let connection = sanitizedDouble(statement, streamingIndex + 6),
+           let upload = sanitizedDouble(statement, streamingIndex + 7),
+           let responseWait = sanitizedDouble(statement, streamingIndex + 8),
+           let firstOutput = sanitizedDouble(statement, streamingIndex + 9) {
+            let phases = TTFTBreakdown(preparationMS: preparation, connectionMS: connection,
+                                       uploadMS: upload, responseWaitMS: responseWait, firstOutputMS: firstOutput)
+            result.breakdown = phases.validated(for: result.ttftMS)
+        }
+        return result
     }
 
     private func readTotals(_ statement: OpaquePointer, offset: Int32) -> UsageTotals {
@@ -992,6 +1173,12 @@ final class UsageStore: @unchecked Sendable {
              COALESCE(SUM(CASE WHEN cached_input_tokens IS NOT NULL THEN input_tokens ELSE 0 END), 0)
     """
 
+    /// INSERT 与两处 SELECT 共用显式列序，兼容迁移后物理列序不同的旧表。
+    private static let performanceColumns = """
+    streaming, ttft_ms, request_ttft_ms, generation_ms, output_delta_count,
+    preparation_ms, connection_ms, upload_ms, response_wait_ms, first_output_ms
+    """
+
     private static let schemaSQL = """
     CREATE TABLE IF NOT EXISTS usage_records (
         id TEXT PRIMARY KEY NOT NULL,
@@ -1019,7 +1206,15 @@ final class UsageStore: @unchecked Sendable {
         output_delta_count INTEGER,
         body_bytes INTEGER,
         message_count INTEGER,
-        reasoning_blocks INTEGER
+        reasoning_blocks INTEGER,
+        preparation_ms REAL,
+        connection_ms REAL,
+        upload_ms REAL,
+        response_wait_ms REAL,
+        first_output_ms REAL
+    );
+    CREATE TABLE IF NOT EXISTS transfer_minutes (
+        minute INTEGER PRIMARY KEY, sent INTEGER NOT NULL, received INTEGER NOT NULL
     );
     CREATE INDEX IF NOT EXISTS idx_usage_ts ON usage_records(ts);
     CREATE INDEX IF NOT EXISTS idx_usage_request ON usage_records(request_id);
@@ -1029,8 +1224,6 @@ final class UsageStore: @unchecked Sendable {
     """
 
     /// 可选列（列名 + 定义）。迁移时按 table_info 只补缺失项。
-    /// 列顺序：streaming、ttft_ms、request_ttft_ms、generation_ms、output_delta_count，
-    /// 随后是请求形状三列 body_bytes、message_count、reasoning_blocks。
     private static let additiveColumns: [(name: String, definition: String)] = [
         ("streaming", "INTEGER"),
         ("ttft_ms", "REAL"),
@@ -1040,9 +1233,14 @@ final class UsageStore: @unchecked Sendable {
         ("body_bytes", "INTEGER"),
         ("message_count", "INTEGER"),
         ("reasoning_blocks", "INTEGER"),
+        ("preparation_ms", "REAL"),
+        ("connection_ms", "REAL"),
+        ("upload_ms", "REAL"),
+        ("response_wait_ms", "REAL"),
+        ("first_output_ms", "REAL"),
     ]
 
-    private static let csvHeader = "timestamp,requestID,routeID,routeName,provider,model,endpoint,attempt,status,outcome,durationMS,inputTokens,outputTokens,cachedInputTokens,cacheWriteTokens,reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount,bodyBytes,messageCount,reasoningBlocks"
+    private static let csvHeader = "timestamp,requestID,routeID,routeName,provider,model,endpoint,attempt,status,outcome,durationMS,inputTokens,outputTokens,cachedInputTokens,cacheWriteTokens,reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount,bodyBytes,messageCount,reasoningBlocks,preparationMS,connectionMS,uploadMS,responseWaitMS,firstOutputMS"
 }
 
 // MARK: - 错误

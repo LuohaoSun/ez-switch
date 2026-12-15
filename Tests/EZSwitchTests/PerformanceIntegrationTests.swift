@@ -202,6 +202,42 @@ struct PerformanceIntegrationTests {
 
     // MARK: Streaming success
 
+    @Test func realHTTPTransportTimesFirstOutputAfterHeartbeat() async throws {
+        // 两层本机路由。内层用可控的 SSE，外层保留真实的 URLSession 连接和 delegate 顺序。
+        let sse = [Data(": ping\n\n".utf8), chatDelta("Hello"), Data("data: [DONE]\n\n".utf8)]
+        let mock = mockSession { _ in
+            PerfMockURLProtocol.Reply(headers: ["Content-Type": "text/event-stream"], chunks: sse,
+                                      headDelay: 0.04, chunkDelay: 0.05)
+        }
+        defer { PerfMockURLProtocol.handler = nil }
+        let target = remote("Mock", "test", baseURL: "https://mock.test/v1")
+        let innerRoute = FakeModel(id: UUID(), fakeModelID: "inner", displayName: "inner", remoteID: target.id)
+        let inner = try start([target], fakeModels: [innerRoute], spy: PerfRecordSpy(), session: mock)
+        defer { inner.stop() }
+        let innerPort = try #require(inner.boundPort)
+        let local = remote("Local", "inner", baseURL: "http://127.0.0.1:\(innerPort)/v1")
+        let route = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: local.id)
+        let spy = PerfRecordSpy()
+        let config = URLSessionConfiguration.ephemeral
+        config.connectionProxyDictionary = [:]
+        let session = URLSession(configuration: config)
+        defer { session.invalidateAndCancel() }
+        let outer = try start([local], fakeModels: [route], spy: spy, session: session)
+        defer { outer.stop() }
+        let port = try #require(outer.boundPort)
+        let response = try await post(session, port: port, path: "/v1/chat/completions",
+                                      body: #"{"model":"main","stream":true}"#)
+        #expect(response.statusCode == 200)
+        let records = await waitFor(spy, count: 1)
+        let perf = try #require(records.first?.performance)
+        let phases = try #require(perf.breakdown)
+        #expect(phases.validated(for: perf.ttftMS) != nil)
+        #expect(phases.responseWaitMS >= 20)
+        #expect(phases.firstOutputMS >= 20)
+        #expect(phases.networkShare != nil)
+        #expect(perf.requestBreakdown?.validated(for: perf.requestTTFTMS) != nil)
+    }
+
     @Test func streamingChatSuccessRecordsTTFTAndGeneration() async throws {
         let sse = [
             Data("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n".utf8),

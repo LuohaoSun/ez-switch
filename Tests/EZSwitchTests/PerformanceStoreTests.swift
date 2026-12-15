@@ -193,6 +193,78 @@ struct PerformanceStoreTests {
         #expect(approx(summary.tpsExcludingTTFT, 100))
     }
 
+    // MARK: - TTFT 分阶段耗时
+
+    @Test
+    func breakdownUsesMatchedTotalsWithSeparateFallbackWaitAcrossReopen() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let start = day(2026, 5, 10)
+        let store = UsageStore(url: url)
+        let short = TTFTBreakdown(preparationMS: 10, connectionMS: 10, uploadMS: 30,
+                                  responseWaitMS: 40, firstOutputMS: 10)
+        let long = TTFTBreakdown(preparationMS: 10, connectionMS: 20, uploadMS: 70,
+                                 responseWaitMS: 750, firstOutputMS: 50)
+        // 第一条无用量，第二条含先前等待 400 ms。两条均无 TPS，仍有完整分段。
+        store.record(record(timestamp: start, provider: "A", input: nil, output: nil,
+                            performance: UsagePerformance(streaming: true, ttftMS: 100,
+                                                          requestTTFTMS: 100, breakdown: short)))
+        store.record(record(timestamp: start, provider: "B", attempt: 2,
+                            performance: UsagePerformance(streaming: true, ttftMS: 900,
+                                                          requestTTFTMS: 1300, breakdown: long)))
+        // 旧记录只参与原始 TTFT 均值。
+        store.record(record(timestamp: start, provider: "B",
+                            performance: UsagePerformance(streaming: true, ttftMS: 4000, requestTTFTMS: 5000)))
+        try await store.flush()
+
+        let reopened = UsageStore(url: url)
+        let result = try await snapshot(reopened, from: start, grouping: .provider)
+        #expect(result.summary.ttftSamples == 3)
+        #expect(result.summary.tpsSamples == 0)
+        let attempt = try #require(result.summary.breakdown)
+        #expect(attempt.samples == 2)
+        #expect(attempt.mean == TTFTBreakdown(preparationMS: 10, connectionMS: 15, uploadMS: 50,
+                                              responseWaitMS: 395, firstOutputMS: 30))
+        #expect(approx(attempt.mean.networkShare, 130.0 / 1000))
+        let request = try #require(result.summary.requestBreakdown)
+        #expect(request.samples == 2)
+        #expect(request.mean.priorWaitMS == 200)
+        #expect(approx(request.mean.networkShare, 130.0 / 1400))
+        let group = try #require(result.groups.first { $0.title == "B" })
+        #expect(group.summary.breakdown?.samples == 1)
+        #expect(group.summary.breakdown?.mean == long)
+        #expect(group.summary.requestBreakdown?.mean.priorWaitMS == 400)
+    }
+
+    @Test
+    func breakdownRequiresSuccessfulStreamingAndCountsRequestSamplesSeparately() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let start = day(2026, 5, 10)
+        let store = UsageStore(url: url)
+        let phases = TTFTBreakdown(preparationMS: 5, connectionMS: 0, uploadMS: 5,
+                                   responseWaitMS: 80, firstOutputMS: 10)
+        let complete = UsagePerformance(streaming: true, ttftMS: 100, requestTTFTMS: 150, breakdown: phases)
+        store.record(record(timestamp: start, outcome: "cancelled", performance: complete))
+        store.record(record(timestamp: start, outcome: "failure", performance: complete))
+        store.record(record(timestamp: start, status: 500, performance: complete))
+        var nonStreaming = complete
+        nonStreaming.streaming = false
+        store.record(record(timestamp: start, performance: nonStreaming))
+        var attemptOnly = complete
+        attemptOnly.requestTTFTMS = nil
+        store.record(record(timestamp: start, performance: attemptOnly))
+        attemptOnly.requestTTFTMS = 90
+        store.record(record(timestamp: start, performance: attemptOnly))
+        try await store.flush()
+
+        let summary = try await snapshot(store, from: start).summary
+        #expect(summary.breakdown?.samples == 2)
+        #expect(summary.breakdown?.mean == phases)
+        #expect(summary.requestBreakdown == nil)
+        #expect(summary.requestTTFTSamples == 1)
+    }
+
     // MARK: - 资格与排除
 
     @Test

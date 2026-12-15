@@ -356,9 +356,8 @@ extension TableRowLayout {
                                             weights: [3, 1, 1, 1, 1],
                                             spacing: 12)
 
-    /// 性能明细：名称列 3 份，五个数值列（失败率 / TTFT / 两个 TPS / 请求）各 1 份。
-    /// 与用量明细共用同一套权重与间距，只是多了一列失败率。
-    static let performanceDetail = TableRowLayout(minWidths: [120, 80, 96, 112, 112, 72],
-                                                  weights: [3, 1, 1, 1, 1, 1],
-                                                  spacing: 12)
+    /// 为建连和上传占比留出一列，保持原有的最小总宽度。
+    static let performanceDetail = TableRowLayout(minWidths: [120, 62, 78, 80, 100, 112, 46],
+                                                  weights: [3, 1, 1, 1, 1, 1, 0.75],
+                                                  spacing: 9)
 }

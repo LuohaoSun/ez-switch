@@ -11,10 +11,42 @@ enum BuiltinExtensions {
         #if EZSWITCH_PROXY_EXTENSION
         entries.append(ProxyExtension.pane)
         #endif
+        #if EZSWITCH_CLI_EXTENSION
+        entries.append(CLIExtension.pane)
+        #endif
+        #if EZSWITCH_TPS_EXTENSION
+        entries.append(TPSExtension.pane)
+        #endif
         return entries
     }
 
     @MainActor static func start(in store: ConfigStore, runtime: ExtensionRuntime) {
+        #if EZSWITCH_CLI_EXTENSION
+        CLIExtension.start(in: store, runtime: runtime)
+        #endif
+        #if EZSWITCH_TPS_EXTENSION
+        TPSExtension.shared.start(in: store)
+        #endif
+    }
+
+    static func transfer(sent: Int = 0, received: Int = 0) {
+        #if EZSWITCH_TPS_EXTENSION
+        ActivityThroughput.current?.add(sent: sent, received: received)
+        #endif
+    }
+
+    static func outputObserver() -> (any StreamOutputObserver)? {
+        #if EZSWITCH_TPS_EXTENSION
+        return ActivityThroughput.current.map { ActivityThroughput.Stream(monitor: $0) }
+        #else
+        return nil
+        #endif
+    }
+
+    static func recordUsage(_ tokens: UsageTokens, started: Date, performance: UsagePerformance?) {
+        #if EZSWITCH_TPS_EXTENSION
+        ActivityThroughput.current?.recordUsage(tokens, started: started, performance: performance)
+        #endif
     }
 
     // MARK: 出站代理组合点（具体策略在扩展目录内实现）

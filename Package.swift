@@ -2,20 +2,18 @@
 import PackageDescription
 import Foundation
 
-// Set EZSWITCH_DISABLE_PROXY=1 to compile and test the host with this extension absent.
-let proxyEnabled = ProcessInfo.processInfo.environment["EZSWITCH_DISABLE_PROXY"] != "1"
-let extensionExcludes = proxyEnabled ? [] : ["Extensions/Proxy"]
-let extensionTestExcludes = proxyEnabled ? [] : ["Extensions/Proxy"]
-let extensionSettings: [SwiftSetting] =
-    proxyEnabled ? [.define("EZSWITCH_PROXY_EXTENSION")] : []
+let extensions = ["Proxy", "CLI", "TPS"]
+let disabled = extensions.filter { ProcessInfo.processInfo.environment["EZSWITCH_DISABLE_\($0.uppercased())"] == "1" }
+let extensionExcludes = disabled.map { "Extensions/\($0)" }
+let extensionSettings: [SwiftSetting] = extensions.filter { !disabled.contains($0) }
+    .map { .define("EZSWITCH_\($0.uppercased())_EXTENSION") }
 
 let package = Package(
     name: "EZSwitch",
     platforms: [.macOS(.v13)],
     products: [
-        .executable(name: "EZSwitch", targets: ["EZSwitch"]),
-        .executable(name: "ezs", targets: ["EZSCLI"])
-    ],
+        .executable(name: "EZSwitch", targets: ["EZSwitch"])
+    ] + (disabled.contains("CLI") ? [] : [.executable(name: "ezs", targets: ["EZSCLI"])]),
     dependencies: [
         .package(url: "https://github.com/apple/swift-nio.git", from: "2.62.0")
     ],
@@ -44,18 +42,19 @@ let package = Package(
                               "-Xlinker", "27.0"])
             ]
         ),
-        .executableTarget(name: "EZSCLI", path: "Sources/EZSCLI"),
         .testTarget(
             name: "EZSwitchTests",
             dependencies: ["EZSwitch"],
             path: "Tests/EZSwitchTests",
-            exclude: extensionTestExcludes,
+            exclude: extensionExcludes,
             swiftSettings: extensionSettings
-        ),
+        )
+    ] + (disabled.contains("CLI") ? [] : [
+        .executableTarget(name: "EZSCLI", path: "Sources/EZSCLI"),
         .testTarget(
             name: "EZSCLITests",
             dependencies: ["EZSCLI"],
             path: "Tests/EZSCLITests"
         )
-    ]
+    ])
 )
