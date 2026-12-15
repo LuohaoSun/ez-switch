@@ -278,8 +278,7 @@ enum UsageSection: String, CaseIterable, Identifiable {
     var title: String { self == .usage ? "用量" : "性能" }
 }
 
-/// 性能比较表的排序字段：名称、尝试失败率、请求数与三张平均指标
-/// （平均 TTFT、平均 TPS（含 TTFT）、平均 TPS（不含 TTFT））。
+/// 性能比较表按名称、尝试失败率、请求数、建连与上传占比及三项平均指标排序。
 /// 路由维度取含自动回退的 request 级指标，其余维度取单次上游尝试指标；
 /// 不含 TTFT 的吞吐两维度共用同一口径（只算生成时长）。
 enum PerformanceSortKey: String, CaseIterable, Identifiable {
@@ -287,6 +286,7 @@ enum PerformanceSortKey: String, CaseIterable, Identifiable {
     case failureRate
     case requests
     case ttftMean
+    case networkShare
     case tpsIncludingTTFT
     case tpsExcludingTTFT
 
@@ -299,6 +299,7 @@ enum PerformanceSortKey: String, CaseIterable, Identifiable {
         case .failureRate: return "失败率"
         case .requests: return "请求"
         case .ttftMean: return "平均TTFT"
+        case .networkShare: return "建连+上传"
         case .tpsIncludingTTFT: return "平均TPS(含TTFT)"
         case .tpsExcludingTTFT: return "平均TPS(不含TTFT)"
         }
@@ -313,7 +314,7 @@ enum PerformanceSortKey: String, CaseIterable, Identifiable {
     var defaultAscending: Bool {
         switch self {
         case .name, .ttftMean: return true
-        case .failureRate, .requests, .tpsIncludingTTFT, .tpsExcludingTTFT: return false
+        case .failureRate, .requests, .networkShare, .tpsIncludingTTFT, .tpsExcludingTTFT: return false
         }
     }
 }
@@ -336,6 +337,8 @@ enum PerformanceSort {
             return Double(summary.requests)
         case .ttftMean:
             return grouping == .route ? summary.requestTTFTMeanMS : summary.ttftMeanMS
+        case .networkShare:
+            return (grouping == .route ? summary.requestBreakdown : summary.breakdown)?.mean.networkShare
         case .tpsIncludingTTFT:
             return grouping == .route ? summary.requestTpsIncludingTTFT : summary.tpsIncludingTTFT
         case .tpsExcludingTTFT:
@@ -481,6 +484,11 @@ enum PerformanceFormat {
         return String(format: "%.1f", value)
     }
 
+    static func networkShare(_ value: Double?) -> String {
+        guard let value, (0...1).contains(value) else { return "—" }
+        return String(format: "%.1f%%", value * 100)
+    }
+
     /// 尝试失败率：固定两位小数，低失败率也能看出差异；未知显示「—」。
     static func failureRate(_ value: Double?) -> String {
         guard let value, value.isFinite, value >= 0 else { return "—" }
@@ -507,7 +515,10 @@ final class UsageViewModel: ObservableObject {
     @Published var grouping: UsageGrouping = .route
 
     /// 性能视图独立分组（默认按模型 = 供应商 + 模型），与用量表的分组互不影响。
-    @Published var performanceGrouping: UsageGrouping = .model
+    @Published var performanceGrouping: UsageGrouping = .model {
+        didSet { if oldValue != performanceGrouping { expandedTimingGroups.removeAll() } }
+    }
+    @Published var expandedTimingGroups: Set<String> = []
     @Published var performanceSortKey: PerformanceSortKey = .ttftMean
     @Published var performanceSortAscending: Bool = true
 

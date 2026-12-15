@@ -176,6 +176,9 @@ final class ActivityStore: @unchecked Sendable {
     private var recent: [Record] = []
     private var evicted = 0
 
+    /// 只读在途请求数，不复制或排序完整的活动记录。一次请求的所有回退共享一个 ID。
+    var activeCount: Int { lock.withLock { active.count } }
+
     /// - Parameter capacity: 已完成快照上限（至少 1）。
     /// - Parameter clock: 单调时钟，测试可注入以确定 elapsed。
     init(capacity: Int = ActivityStore.defaultCapacity,

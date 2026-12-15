@@ -40,7 +40,7 @@ struct ExtensionsPane: View {
         }
         .background(AppDesign.canvas)
         .safeAreaInset(edge: .top, spacing: 0) {
-            AppPageHeader(title: "扩展", subtitle: "把 Responses 请求转到 Chat，并管理随附的连接器")
+            AppPageHeader(title: "扩展", subtitle: "启用和管理可选功能")
                 .frame(maxWidth: 760, alignment: .leading)
                 .frame(maxWidth: .infinity)
                 .padding(.horizontal, AppDesign.Space.page)

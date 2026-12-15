@@ -19,7 +19,7 @@ enum AppLaunchContext {
 }
 
 @MainActor
-private final class AppWindowCoordinator {
+final class AppWindowCoordinator {
     static let shared = AppWindowCoordinator()
 
     private var settingsWindow: NSWindow?
@@ -80,7 +80,10 @@ private final class AppWindowCoordinator {
 
 @MainActor
 private final class AppDelegate: NSObject, NSApplicationDelegate {
+    private let mainStatus = MainStatusItem()
+
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if #available(macOS 15, *) { mainStatus.start(store: .shared) }
         UpdateChecker.shared.startAutomaticChecks()
         AutoFallbackNotificationService.shared.activate()
         if AppLaunchContext.shouldShowPanel(for: NSAppleEventManager.shared().currentAppleEvent) {
@@ -106,8 +109,6 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 struct RouterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = ConfigStore.shared
-    /// 常驻的菜单栏用量摘要控制器；存活于 App 生命周期，独立于菜单内容视图。
-    @StateObject private var menuUsage = MenuUsageSummary(store: ConfigStore.shared.usageStore)
 
     init() {
         NSApplication.shared.setActivationPolicy(.accessory)
@@ -115,26 +116,24 @@ struct RouterApp: App {
         ExtensionRuntime.shared.start(in: ConfigStore.shared)  // 通用启动胶水，无 UI 也连
     }
 
+    private var legacyMenu: Bool {
+        if #available(macOS 15, *) { return false }
+        return true
+    }
+
     var body: some Scene {
-        MenuBarExtra {
-            MenuBarContent(store: store, usage: menuUsage)
+        MenuBarExtra(isInserted: .constant(legacyMenu)) {
+            MenuView(store: store)
         } label: {
             MenuBarLabel(store: store)
         }
         .menuBarExtraStyle(.menu)
 
-        if #available(macOS 15, *) {
-            Window(AppBrand.name, id: "settings") {
-                // 隔离预览探针只挂在设置窗口；活动/日志窗口不参与预览尺寸调整。
-                SettingsView(store: store, nav: AppWindowCoordinator.shared.settingsNav)
-                    .background(PreviewAppearanceProbe().frame(width: 0, height: 0))
-            }
-            .defaultSize(width: 1120, height: 760)
-            .windowResizability(.contentMinSize)
-            .defaultLaunchBehavior(.suppressed)
-            .restorationBehavior(.disabled)
-        }
+        if #available(macOS 15, *) { PanelScene(store: store) }
+        activityScene
+    }
 
+    private var activityScene: some Scene {
         Window("活动", id: "logs") {
             // 请求表 11 列常驻：窗口窄于最小宽度会把右侧的性能列裁掉，所以这里给出最小宽度。
             LogWindowView()
@@ -171,52 +170,48 @@ struct RouterApp: App {
     }
 }
 
-/// 菜单栏图标
+/// 主图标由 AppKit 管理时，直接从窗口场景取得 SwiftUI 的开窗动作。
+@available(macOS 15, *)
+private struct PanelScene: Scene {
+    let store: ConfigStore
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some Scene {
+        let _ = AppWindowCoordinator.shared.register(openWindow)
+        Window(AppBrand.name, id: "settings") {
+            SettingsView(store: store, nav: AppWindowCoordinator.shared.settingsNav)
+                .background(PreviewAppearanceProbe().frame(width: 0, height: 0))
+        }
+        .defaultSize(width: 1120, height: 760)
+        .windowResizability(.contentMinSize)
+        .defaultLaunchBehavior(.suppressed)
+        .restorationBehavior(.disabled)
+    }
+}
+
+/// macOS 13–14 保留原先的菜单场景，避免登录启动时自动弹出活动窗口。
 private struct MenuBarLabel: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject private var updater = UpdateChecker.shared
-    @Environment(\.openWindow) private var openWindow
 
     var body: some View {
         Image(systemName: store.serverError != nil ? "exclamationmark.triangle" : store.runningPort == nil ? "network.slash" : updater.availableRelease != nil ? "arrow.down.circle" : "arrow.triangle.branch")
             .accessibilityLabel(updater.availableRelease.map { "\(store.serviceTitle)，新版本 \($0.version) 可用" } ?? store.serviceTitle)
-            .onAppear { AppWindowCoordinator.shared.register(openWindow) }
-    }
-}
-
-/// 菜单内容容器：首帧兜底起服务并触发一次摘要读取。
-private struct MenuBarContent: View {
-    @ObservedObject var store: ConfigStore
-    @ObservedObject var usage: MenuUsageSummary
-
-    var body: some View {
-        MenuView(store: store, usage: usage)
-            .onAppear {
-                store.startServer()
-                usage.invalidate()
-            }
     }
 }
 
 struct MenuView: View {
     @ObservedObject var store: ConfigStore
-    @ObservedObject var usage: MenuUsageSummary
     @ObservedObject private var updater = UpdateChecker.shared
 
     var body: some View {
+        Button("EZ Switch 面板…") {
+            AppWindowCoordinator.shared.showSettings(store: store)
+        }
         if let err = store.serverError {
             Text("⚠️ \(err)")
         }
         Text(store.serviceTitle)
-        Button("复制本地地址 · " + store.connectionURL) { copyText(store.connectionURL) }
-            .disabled(store.runningPort == nil)
-
-        Divider()
-
-        Button(usage.menuTitle) {
-            AppWindowCoordinator.shared.showSettings(store: store, section: .usage)
-        }
-        .help(usage.menuHelp)
 
         if let release = updater.availableRelease {
             Button("新版本 \(release.version) 可用…") {
@@ -250,12 +245,6 @@ struct MenuView: View {
                 Text(fake.fakeModelID)
                     + Text(gray("  " + menuRouteLabel(fake)))
             }
-        }
-
-        Divider()
-
-        Button("EZ Switch 面板…") {
-            AppWindowCoordinator.shared.showSettings(store: store)
         }
 
         Divider()

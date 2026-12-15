@@ -7,9 +7,6 @@ import SwiftUI
 final class GeneralDraft: ObservableObject {
     @Published var port = ""
     @Published var harness: HarnessTarget = .codex
-    @Published var pendingHarnessPlan: HarnessConfigPlan?
-    @Published var showingHarnessConfirmation = false
-    @Published var harnessMessage: String?
 }
 
 enum HarnessTarget: String, CaseIterable, Identifiable {
@@ -41,10 +38,6 @@ enum HarnessTarget: String, CaseIterable, Identifiable {
         case .opencode: return nil
         }
     }
-
-    func defaultModel(in models: [FakeModel]) -> FakeModel? {
-        models.first { $0.fakeModelID == "main" } ?? models.first
-    }
 }
 
 enum HarnessPrompt {
@@ -60,6 +53,10 @@ enum HarnessPrompt {
             请检查本机 OpenCode 版本与实际配置路径，保留现有供应商和设置，先备份再修改；配置完成后说明如何在 OpenCode 中切换这些模型。EZ Switch 会在本机把每个模型 ID 路由到对应上游。
             """
         }
+        let preferred = modelIDs.contains("main") ? "main" : (modelIDs.first ?? "<model-id>")
+        let instruction = harness == .codex
+            ? "使用 OpenAI Responses 协议，设置 base_url 和 wire_api = \"responses\"，默认模型为 \(preferred)。"
+            : "使用 Anthropic Messages 协议，设置 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN 和 ANTHROPIC_MODEL，默认模型为 \(preferred)。"
         return """
         请帮我配置 \(harness.displayName) 供应商：
 
@@ -67,7 +64,8 @@ enum HarnessPrompt {
         - 密钥：任意占位符（例如 ez-switch-local）
         - 模型：\(models)
 
-        请修改 \(harness.displayName) 的配置文件，并在需要时说明如何重新加载或重启。
+        \(instruction)
+        请修改 \(harness.displayName) 的配置文件，先备份并保留其他设置，完成后说明如何重启和切换模型。
         """
     }
 }
@@ -164,10 +162,8 @@ struct GeneralPane: View {
     @ObservedObject var store: ConfigStore
     @StateObject private var draft = GeneralDraft()
     @StateObject private var loginItem = LoginItemDraft()
-    @StateObject private var cli = CLIInstallModel()
     @ObservedObject private var updater = UpdateChecker.shared
     @ObservedObject private var notifications = AutoFallbackNotificationService.shared
-    private let harnessManager = HarnessConfigManager()
 
     private var validPort: Int? {
         guard let port = Int(draft.port), (1...65535).contains(port) else { return nil }
@@ -182,21 +178,19 @@ struct GeneralPane: View {
 
     private var promptText: String {
         HarnessPrompt.make(
-            harness: .opencode,
-            endpoint: store.connectionURL + HarnessTarget.opencode.endpointPath,
-            modelIDs: store.config.fakes.map(\.fakeModelID)
+            harness: draft.harness,
+            endpoint: store.connectionURL + draft.harness.endpointPath,
+            modelIDs: compatibleFakes.map(\.fakeModelID)
         )
     }
 
     private var compatibleFakes: [FakeModel] {
-        guard let kind = draft.harness.requiredEndpoint else { return [] }
+        guard let kind = draft.harness.requiredEndpoint else { return store.config.fakes }
         return store.config.fakes.filter { fake in
             guard let remote = store.routeRemote(fake) else { return false }
             return store.config.supports(kind, remote: remote) && !remote.needsCredentials
         }
     }
-
-    private var defaultFake: FakeModel? { draft.harness.defaultModel(in: compatibleFakes) }
 
     var body: some View {
         Form {
@@ -229,91 +223,24 @@ struct GeneralPane: View {
                         Text(harness.displayName).tag(harness)
                     }
                 }
-                if draft.harness == .opencode {
-                    Text("复制提示词并交给 OpenCode 的 agent，它可以代你配置全部本机模型。")
-                        .foregroundStyle(.secondary)
-                    if store.config.fakes.isEmpty {
-                        Text("请先在“路由”页添加本机模型 ID。")
-                            .foregroundStyle(.secondary)
-                    } else {
-                        Text(promptText)
-                            .font(.system(size: 12, design: .monospaced))
-                            .textSelection(.enabled)
-                            .padding(AppDesign.Space.card)
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .background(AppDesign.inset,
-                                        in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous))
-                            .overlay(
-                                RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
-                                    .strokeBorder(AppDesign.border, lineWidth: 1)
-                            )
-                    }
-                    Button {
-                        copyText(promptText)
-                    } label: {
-                        Label("复制提示词", systemImage: "doc.on.doc")
-                    }
-                    .disabled(store.config.fakes.isEmpty)
+                if compatibleFakes.isEmpty {
+                    Text(store.config.fakes.isEmpty ? "请先在“供应商与路由”页添加本机模型 ID。" : "请先绑定支持所选工具协议的上游，并检查凭据。")
+                        .foregroundStyle(AppDesign.warning)
                 } else {
-                    if compatibleFakes.isEmpty {
-                        Text("没有可用模型。请先绑定支持 \(draft.harness == .codex ? "Responses" : "Messages") 的上游并填写 API Key。")
-                            .foregroundStyle(AppDesign.warning)
-                    } else {
-                        LabeledContent("可用本机模型") {
-                            Text(compatibleFakes.map(\.fakeModelID).joined(separator: "、"))
-                                .multilineTextAlignment(.trailing)
-                                .textSelection(.enabled)
-                        }
-                        Text("默认使用 \(defaultFake?.fakeModelID ?? "")；其他 ID 可通过 \(draft.harness == .codex ? "codex -m" : "claude --model") 指定，工具内置列表不一定显示。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if let url = harnessManager.fileURL(for: draft.harness) {
-                        Text(url.path)
-                            .font(.system(.caption, design: .monospaced))
-                            .textSelection(.enabled)
-                    }
-                    HStack {
-                        Button {
-                            prepareHarnessInstall()
-                        } label: {
-                            Label("一键配置", systemImage: "square.and.pencil")
-                        }
-                        .disabled(defaultFake == nil || store.runningPort == nil ||
-                                  store.runningPort != store.config.port || harnessManager.hasBackup(for: draft.harness))
-                        Button {
-                            draft.pendingHarnessPlan = nil
-                            draft.showingHarnessConfirmation = true
-                        } label: {
-                            Label("一键恢复", systemImage: "arrow.uturn.backward")
-                        }
-                        .disabled(!harnessManager.hasBackup(for: draft.harness))
-                    }
-                    if harnessManager.hasBackup(for: draft.harness) {
-                        Text("原配置已备份；恢复时若检测到后续修改，将停止并保留备份。")
-                            .font(.caption).foregroundStyle(.secondary)
-                    }
-                    if store.runningPort != nil, store.runningPort != store.config.port {
-                        Text("端口变更待重启，重启 EZ Switch 后才能配置工具。")
-                            .font(.caption).foregroundStyle(AppDesign.warning)
-                    }
-                }
-                if let harnessMessage = draft.harnessMessage {
-                    Text(harnessMessage).font(.caption).foregroundStyle(.secondary)
+                    Text(promptText)
+                        .font(.system(.callout, design: .monospaced))
                         .textSelection(.enabled)
-                }
-            }
-            Section("命令行工具") {
-                Text("安装 ezs 到 \(cli.destinationPath)（系统标准 PATH），即可在终端运行 ezs list、ezs set。链接指向“应用程序”里已安装的 EZ Switch。")
-                    .font(.caption).foregroundStyle(.secondary)
-                cliStatusRow
-                Button {
-                    cli.install()
-                } label: {
-                    Label("安装命令行工具", systemImage: "terminal")
-                }
-                .disabled(!cli.canInstall)
-                if let detail = cli.detail {
-                    Text(detail).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                        .padding(AppDesign.Space.card)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
+                    HStack {
+                        Text("将提示词交给 \(draft.harness.displayName) 完成接入。")
+                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer()
+                        Button { copyText(promptText) } label: {
+                            Label("复制提示词", systemImage: "doc.on.doc")
+                        }
+                    }
                 }
             }
             Section("启动") {
@@ -386,30 +313,11 @@ struct GeneralPane: View {
         .onAppear {
             draft.port = String(store.config.port)
             refreshLoginItemState()
-            cli.refresh()
             Task { await notifications.refreshAuthorization() }
         }
         .onChange(of: store.config.port) { port in draft.port = String(port) }
-        .onChange(of: draft.harness) { _ in
-            draft.harnessMessage = nil
-        }
-        .alert("\(draft.pendingHarnessPlan == nil ? "恢复" : "配置") \(draft.harness.displayName)？",
-               isPresented: $draft.showingHarnessConfirmation) {
-            Button(draft.pendingHarnessPlan == nil ? "恢复原配置" : "配置并备份") {
-                if draft.pendingHarnessPlan == nil { restoreHarness() }
-                else { installHarness() }
-            }
-            Button("取消", role: .cancel) { draft.pendingHarnessPlan = nil }
-        } message: {
-            if let plan = draft.pendingHarnessPlan {
-                Text("将为 \(draft.harness.displayName) 配置本机端点，设置 \(plan.modelID) 为默认模型；其他兼容 ID 可通过命令行指定。更新 \(plan.fileURL.path) 前会备份原文件；已有会话需重新启动。")
-            } else {
-                Text("只在配置文件仍是 EZ Switch 写出的版本时恢复。原备份保留在 \(harnessManager.backupLocation(for: draft.harness).path)。")
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLoginItemState()
-            cli.refresh()
             Task { await notifications.refreshAuthorization() }
         }
     }
@@ -434,42 +342,6 @@ struct GeneralPane: View {
     private func savePort() {
         guard let port = validPort, port != store.config.port else { return }
         store.setPort(port)
-    }
-
-    private func prepareHarnessInstall() {
-        guard let fake = defaultFake, store.runningPort == store.config.port else { return }
-        do {
-            let plan = try harnessManager.preview(target: draft.harness,
-                endpoint: store.connectionURL + draft.harness.endpointPath, modelID: fake.fakeModelID)
-            if plan.original == plan.proposed {
-                draft.harnessMessage = "配置文件已经包含相同设置。"
-            } else {
-                draft.pendingHarnessPlan = plan
-                draft.showingHarnessConfirmation = true
-            }
-        } catch {
-            draft.harnessMessage = error.localizedDescription
-        }
-    }
-
-    private func installHarness() {
-        guard let plan = draft.pendingHarnessPlan else { return }
-        defer { draft.pendingHarnessPlan = nil }
-        do {
-            try harnessManager.install(plan)
-            draft.harnessMessage = "已配置 \(plan.target.displayName)。重新启动该工具后生效。"
-        } catch {
-            draft.harnessMessage = error.localizedDescription
-        }
-    }
-
-    private func restoreHarness() {
-        do {
-            try harnessManager.restore(draft.harness)
-            draft.harnessMessage = "原配置已恢复。重新启动该工具后生效。"
-        } catch {
-            draft.harnessMessage = error.localizedDescription
-        }
     }
 
     private func setLoginItemEnabled(_ enabled: Bool) {
@@ -527,30 +399,6 @@ struct GeneralPane: View {
     private func clearLoginItemError() {
         loginItem.errorMessage = nil
         loginItem.retryEnabled = nil
-    }
-
-    @ViewBuilder
-    private var cliStatusRow: some View {
-        switch cli.phase {
-        case .appMissing:
-            Label("未检测到“应用程序”中的 EZ Switch。", systemImage: "exclamationmark.triangle.fill")
-                .foregroundStyle(AppDesign.warning)
-        case .notInstalled:
-            Label("尚未安装。", systemImage: "circle.dashed").foregroundStyle(.secondary)
-        case .installed:
-            Label("已安装：\(cli.destinationPath)", systemImage: "checkmark.circle").foregroundStyle(.secondary)
-        case .conflict(let reason):
-            Label(reason, systemImage: "exclamationmark.octagon.fill")
-                .foregroundStyle(AppDesign.danger).textSelection(.enabled)
-        case .working:
-            HStack(spacing: 8) {
-                ProgressView().controlSize(.small)
-                Text("正在处理…")
-            }
-        case .failed(let message):
-            Label(message, systemImage: "xmark.circle.fill")
-                .foregroundStyle(AppDesign.danger).textSelection(.enabled)
-        }
     }
 
     @ViewBuilder

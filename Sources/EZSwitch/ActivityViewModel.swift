@@ -316,6 +316,14 @@ struct ActivityRowModel: Identifiable, Equatable {
 
     var ttftText: String { ActivityFormat.ttft(requestPerformanceDetail?.ttftMS) }
     var tpsIncludingTTFTText: String { ActivityFormat.rate(requestPerformanceDetail?.tpsIncludingTTFT) }
+    var tpsExcludingTTFTText: String { ActivityFormat.rate(requestPerformanceDetail?.tpsExcludingTTFT) }
+
+    /// 首输出分段不依赖上游是否报告了 token 数或能否计算 TPS。
+    var ttftBreakdown: TTFTBreakdown? {
+        guard phase == .succeeded, let performance, performance.streaming else { return nil }
+        if isAttemptRow { return performance.breakdown?.validated(for: performance.ttftMS) }
+        return performance.requestBreakdown
+    }
 
     /// 流向图请求节点状态短语：只是 `statusText` 去掉对勾 / 叹号的紧凑版，同样只陈述快照已观测的阶段。
     /// 命中回退（有回退记录或多次尝试）时明确标注「回退后」；快照没有「正在切换上游」的实时证据，因此不这么写。
@@ -568,6 +576,7 @@ final class ActivityViewModel: ObservableObject {
     @Published private(set) var requestRows: [ActivityRowModel] = []
     @Published var query: String = ""
     @Published var paused: Bool = false
+    @Published var showRouteGraph = true
     @Published private(set) var selection: ActivitySelection?
     @Published private(set) var activeCount: Int = 0
     @Published private(set) var capacity: Int = 0
@@ -781,6 +790,8 @@ final class ActivityViewModel: ObservableObject {
                 row.attemptProgressText ?? "",
                 "\(ActivityFormat.tokenCell(row.tokens.input))/\(ActivityFormat.tokenCell(row.tokens.output))",
                 row.durationText,
+                "TPS(含TTFT) \(row.tpsIncludingTTFTText)",
+                "TPS(不含TTFT) \(row.tpsExcludingTTFTText)",
             ]
             .filter { !$0.isEmpty }
             .joined(separator: "  ")

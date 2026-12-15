@@ -319,6 +319,7 @@ struct PerformanceParser {
 final class PerformanceAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private var parser: PerformanceParser
+    private var timing: UpstreamTiming?
 
     init(source: PerformanceSource, streaming: Bool,
          requestStart: DispatchTime? = nil, attemptStart: DispatchTime? = nil) {
@@ -332,25 +333,31 @@ final class PerformanceAccumulator: @unchecked Sendable {
                                    requestStart: requestStart, attemptStart: attemptStart)
     }
 
-    func ingest(_ data: Data, at now: DispatchTime = .now()) {
+    @discardableResult
+    func ingest(_ data: Data, at now: DispatchTime = .now()) -> Int {
         lock.lock()
+        defer { lock.unlock() }
         parser.ingest(data, at: now)
-        lock.unlock()
+        return parser.outputDeltaCount
     }
 
-    func ingest(_ buffer: ByteBuffer, at now: DispatchTime = .now()) {
+    @discardableResult
+    func ingest(_ buffer: ByteBuffer, at now: DispatchTime = .now()) -> Int {
         ingest(Data(buffer.readableBytesView), at: now)
     }
 
-    func finish(at now: DispatchTime = .now()) {
+    func finish(at now: DispatchTime = .now(), timing: UpstreamTiming? = nil) {
         lock.lock()
         parser.finish(at: now)
+        self.timing = timing
         lock.unlock()
     }
 
     var performance: UsagePerformance {
         lock.lock()
         defer { lock.unlock() }
-        return parser.makePerformance()
+        var result = parser.makePerformance()
+        result.breakdown = timing?.breakdown(attemptStart: parser.attemptStart, ttftMS: result.ttftMS)
+        return result
     }
 }

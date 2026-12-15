@@ -688,6 +688,9 @@ enum RequestProcessor {
                                       started: Date, tokens: UsageTokens?,
                                       performance: UsagePerformance? = nil,
                                       shape: RequestShape? = nil) {
+        if let tokens {
+            BuiltinExtensions.recordUsage(tokens, started: started, performance: performance)
+        }
         guard let recordUsage else { return }
         var record = UsageRecord(requestID: requestID,
                                  timestamp: timestamp,

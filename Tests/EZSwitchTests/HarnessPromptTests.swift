@@ -5,14 +5,19 @@ import Testing
 @Suite("Harness prompt")
 struct HarnessPromptTests {
     @Test
-    func oneClickHarnessDefaultPrefersCompatibleMainOtherwiseFirst() {
-        let first = FakeModel(id: UUID(), fakeModelID: "ultra", displayName: "ultra", remoteID: UUID())
-        let main = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: UUID())
+    func promptsUseCompatibleProtocolAndDefaultModel() {
         #expect(HarnessTarget.codex.requiredEndpoint == .responses)
         #expect(HarnessTarget.claudeCode.requiredEndpoint == .messages)
-        #expect(HarnessTarget.codex.defaultModel(in: [first, main])?.fakeModelID == "main")
-        #expect(HarnessTarget.codex.defaultModel(in: [first])?.fakeModelID == "ultra")
-        #expect(HarnessTarget.codex.defaultModel(in: []) == nil)
+        #expect(HarnessTarget.codex.endpointPath == "/v1")
+        #expect(HarnessTarget.opencode.endpointPath == "/v1")
+        #expect(HarnessTarget.claudeCode.endpointPath.isEmpty)
+        let codex = HarnessPrompt.make(harness: .codex, endpoint: "http://localhost/v1", modelIDs: ["ultra", "main"])
+        #expect(codex.contains("默认模型为 main"))
+        #expect(codex.contains("wire_api = \"responses\""))
+        let claude = HarnessPrompt.make(harness: .claudeCode, endpoint: "http://localhost", modelIDs: ["ultra"])
+        #expect(claude.contains("默认模型为 ultra"))
+        #expect(claude.contains("ANTHROPIC_BASE_URL"))
+        #expect(claude.contains("ANTHROPIC_AUTH_TOKEN"))
     }
 
     @Test

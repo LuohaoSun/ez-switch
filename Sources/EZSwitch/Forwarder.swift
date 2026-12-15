@@ -37,11 +37,14 @@ struct UpstreamResponse {
     /// 原始上游性能采集器（TTFT / generation / 语义 delta 计数），同样在翻译
     /// 之前的原始字节上喂入。nil = 未采集。
     var performance: PerformanceAccumulator? = nil
+    /// 仅由原始 HTTP 流传给性能采集器。连接器无需构造 HTTP 计时。
+    var timing: UpstreamTiming? = nil
 }
 
 /// URLSession 数据回调 → AsyncThrowingStream<ByteBuffer> 的桥。
 /// 每个上游 chunk 原样 yield，保证逐块 writeAndFlush 的打字机延迟。
 final class UpstreamBridge: NSObject, URLSessionDataDelegate {
+    let timing = UpstreamTiming()
     private let lock = NSLock()
     private let continuation: AsyncThrowingStream<ByteBuffer, Error>.Continuation
     private var responseContinuation: CheckedContinuation<HTTPURLResponse, Error>?
@@ -91,10 +94,24 @@ final class UpstreamBridge: NSObject, URLSessionDataDelegate {
         completionHandler(nil)
     }
 
+    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
+                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
+        if bytesSent > 0 { BuiltinExtensions.transfer(sent: Int(bytesSent)) }
+    }
+
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+        BuiltinExtensions.transfer(received: data.count)
         var buf = ByteBufferAllocator().buffer(capacity: data.count)
         buf.writeBytes(data)
         continuation.yield(buf)
+    }
+
+    func urlSession(_ session: URLSession, task: URLSessionTask,
+                    didFinishCollecting metrics: URLSessionTaskMetrics) {
+        // 有些网关在请求体发送完毕前就返回，不能将部分上传当成完整样本。
+        if task.countOfBytesExpectedToSend > 0,
+           task.countOfBytesSent < task.countOfBytesExpectedToSend { return }
+        timing.collect(metrics)
     }
 
     func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
@@ -390,19 +407,28 @@ enum Forwarder {
                                                  attemptStart: attemptStart)
         let (stream, continuation) = AsyncThrowingStream<ByteBuffer, Error>.makeStream()
         let producer = Task {
+            var observer = BuiltinExtensions.outputObserver()
             do {
                 for try await chunk in upstream.body {
                     // 一到就取单调时间，避免把 usage 的 JSON 解析耗时算进 TTFT。
                     let arrived = DispatchTime.now()
                     parser.ingest(chunk)
-                    performance.ingest(chunk, at: arrived)
+                    let count = performance.ingest(chunk, at: arrived)
+                    observer?.observe(cumulative: count)
                     continuation.yield(chunk)
                 }
                 let ended = DispatchTime.now()
                 parser.finish()
                 // 正常 for 结束也要排除「因取消而自然结束」：那不是正常 body 结束，
                 // 不能生成 generation 窗口。
-                if !Task.isCancelled { performance.finish(at: ended) }
+                if !Task.isCancelled {
+                    performance.finish(at: ended, timing: upstream.timing)
+                    if observer != nil {
+                        let result = performance.performance
+                        observer?.observe(cumulative: result.outputDeltaCount)
+                        if result.generationMS != nil { observer?.calibrate(output: parser.tokens.output) }
+                    }
+                }
                 continuation.finish()
             } catch {
                 parser.finish()
@@ -473,7 +499,7 @@ enum Forwarder {
             let response = try await withTaskCancellationHandler {
                 try await bridge.response()
             } onCancel: { task.cancel() }
-            return UpstreamResponse(response: response, body: stream, cancel: cancel)
+            return UpstreamResponse(response: response, body: stream, cancel: cancel, timing: bridge.timing)
         } catch {
             task.cancel()
             throw error

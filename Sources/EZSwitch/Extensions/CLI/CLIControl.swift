@@ -14,8 +14,9 @@ enum CLIControlPath {
     }
 }
 
+@MainActor
 final class CLIControlServer {
-    private let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+    private var group: MultiThreadedEventLoopGroup?
     private let socketURL: URL
     private var channel: Channel?
 
@@ -24,6 +25,7 @@ final class CLIControlServer {
     }
 
     func start(store: ConfigStore) throws {
+        guard channel == nil else { return }
         let directory = socketURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         guard chmod(directory.path, 0o700) == 0 else {
@@ -45,7 +47,7 @@ final class CLIControlServer {
                     Darwin.close(fd)
                     throw NSError(domain: NSPOSIXErrorDomain, code: Int(ENAMETOOLONG))
                 }
-                withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes.map(UInt8.init)) }
+                withUnsafeMutableBytes(of: &address.sun_path) { $0.copyBytes(from: bytes.map { UInt8(bitPattern: $0) }) }
                 let connected = withUnsafePointer(to: &address) {
                     $0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
                         Darwin.connect(fd, $0, socklen_t(MemoryLayout<sockaddr_un>.size)) == 0
@@ -62,16 +64,30 @@ final class CLIControlServer {
             }
             try FileManager.default.removeItem(at: socketURL)
         }
+        let group = MultiThreadedEventLoopGroup(numberOfThreads: 1)
+        self.group = group
         let bootstrap = ServerBootstrap(group: group)
             .childChannelInitializer { channel in
                 channel.pipeline.addHandler(CLIControlHandler(store: store))
             }
-        channel = try bootstrap.bind(unixDomainSocketPath: socketURL.path).wait()
-        guard chmod(socketURL.path, 0o600) == 0 else {
-            try? channel?.close().wait()
-            try? FileManager.default.removeItem(at: socketURL)
-            throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+        do {
+            channel = try bootstrap.bind(unixDomainSocketPath: socketURL.path).wait()
+            guard chmod(socketURL.path, 0o600) == 0 else {
+                throw NSError(domain: NSPOSIXErrorDomain, code: Int(errno))
+            }
+        } catch {
+            stop()
+            throw error
         }
+    }
+
+    /// NIO ServerSocket 关闭时清理自己绑定的 Unix 套接字，禁止随后再按路径删除。
+    /// 先关闭监听再停掉独立的 CLI 事件循环，确保下次启用可立即重新绑定。
+    func stop() {
+        try? channel?.close().wait()
+        channel = nil
+        try? group?.syncShutdownGracefully()
+        group = nil
     }
 }
 
@@ -100,8 +116,10 @@ private final class CLIControlHandler: ChannelInboundHandler {
         let line = input.prefix(upTo: newline)
         let channel = context.channel
         Task { @MainActor [store] in
+            guard channel.isActive else { return }
             // `usage` 的 snapshot 查询在非阻塞的 await 路径上完成；list/set 仍同步处理。
             let reply = await store.handleCLICommandAsync(Data(line))
+            guard channel.isActive else { return }
             channel.eventLoop.execute {
                 Self.write(reply, to: channel)
             }

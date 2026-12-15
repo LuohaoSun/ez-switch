@@ -1,10 +1,9 @@
 import AppKit
 import Foundation
 
-/// 菜单栏"今日用量"摘要。由 `RouterApp` 常驻持有，独立于菜单内容视图的出现/消失，
-/// 因此 SwiftUI 原生菜单生命周期不会阻断刷新触发。
+/// 监控弹窗的今日用量摘要，由指示器持有。
 ///
-/// 失效来源：`UsageStore` 成功写入/清除、系统日历日变化、根级菜单每次打开。
+/// 用量写入、清除和跨天都会刷新，打开监控弹窗时也会主动补刷。
 /// 连续失效按固定窗口合并；同一时刻至多一个读取在途，`needsRefresh` 保证在途期间
 /// 到达的新变化不会被丢弃。
 @MainActor
@@ -75,7 +74,6 @@ final class MenuUsageSummary: ObservableObject {
         self.center = notificationCenter
         observe(UsageStore.didChangeNotification, object: changeSource)
         observe(Notification.Name.NSCalendarDayChanged, object: nil)
-        observe(NSMenu.didBeginTrackingNotification, object: nil)
     }
 
     deinit {
@@ -135,20 +133,9 @@ final class MenuUsageSummary: ObservableObject {
         switch notification.name {
         case UsageStore.didChangeNotification, Notification.Name.NSCalendarDayChanged:
             invalidate()
-        case NSMenu.didBeginTrackingNotification:
-            guard Self.shouldRefreshForMenu(notification.object) else { return }
-            invalidate()
         default:
             break
         }
-    }
-
-    /// 只对根级菜单（状态栏菜单）补刷，排除子菜单（如模型列表）与应用主菜单，
-    /// 避免无关菜单触发读库。依据公开的 `NSMenu.supermenu`，不做标题/私有视图结构匹配。
-    static func shouldRefreshForMenu(_ object: Any?) -> Bool {
-        guard let menu = object as? NSMenu, menu.supermenu == nil else { return false }
-        if let mainMenu = NSApp?.mainMenu, menu === mainMenu { return false }
-        return true
     }
 
     // MARK: 刷新

@@ -35,7 +35,9 @@ echo "==> 组装 $DIST"
 rm -rf "$DIST"
 mkdir -p "$DIST/Contents/MacOS" "$DIST/Contents/Resources"
 cp .build/release/$APP_NAME "$DIST/Contents/MacOS/$APP_NAME"
-cp .build/release/ezs "$DIST/Contents/MacOS/ezs"
+if [[ "${EZSWITCH_DISABLE_CLI:-0}" != "1" ]]; then
+    cp .build/release/ezs "$DIST/Contents/MacOS/ezs"
+fi
 cp .build/ezs-responses-bridge "$DIST/Contents/MacOS/ezs-responses-bridge"
 cp -R .build/bridge-licenses "$DIST/Contents/Resources/ThirdPartyLicenses"
 cp -R .build/swift-licenses "$DIST/Contents/Resources/ThirdPartyLicenses/swift"

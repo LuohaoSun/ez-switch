@@ -1,5 +1,40 @@
 import Foundation
 
+/// 各阶段互不重叠，单位为毫秒。单次尝试的 priorWaitMS 恒为 0。
+struct TTFTBreakdown: Codable, Equatable, Sendable {
+    var preparationMS: Double
+    var connectionMS: Double
+    var uploadMS: Double
+    var responseWaitMS: Double
+    var firstOutputMS: Double
+    var priorWaitMS: Double = 0
+
+    var totalMS: Double {
+        priorWaitMS + preparationMS + connectionMS + uploadMS + responseWaitMS + firstOutputMS
+    }
+
+    /// 仅计 DNS、建连和发送请求。首响应等待还包含上游处理，无法拆出其中的网络耗时。
+    var networkShare: Double? {
+        guard totalMS.isFinite, totalMS > 0 else { return nil }
+        let fraction = (connectionMS + uploadMS) / totalMS
+        return (0...1).contains(fraction) ? fraction : nil
+    }
+
+    func validated(for ttftMS: Double?) -> Self? {
+        guard let ttftMS, ttftMS.isFinite, ttftMS > 0,
+              [preparationMS, connectionMS, uploadMS, responseWaitMS, firstOutputMS, priorWaitMS]
+                .allSatisfy({ $0.isFinite && $0 >= 0 }),
+              totalMS > 0, abs(totalMS - ttftMS) <= 0.001 else { return nil }
+        return self
+    }
+}
+
+/// 各阶段均值使用同一批完整样本。均值之比等于对应阶段总耗时之比。
+struct TTFTBreakdownSummary: Codable, Equatable, Sendable {
+    var mean: TTFTBreakdown
+    var samples: Int
+}
+
 struct UsagePerformance: Codable, Equatable, Sendable {
     var streaming: Bool
     var ttftMS: Double? = nil
@@ -7,6 +42,14 @@ struct UsagePerformance: Codable, Equatable, Sendable {
     /// 首分片→流结束的线上到达时间；只作为含 TTFT 速率分母的一部分参与聚合。
     var generationMS: Double? = nil
     var outputDeltaCount: Int = 0
+    var breakdown: TTFTBreakdown? = nil
+
+    var requestBreakdown: TTFTBreakdown? {
+        guard let ttftMS, let requestTTFTMS, requestTTFTMS >= ttftMS,
+              var result = breakdown?.validated(for: ttftMS), result.priorWaitMS == 0 else { return nil }
+        result.priorWaitMS = requestTTFTMS - ttftMS
+        return result.validated(for: requestTTFTMS)
+    }
 }
 
 /// 单个请求的请求级性能明细（活动页表格用）。
@@ -16,6 +59,7 @@ struct RequestPerformanceDetail: Equatable, Sendable {
     var ttftMS: Double
     /// 输出 tokens × 1000 /（TTFT + 生成时长）。分母覆盖整个响应期，攒批下发也成立。
     var tpsIncludingTTFT: Double
+    var tpsExcludingTTFT: Double
 }
 
 extension UsagePerformance {
@@ -33,31 +77,27 @@ extension UsagePerformance {
     /// 单请求性能明细：仅流式、有效 TTFT、输出 token ≥ 2、生成时长 > 0、输出增量 ≥ 2 时给出；
     /// 任一前提缺失即返回 `nil`（展示为「—」），绝不伪造 0。
     func requestDetail(outputTokens: Int?) -> RequestPerformanceDetail? {
-        guard streaming, outputDeltaCount >= 2,
-              let ttftMS = effectiveTTFTMS,
-              let outputTokens, outputTokens >= 2,
-              let generation = Self.validDuration(generationMS), generation > 0 else { return nil }
-        let total = ttftMS + generation
-        guard total.isFinite, total > 0 else { return nil }
-        let including = Double(outputTokens) * 1000 / total
-        guard including.isFinite else { return nil }
-        return RequestPerformanceDetail(ttftMS: ttftMS,
-                                        tpsIncludingTTFT: including)
+        detail(outputTokens: outputTokens, wait: effectiveTTFTMS)
     }
 
     /// 单次上游尝试的性能明细（活动页逐次尝试行用）：TTFT 取该次尝试自身，
     /// 不含回退前的等待；其余有效性与请求级口径一致。
     func attemptDetail(outputTokens: Int?) -> RequestPerformanceDetail? {
+        detail(outputTokens: outputTokens, wait: Self.validDuration(ttftMS))
+    }
+
+    private func detail(outputTokens: Int?, wait: Double?) -> RequestPerformanceDetail? {
         guard streaming, outputDeltaCount >= 2,
-              let ttftMS = Self.validDuration(ttftMS),
+              let ttftMS = wait,
               let outputTokens, outputTokens >= 2,
               let generation = Self.validDuration(generationMS), generation > 0 else { return nil }
         let total = ttftMS + generation
         guard total.isFinite, total > 0 else { return nil }
         let including = Double(outputTokens) * 1000 / total
-        guard including.isFinite else { return nil }
+        let excluding = Double(outputTokens) * 1000 / generation
+        guard including.isFinite, excluding.isFinite else { return nil }
         return RequestPerformanceDetail(ttftMS: ttftMS,
-                                        tpsIncludingTTFT: including)
+                                        tpsIncludingTTFT: including, tpsExcludingTTFT: excluding)
     }
 }
 
@@ -90,6 +130,8 @@ struct PerformanceSummary: Codable, Sendable {
     /// 加权速率：Σ输出 / Σ生成时长（不含首字等待），与含 TTFT 版本共用同一批样本。
     /// 仅作对照：攒批一次性下发的上游会让生成时长偏小、该值偏高，读的时候要和含 TTFT 一起看。
     var tpsExcludingTTFT: Double? = nil
+    var breakdown: TTFTBreakdownSummary? = nil
+    var requestBreakdown: TTFTBreakdownSummary? = nil
 
     /// 尝试失败率：失败尝试 / 全部上游尝试；含取消。没有尝试时未知（nil）。
     var failureRate: Double? {

@@ -7,7 +7,7 @@ import Charts
 /// 其下是请求数柱状图（今天按小时、其余区间按天）；点击柱子会把指标卡与性能明细收敛到该时段，
 /// 图表本身保留整个区间，再次点击同一根柱或点清除按钮回到整段。
 /// 再往下是可切换分组（路由 / 供应商 / 模型）的比较表；
-/// 全部六列（名称、失败率、三个指标、请求）都可排序，排序不占控件，直接点击列头：
+/// 全部七列都可排序，点击建连和上传占比展开该组的首输出分段。
 /// 点击某列按其默认方向排序，再次点击同一列反向，当前排序列显示方向箭头。
 /// 路由维度的 TTFT / 含 TTFT 的 TPS 是含自动回退的请求口径；供应商 / 模型维度是单次上游尝试口径。
 /// 失败率始终是上游尝试口径：失败尝试 / 全部尝试，取消也计入。
@@ -17,8 +17,7 @@ struct PerformanceView: View {
     @ObservedObject var model: UsageViewModel
     let store: UsageStore
 
-    /// 列宽规格：与用量明细共用同一套权重和间距，性能表多一列失败率；
-    /// 名称列 3 份、五个数值列各 1 份，表头与数据行逐列严格对齐。
+    /// 表头与数据行使用同一列宽规格。
     private let columnLayout = TableRowLayout.performanceDetail
 
     var body: some View {
@@ -75,6 +74,14 @@ struct PerformanceView: View {
                         noSamplesBanner
                     }
                     metricsCard
+                    if let timing = summary.requestBreakdown {
+                        TTFTBreakdownView(timing: timing.mean, samples: timing.samples,
+                                          available: summary.requestTTFTSamples)
+                            .cardSurface()
+                    } else if summary.requestTTFTSamples > 0 {
+                        Text("暂无完整 TTFT 分段。仅新采集且计时完整的 HTTP 流式请求计入分段统计。")
+                            .font(.callout).foregroundStyle(.secondary)
+                    }
                     requestChartCard
                     comparisonCard
                 }
@@ -277,6 +284,13 @@ struct PerformanceView: View {
                     HoverableTableRow {
                         groupRow(row)
                     }
+                    if model.expandedTimingGroups.contains(row.id), let timing = breakdown(row.summary) {
+                        TTFTBreakdownView(timing: timing.mean, samples: timing.samples,
+                                          available: ttftSampleCount(row.summary))
+                            .padding(12)
+                            .background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
+                            .padding(.bottom, 8)
+                    }
                     if row.id != rows.last?.id {
                         Divider().opacity(0.65)
                     }
@@ -298,6 +312,7 @@ struct PerformanceView: View {
             headerCell(.name)
             headerCell(.failureRate)
             headerCell(.ttftMean)
+            headerCell(.networkShare)
             headerCell(.tpsIncludingTTFT)
             headerCell(.tpsExcludingTTFT)
             headerCell(.requests)
@@ -343,7 +358,7 @@ struct PerformanceView: View {
         }
         let base = "\(columnHelp(key))\n\(sortHint)"
         switch key {
-        case .failureRate, .ttftMean, .tpsIncludingTTFT, .tpsExcludingTTFT:
+        case .failureRate, .ttftMean, .networkShare, .tpsIncludingTTFT, .tpsExcludingTTFT:
             return "\(base)；未测/未知恒定置后。"
         case .name, .requests:
             return "\(base)。"
@@ -359,6 +374,8 @@ struct PerformanceView: View {
             return "失败率：失败尝试 ÷ 全部上游尝试；失败 = outcome 不是 success，取消也计入。自动回退的每次尝试各自计入，分母不是请求数；路由前失败未入库，不计入。"
         case .requests:
             return "请求数：按 request_id 去重；同一请求的自动回退尝试只计一次。"
+        case .networkShare:
+            return TTFTBreakdownView.shareHelp
         case .ttftMean:
             return isRouteGrouping
                 ? "路由维度：含自动回退的请求总等待（从请求进入路由器到首个有效输出片段）的平均值。"
@@ -398,11 +415,41 @@ struct PerformanceView: View {
 
             failureRateCell(s)
             valueCell(ttft, help: "\(PerformanceSortKey.ttftMean.columnTitle(for: model.performanceGrouping))：\(sampleCount) 个 TTFT 样本")
+            timingCell(row)
             valueCell(tpsIncluding, help: "\(PerformanceSortKey.tpsIncludingTTFT.columnTitle(for: model.performanceGrouping))：\(s.tpsSamples) 个 TPS 样本")
             valueCell(tpsExcluding, help: "\(PerformanceSortKey.tpsExcludingTTFT.columnTitle(for: model.performanceGrouping))：\(s.tpsSamples) 个 TPS 样本")
             requestsCell(s)
         }
         .padding(.vertical, 7)
+    }
+
+    private func breakdown(_ summary: PerformanceSummary) -> TTFTBreakdownSummary? {
+        isRouteGrouping ? summary.requestBreakdown : summary.breakdown
+    }
+
+    @ViewBuilder
+    private func timingCell(_ row: PerformanceGroupRow) -> some View {
+        if let timing = breakdown(row.summary) {
+            let expanded = model.expandedTimingGroups.contains(row.id)
+            let share = PerformanceFormat.networkShare(timing.mean.networkShare)
+            Button {
+                if expanded { model.expandedTimingGroups.remove(row.id) }
+                else { model.expandedTimingGroups.insert(row.id) }
+            } label: {
+                HStack(spacing: 4) {
+                    Text(share).font(.system(.callout, design: .rounded)).monospacedDigit()
+                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
+                }
+                .foregroundStyle(AppDesign.brand)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("\(row.title) 建连和上传占比 \(share)，\(expanded ? "收起" : "展开") TTFT 分段")
+            .help("\(timing.samples) 个完整样本，点击\(expanded ? "收起" : "展开") TTFT 分段。\n\(TTFTBreakdownView.shareHelp)")
+        } else {
+            valueCell("—", help: "该分组暂无完整 TTFT 分段。")
+        }
     }
 
     private func valueCell(_ text: String, help: String) -> some View {
