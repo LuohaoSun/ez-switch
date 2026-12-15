@@ -399,8 +399,8 @@ enum RequestProcessor {
             // 单调起点在建请求之前捕获：TTFT 覆盖连接/建包/桥接准备，且不会
             // 因上游 body 被 URLSession 后台预读而失真。
             let attemptStartMonotonic = DispatchTime.now()
-            activity.startAttempt(attempt: attempt, remote: remote,
-                                  upstreamEndpoint: upstreamEndpoint, at: attemptStarted)
+            let onOutput = activity.startAttempt(attempt: attempt, remote: remote, upstreamEndpoint: upstreamEndpoint,
+                                                 at: attemptStarted, monotonicStart: attemptStartMonotonic)
             let endpointBaseURL = remote.endpointSetting(for: upstreamEndpoint).baseURL
             Log.shared.log("[\(endpoint.rawValue)] \(head.method) \(path) model=\(fake.fakeModelID) → \(remote.name) \(hostOf(endpointBaseURL))/\(remote.model)")
             do {
@@ -411,6 +411,7 @@ enum RequestProcessor {
                                                                outboundPolicy: candidate.outboundPolicy,
                                                                requestStart: requestStartMonotonic,
                                                                attemptStart: attemptStartMonotonic,
+                                                               onOutput: onOutput,
                                                                extensionRegistry: extensionRegistry)
                 let status = upstream.response.statusCode
                 // 除成功外的任何状态码都换下一个候选；要不要冷却由 `FallbackPolicy` 分叉：
@@ -858,8 +859,9 @@ private final class ActivityTracker {
                                          shape: shape))
     }
 
-    func startAttempt(attempt: Int, remote: RemoteModel, upstreamEndpoint: EndpointKind, at date: Date) {
-        guard let store, started, !finished else { return }
+    func startAttempt(attempt: Int, remote: RemoteModel, upstreamEndpoint: EndpointKind, at date: Date,
+                      monotonicStart: DispatchTime) -> (@Sendable (DispatchTime) -> Void)? {
+        guard let store, started, !finished else { return nil }
         store.startAttempt(ActivityAttemptStart(requestID: requestID, attempt: attempt,
                                                 remoteID: remote.id.uuidString,
                                                 provider: splitProviderModel(remote.name).provider,
@@ -867,7 +869,11 @@ private final class ActivityTracker {
                                                 label: remote.routeLabel,
                                                 source: remote.source.rawValue,
                                                 endpoint: upstreamEndpoint.rawValue,
-                                                startedAt: date))
+                                                startedAt: date), monotonicStart: monotonicStart)
+        // 上游生产任务不能捕获并发不安全的 ActivityTracker，只传标识和单调时间。
+        return { [requestID] arrival in
+            store.recordOutput(requestID: requestID, attempt: attempt, at: arrival)
+        }
     }
 
     func finishAttempt(attempt: Int, outcome: ActivityAttemptOutcome, statusCode: Int?,

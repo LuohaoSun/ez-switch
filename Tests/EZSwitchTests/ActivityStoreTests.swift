@@ -119,6 +119,45 @@ struct ActivityStoreTests {
 
     // MARK: - 尝试
 
+    @Test func semanticOutputIsAttemptRelativeAndFrozenWhenAttemptEnds() throws {
+        let id = UUID()
+        let clock = TestClock(startNanos: 1_000_000_000)
+        let store = makeStore(clock: clock)
+        store.start(requestStart(id))
+        clock.advance(ms: 400)
+        store.startAttempt(attemptStart(id))
+        clock.advance(ms: 20)
+        store.responseStarted(requestID: id, at: Date())
+        let waiting = try #require(request(store.snapshot(), id)?.attempts.first)
+        #expect(waiting.durationMS == 20)
+        #expect(waiting.firstOutputMS == nil)
+        #expect(waiting.lastOutputMS == nil)
+
+        clock.advance(ms: 80)
+        let firstArrival = clock.now()
+        store.recordOutput(requestID: id, attempt: 1, at: firstArrival)
+        clock.advance(ms: 250)
+        store.recordOutput(requestID: id, attempt: 1, at: clock.now())
+        store.recordOutput(requestID: id, attempt: 1, at: firstArrival)
+        clock.advance(ms: 1000)
+        let live = try #require(request(store.snapshot(), id)?.attempts.first)
+        #expect(live.firstOutputMS == 100)
+        #expect(live.lastOutputMS == 350)
+        #expect(live.durationMS == 1350)
+        #expect(waiting.durationMS == 20)
+
+        store.finishPendingAttempts(requestID: id, outcome: .cancelled, at: Date())
+        store.startAttempt(attemptStart(id, attempt: 2))
+        clock.advance(ms: 13)
+        store.recordOutput(requestID: id, attempt: 1, at: clock.now())
+        let resumed = try #require(request(store.snapshot(), id))
+        #expect(resumed.attempts.first?.durationMS == 1350)
+        #expect(resumed.attempts.first?.lastOutputMS == 350)
+        #expect(resumed.attempts.last?.durationMS == 13)
+        #expect(resumed.attempts.last?.firstOutputMS == nil)
+        #expect(resumed.attempts.last?.lastOutputMS == nil)
+    }
+
     @Test func startAndFinishAttemptRecordsOutcomeAndDuration() {
         let id = UUID()
         let remoteID = UUID()

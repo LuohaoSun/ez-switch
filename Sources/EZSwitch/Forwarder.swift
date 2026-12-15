@@ -334,6 +334,7 @@ enum Forwarder {
                             outboundPolicy: OutboundPolicy = .direct,
                             requestStart: DispatchTime? = nil,
                             attemptStart: DispatchTime? = nil,
+                            onOutput: (@Sendable (DispatchTime) -> Void)? = nil,
                             extensionRegistry: ExtensionRegistry = .builtIn) async throws -> UpstreamResponse {
         if case .invalid(let reason) = outboundPolicy {
             throw OutboundTransportError.invalidPolicy(reason)
@@ -383,7 +384,8 @@ enum Forwarder {
                                         requestStart: requestStart, attemptStart: attemptStart)
                 }
                 return translatedResponse(accumulating(upstream, endpoint: upstreamEndpoint,
-                                                       requestStart: requestStart, attemptStart: attemptStart),
+                                                       requestStart: requestStart, attemptStart: attemptStart,
+                                                       onOutput: onOutput),
                                           translator: translator)
             } catch {
                 translator.stop()
@@ -391,14 +393,15 @@ enum Forwarder {
             }
         }
         return accumulating(try await perform(req, session: session), endpoint: upstreamEndpoint,
-                            requestStart: requestStart, attemptStart: attemptStart)
+                            requestStart: requestStart, attemptStart: attemptStart, onOutput: onOutput)
     }
 
     /// 在原始上游字节流上做 usage + 性能采集（先于 Responses→Chat 翻译），每个
     /// chunk 原样透传，不改变时序、不重复消费。
     private static func accumulating(_ upstream: UpstreamResponse, endpoint: EndpointKind,
                                      requestStart: DispatchTime? = nil,
-                                     attemptStart: DispatchTime? = nil) -> UpstreamResponse {
+                                     attemptStart: DispatchTime? = nil,
+                                     onOutput: (@Sendable (DispatchTime) -> Void)? = nil) -> UpstreamResponse {
         let parser = UsageAccumulator(endpoint: endpoint,
                                       contentType: upstream.response.value(forHTTPHeaderField: "content-type"))
         let performance = PerformanceAccumulator(endpoint: endpoint,
@@ -408,13 +411,22 @@ enum Forwarder {
         let (stream, continuation) = AsyncThrowingStream<ByteBuffer, Error>.makeStream()
         let producer = Task {
             var observer = BuiltinExtensions.outputObserver()
+            let progress = (200..<300).contains(upstream.response.statusCode) ? onOutput : nil
+            var observed = 0
+            // 一个块可能包含多个有效事件，使用同一到达时刻。尾帧在 finish 时才可能完整。
+            func observe(_ cumulative: Int, at arrival: DispatchTime) {
+                guard cumulative > observed else { return }
+                observed = cumulative
+                progress?(arrival)
+                observer?.observe(cumulative: cumulative)
+            }
             do {
                 for try await chunk in upstream.body {
                     // 一到就取单调时间，避免把 usage 的 JSON 解析耗时算进 TTFT。
                     let arrived = DispatchTime.now()
                     parser.ingest(chunk)
                     let count = performance.ingest(chunk, at: arrived)
-                    observer?.observe(cumulative: count)
+                    observe(count, at: arrived)
                     continuation.yield(chunk)
                 }
                 let ended = DispatchTime.now()
@@ -423,9 +435,9 @@ enum Forwarder {
                 // 不能生成 generation 窗口。
                 if !Task.isCancelled {
                     performance.finish(at: ended, timing: upstream.timing)
-                    if observer != nil {
+                    if observer != nil || progress != nil {
                         let result = performance.performance
-                        observer?.observe(cumulative: result.outputDeltaCount)
+                        observe(result.outputDeltaCount, at: ended)
                         if result.generationMS != nil { observer?.calibrate(output: parser.tokens.output) }
                     }
                 }

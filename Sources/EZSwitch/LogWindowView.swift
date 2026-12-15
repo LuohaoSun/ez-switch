@@ -36,7 +36,11 @@ struct LogWindowView: View {
     static let minimumWidth: CGFloat = ActivityColumns.minContentWidth
         + ActivityColumns.cardInset * 2 + compactPadding * 2 + 16
 
-    @StateObject private var model = ActivityViewModel()
+    @StateObject private var model: ActivityViewModel
+
+    init(snapshotProvider: @escaping () -> ActivitySnapshot = { ActivityStore.shared.snapshot() }) {
+        _model = StateObject(wrappedValue: ActivityViewModel(snapshotProvider: snapshotProvider))
+    }
 
     var body: some View {
         GeometryReader { geo in
@@ -86,7 +90,10 @@ struct LogWindowView: View {
         let available = max(90, height - 275)
         return VStack(alignment: .leading, spacing: 0) {
             statusLine
-            if model.showRouteGraph {
+            if model.chartExpanded && model.visualization == .timeline {
+                ActivityTimeline(model: model, height: max(52, min(available - 66, height * 0.305)))
+                    .padding(.top, 12)
+            } else if model.chartExpanded {
                 Spacer().frame(height: 8)
                 if graphHeight > available {
                     ScrollView { routeGraph }.frame(height: available)
@@ -107,7 +114,7 @@ struct LogWindowView: View {
     private var routeGraph: some View {
         ActivityRouteGraph(
             rows: model.graphRows,
-            activeCount: model.activeCount,
+            activeCount: model.filteredRequests.filter(\.isActive).count,
             selection: model.selection,
             colorFor: { model.color(for: $0) },
             isRequestRelated: { model.isRequestRelated($0) },
@@ -119,23 +126,35 @@ struct LogWindowView: View {
     }
 
     private var statusLine: some View {
-        HStack(spacing: 8) {
-            Image(systemName: statusSymbol)
-                .font(ActivityTypeScale.label)
-                .foregroundStyle(.secondary)
-            Text(model.statusSummary)
-                .font(ActivityTypeScale.label)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-            Spacer(minLength: 0)
-            Button {
-                model.showRouteGraph.toggle()
-            } label: {
-                Label("流向图", systemImage: model.showRouteGraph ? "chevron.up" : "chevron.down")
+        let active = model.activeRows
+        let stalled = active.filter(\.isStalled).count
+        let generating = active.filter { $0.firstOutputMS != nil && !$0.isStalled }.count
+        return HStack(spacing: 10) {
+            Picker("图表", selection: $model.visualization) {
+                ForEach(ActivityVisualization.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+            }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 139)
+            Label(model.paused ? "已暂停" : "进行中 \(active.count)", systemImage: statusSymbol)
+                .foregroundStyle(model.paused ? ActivityPalette.warn : ActivityPalette.active)
+            if !active.isEmpty {
+                Text("等待首字 \(active.count - stalled - generating)").foregroundStyle(ActivityPalette.warn)
+                Text("生成中 \(generating)").foregroundStyle(ActivityPalette.ok)
+                if stalled > 0 { Text("停顿 \(stalled)").foregroundStyle(.purple) }
             }
-            .controlSize(.small)
-            .help(model.showRouteGraph ? "收起请求流向图" : "展开请求流向图")
+            Spacer(minLength: 0)
+            if model.visualization == .timeline && model.chartExpanded {
+                Picker("时间范围", selection: $model.timeWindow) {
+                    ForEach(ActivityWindow.allCases, id: \.self) { Text("近 \($0.title)").tag($0) }
+                }.labelsHidden().controlSize(.small).fixedSize()
+            }
+            Button {
+                model.chartExpanded.toggle()
+            } label: {
+                Image(systemName: model.chartExpanded ? "chevron.up" : "chevron.down")
+            }
+            .buttonStyle(.plain)
+            .help(model.chartExpanded ? "收起图表" : "展开图表")
         }
+        .font(ActivityTypeScale.labelMedium).monospacedDigit().lineLimit(1)
     }
 
     private var statusSymbol: String {
@@ -144,11 +163,23 @@ struct LogWindowView: View {
     }
 
     private var listHeader: some View {
-        HStack(spacing: 8) {
-            Text("最近请求与尝试")
-                .font(ActivityTypeScale.labelMedium)
-            CountBadge(count: model.visibleRows.count)
-                .help("当前显示 \(model.visibleRows.count) 条请求与尝试记录")
+        let requests = model.searchedRequests
+        return HStack(spacing: 5) {
+            ForEach(ActivityFilter.allCases, id: \.self) { filter in
+                Button { model.filter = filter } label: {
+                    HStack(spacing: 5) {
+                        Text(filter.rawValue)
+                        Text(String(requests.filter(filter.includes).count)).monospacedDigit()
+                            .foregroundStyle(model.filter == filter ? AppDesign.brand : Color.secondary)
+                    }
+                    .font(ActivityTypeScale.labelMedium)
+                    .padding(.horizontal, 8).padding(.vertical, 5)
+                    .foregroundStyle(model.filter == filter ? AppDesign.brand : Color.primary)
+                    .background(model.filter == filter ? AppDesign.brand.opacity(0.12) : .clear, in: RoundedRectangle(cornerRadius: 6))
+                    .contentShape(Rectangle())
+                }.buttonStyle(.plain).help(filter.help)
+                .accessibilityAddTraits(model.filter == filter ? .isSelected : [])
+            }
             if let highlight = model.highlightLabel {
                 Text(highlight)
                     .font(ActivityTypeScale.cell)
@@ -175,6 +206,7 @@ struct LogWindowView: View {
                 .padding(.top, 8)
                 .padding(.bottom, 6)
 
+            ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
                     Section {
@@ -199,6 +231,12 @@ struct LogWindowView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .onChange(of: model.selection) { choice in
+                if case .request(let id) = choice, let match = model.visibleRows.first(where: { $0.groupID == id }) {
+                    proxy.scrollTo(match.id, anchor: .center)
+                }
+            }
+            }
         }
         // 与流向图、统计页共用同一卡片表面；表头与行需要收进圆角，所以这里开启内容裁剪。
         .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.card, clipsContent: true))
@@ -209,7 +247,7 @@ struct LogWindowView: View {
             Text(isSearching ? "没有匹配的请求" : "暂无请求记录")
                 .font(ActivityTypeScale.label)
                 .foregroundStyle(.secondary)
-            Text(isSearching ? "尝试更换搜索词。" : "服务启动和转发请求会显示在这里。")
+            Text(isSearching ? "尝试更换搜索词或筛选条件。" : "服务启动和转发请求会显示在这里。")
                 .font(ActivityTypeScale.cell)
                 .foregroundStyle(.tertiary)
         }
@@ -218,7 +256,7 @@ struct LogWindowView: View {
     }
 
     private var isSearching: Bool {
-        !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        model.filter != .all || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
     private var foot: some View {

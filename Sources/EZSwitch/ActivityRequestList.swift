@@ -235,6 +235,7 @@ struct ActivityRequestRow: View {
     /// 状态胶囊的悬停说明。多次尝试时在这里补出尝试序号——表格不再单列「尝试」，
     /// 但回退了几次仍然看得到（明细、复制文本里也有）。
     private var statusHelp: String {
+        if let progress = row.progressHelp { return progress }
         guard row.attemptCount > 1 else { return row.statusText }
         return "\(row.statusText) · 第 \(row.attemptIndex)/\(row.attemptCount) 次尝试"
     }
