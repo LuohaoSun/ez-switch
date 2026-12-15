@@ -61,7 +61,7 @@ struct ActivityAttempt: Sendable, Equatable, Identifiable {
     var endpoint: String
     var startedAt: Date
     var endedAt: Date?
-    /// 单调时钟实测，终结后固定。
+    /// 在途快照按单调时钟重算，终结后固定。
     var durationMS: Int?
     var outcome: ActivityAttemptOutcome
     var statusCode: Int?
@@ -69,6 +69,9 @@ struct ActivityAttempt: Sendable, Equatable, Identifiable {
     var reason: String?
     var tokens: UsageTokens
     var performance: UsagePerformance?
+    /// 相对本次尝试起点的有效输出时间。心跳、仅角色帧和用量帧不会推进。
+    var firstOutputMS: Int? = nil
+    var lastOutputMS: Int? = nil
 }
 
 struct ActivityFallback: Sendable, Equatable, Identifiable {
@@ -216,7 +219,7 @@ final class ActivityStore: @unchecked Sendable {
     }
 
     /// 开始一次上游尝试。重复 attempt 序号或超上限被忽略。
-    func startAttempt(_ start: ActivityAttemptStart) {
+    func startAttempt(_ start: ActivityAttemptStart, monotonicStart: DispatchTime? = nil) {
         lock.lock()
         var changed = false
         if var record = active[start.requestID],
@@ -231,12 +234,28 @@ final class ActivityStore: @unchecked Sendable {
                                                           durationMS: nil, outcome: .pending,
                                                           statusCode: nil, reason: nil,
                                                           tokens: UsageTokens(), performance: nil))
-            record.attemptMonotonic[start.attempt] = clock()
+            record.attemptMonotonic[start.attempt] = monotonicStart ?? clock()
             active[start.requestID] = record
             changed = true
         }
         lock.unlock()
         if changed { postDidChange() }
+    }
+
+    /// 仅首次输出通知界面，后续时间由活动快照读取，避免逐个增量刷新 UI。
+    func recordOutput(requestID: UUID, attempt: Int, at arrival: DispatchTime) {
+        let first = lock.withLock {
+            guard let start = active[requestID]?.attemptMonotonic[attempt],
+                  let index = active[requestID]?.request.attempts.lastIndex(where: { $0.id == attempt }),
+                  active[requestID]?.request.attempts[index].outcome == .pending else { return false }
+            let elapsed = Self.elapsedMS(from: start, to: arrival)
+            let last = active[requestID]?.request.attempts[index].lastOutputMS
+            if let last, elapsed <= last { return false }
+            if last == nil { active[requestID]?.request.attempts[index].firstOutputMS = elapsed }
+            active[requestID]?.request.attempts[index].lastOutputMS = elapsed
+            return last == nil
+        }
+        if first { postDidChange() }
     }
 
     /// 终结一次上游尝试。只终结仍为 `pending` 的尝试，重复终结不会覆盖已测时长/结局。
@@ -359,6 +378,11 @@ final class ActivityStore: @unchecked Sendable {
         let activeRequests = active.values.map { record -> ActivityRequest in
             var request = record.request
             request.elapsedMS = Self.elapsedMS(from: record.startedMonotonic, to: now)
+            for index in request.attempts.indices where request.attempts[index].outcome == .pending {
+                if let start = record.attemptMonotonic[request.attempts[index].id] {
+                    request.attempts[index].durationMS = Self.elapsedMS(from: start, to: now)
+                }
+            }
             return request
         }
         let recentRequests = recent.map(\.request)

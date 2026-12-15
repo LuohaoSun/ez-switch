@@ -61,7 +61,7 @@ enum ActivityAttemptResult: Equatable {
 
 /// 状态色调；浅深色由 palette 动态色负责。
 enum ActivityTone: Equatable {
-    case neutral, ok, warn, fail, active
+    case neutral, ok, warn, fail, active, stalled
 
     var color: Color {
         switch self {
@@ -70,6 +70,7 @@ enum ActivityTone: Equatable {
         case .warn: return ActivityPalette.warn
         case .fail: return ActivityPalette.fail
         case .active: return ActivityPalette.active
+        case .stalled: return .purple
         }
     }
 }
@@ -232,6 +233,31 @@ struct ActivityRowModel: Identifiable, Equatable {
     var fallbackTo: String? = nil
     /// 尝试结局，用于把状态码翻译成「限流 / 连接失败」等短语。
     var attemptResult: ActivityAttemptResult? = nil
+    var firstOutputMS: Int?
+    var lastOutputMS: Int?
+    var currentAttemptMS: Int?
+
+    var outputSilenceMS: Int? {
+        guard isActive, let lastOutputMS else { return nil }
+        return max(0, (currentAttemptMS ?? elapsedMS) - lastOutputMS)
+    }
+
+    var isStalled: Bool { (outputSilenceMS ?? 0) >= ActivityLimits.stallMS }
+
+    var liveText: String? {
+        guard isActive else { return nil }
+        if isStalled { return "输出停顿" }
+        if firstOutputMS != nil { return "生成中" }
+        return currentAttemptMS == nil ? nil : "等待首字"
+    }
+
+    var progressHelp: String? {
+        guard let liveText else { return nil }
+        if let gap = outputSilenceMS {
+            return "\(liveText) · 距上次有效输出 \(ActivityFormat.elapsed(ms: gap))"
+        }
+        return "等待首字 · 本次尝试已等待 \(ActivityFormat.elapsed(ms: currentAttemptMS ?? elapsedMS))"
+    }
 
     var isActive: Bool { phase.isActive }
 
@@ -267,6 +293,7 @@ struct ActivityRowModel: Identifiable, Equatable {
     var hasUpstream: Bool { upstreamKey != nil }
 
     var statusText: String {
+        if let liveText { return liveText }
         switch phase {
         case .inFlight: return "等待响应"
         case .receiving: return "接收响应"
@@ -285,6 +312,8 @@ struct ActivityRowModel: Identifiable, Equatable {
     }
 
     var tone: ActivityTone {
+        if isStalled { return .stalled }
+        if liveText != nil { return firstOutputMS == nil ? .warn : .ok }
         switch phase {
         case .inFlight: return .neutral
         case .receiving: return .active
@@ -314,7 +343,10 @@ struct ActivityRowModel: Identifiable, Equatable {
         return performance?.requestDetail(outputTokens: tokens.output)
     }
 
-    var ttftText: String { ActivityFormat.ttft(requestPerformanceDetail?.ttftMS) }
+    var ttftText: String {
+        if isActive, let firstOutputMS { return ActivityFormat.ttft(Double(firstOutputMS)) }
+        return ActivityFormat.ttft(requestPerformanceDetail?.ttftMS)
+    }
     var tpsIncludingTTFTText: String { ActivityFormat.rate(requestPerformanceDetail?.tpsIncludingTTFT) }
     var tpsExcludingTTFTText: String { ActivityFormat.rate(requestPerformanceDetail?.tpsExcludingTTFT) }
 
@@ -328,6 +360,7 @@ struct ActivityRowModel: Identifiable, Equatable {
     /// 流向图请求节点状态短语：只是 `statusText` 去掉对勾 / 叹号的紧凑版，同样只陈述快照已观测的阶段。
     /// 命中回退（有回退记录或多次尝试）时明确标注「回退后」；快照没有「正在切换上游」的实时证据，因此不这么写。
     var graphStatusText: String {
+        if let liveText { return liveText }
         switch phase {
         case .inFlight: return didFallback ? "回退后等待" : "等待响应"
         case .receiving: return didFallback ? "回退后接收" : "接收响应"
@@ -394,6 +427,7 @@ struct ActivityRowModel: Identifiable, Equatable {
             lines.append("该次尝试已回退，请求仍由后续尝试继续。")
         }
 
+        if let progressHelp { lines = [progressHelp] }
         var metrics: [String] = []
         if let cached = tokens.cachedInput, cached > 0 {
             metrics.append("输入中缓存命中 \(ActivityFormat.tokens(cached))")
@@ -438,6 +472,7 @@ struct ActivityRowModel: Identifiable, Equatable {
             lines.append("请求已取消（\(ordinal)）。")
         }
 
+        if let progressHelp { lines = [progressHelp] }
         var metrics: [String] = []
         if let cached = tokens.cachedInput, cached > 0 {
             metrics.append("输入中缓存命中 \(ActivityFormat.tokens(cached))")
@@ -576,7 +611,10 @@ final class ActivityViewModel: ObservableObject {
     @Published private(set) var requestRows: [ActivityRowModel] = []
     @Published var query: String = ""
     @Published var paused: Bool = false
-    @Published var showRouteGraph = true
+    @Published var visualization = ActivityVisualization.timeline
+    @Published var chartExpanded = true
+    @Published var timeWindow = ActivityWindow.minute
+    @Published var filter = ActivityFilter.all
     @Published private(set) var selection: ActivitySelection?
     @Published private(set) var activeCount: Int = 0
     @Published private(set) var capacity: Int = 0
@@ -588,7 +626,12 @@ final class ActivityViewModel: ObservableObject {
     private var assigner = ActivityColorAssigner()
     private var colorSlots: [UUID: Int] = [:]
     /// 最近一次快照的生成时刻；终态驻留以它为参考（暂停时冻结，恢复后按新快照计算）。
-    private var generatedAt: Date = Date()
+    private(set) var generatedAt: Date = Date()
+    private let snapshotProvider: () -> ActivitySnapshot
+
+    init(snapshotProvider: @escaping () -> ActivitySnapshot = { ActivityStore.shared.snapshot() }) {
+        self.snapshotProvider = snapshotProvider
+    }
 
     private let pollInterval: TimeInterval = 1
 
@@ -628,6 +671,9 @@ final class ActivityViewModel: ObservableObject {
         self.capacity = capacity
         self.evictedCount = evictedCount
         self.generatedAt = generatedAt
+        if case .request(let id) = selection, !self.requestRows.contains(where: { $0.id == id }) {
+            selection = nil
+        }
         // 槽位覆盖 active + 驻留终态：请求完成驻留时 ID 不变，颜色不跳变。
         // 同一请求的多次尝试共用请求颜色，方便在列表里认出它们属于同一条链。
         colorSlots = assigner.assign(ids: graphCandidateRows.map(\.groupID))
@@ -667,7 +713,7 @@ final class ActivityViewModel: ObservableObject {
     /// 图上展示顺序：候选不超过上限时按开始时间升序（位置稳定）；
     /// 超过上限时进行中请求优先展示（两段内部仍按开始时间升序），避免终态挤掉在途节点。
     var graphRows: [ActivityRowModel] {
-        let candidates = graphCandidateRows
+        let candidates = filteredRequests.filter { $0.isActive || $0.isResidentTerminal(asOf: generatedAt, within: ActivityLimits.residentDuration) }.sorted(by: Self.oldestFirst)
         guard candidates.count > ActivityLimits.graphRequests else { return candidates }
         return candidates.filter { $0.isActive } + candidates.filter { !$0.isActive }
     }
@@ -698,10 +744,26 @@ final class ActivityViewModel: ObservableObject {
         }
     }
 
-    /// 列表可见行：只由搜索词决定；图上的高亮不增删行。
-    var visibleRows: [ActivityRowModel] {
+    var searchedRows: [ActivityRowModel] {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return rows }
         return rows.filter { $0.matches(query) }
+    }
+
+    var searchedRequests: [ActivityRowModel] {
+        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return requestRows }
+        let ids = Set(searchedRows.map(\.groupID))
+        return requestRows.filter { ids.contains($0.id) }
+    }
+
+    var filteredRequests: [ActivityRowModel] { searchedRequests.filter(filter.includes) }
+
+    /// 筛选按请求归组，保留每次回退。文本搜索仍精确到尝试。
+    var visibleRows: [ActivityRowModel] {
+        let requests = filteredRequests
+        let ids = Set(requests.map(\.id))
+        let active = Set(requests.filter(\.isActive).map(\.id))
+        let matching = searchedRows.filter { ids.contains($0.groupID) }
+        return matching.filter { active.contains($0.groupID) } + matching.filter { !active.contains($0.groupID) }
     }
 
     var statusSummary: String {
@@ -803,7 +865,7 @@ final class ActivityViewModel: ObservableObject {
 
 extension ActivityViewModel {
     func refreshFromStore() {
-        apply(ActivityStore.shared.snapshot())
+        apply(snapshotProvider())
     }
 
     func apply(_ snapshot: ActivitySnapshot) {
@@ -843,7 +905,9 @@ extension ActivityRowModel {
             failureReason: request.failureReason,
             statusCode: request.statusCode,
             outcome: request.outcome,
-            elapsedMS: request.elapsedMS
+            elapsedMS: request.elapsedMS,
+            firstOutputMS: current?.firstOutputMS, lastOutputMS: current?.lastOutputMS,
+            currentAttemptMS: current?.durationMS
         )
     }
 
@@ -900,7 +964,9 @@ extension ActivityRowModel {
                 attemptCount: total,
                 requestElapsedMS: request.elapsedMS,
                 fallbackTo: next?.label,
-                attemptResult: ActivityAttemptResult(attempt.outcome)
+                attemptResult: ActivityAttemptResult(attempt.outcome),
+                firstOutputMS: attempt.firstOutputMS, lastOutputMS: attempt.lastOutputMS,
+                currentAttemptMS: attempt.durationMS
             )
         }
     }

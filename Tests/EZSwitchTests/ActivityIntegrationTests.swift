@@ -216,6 +216,7 @@ struct ActivityIntegrationTests {
             Data("data: {\"choices\":[{\"delta\":{\"role\":\"assistant\"}}]}\n\n".utf8),
             chatDelta("Hi"),
             chatDelta(" there"),
+            Data(": heartbeat\n\n".utf8),
             usageDelta(5, 3),
             Data("data: [DONE]\n\n".utf8),
         ]
@@ -239,10 +240,16 @@ struct ActivityIntegrationTests {
 
         // Ordered, de-duplicated status transitions sampled live.
         var statuses: [ActivityStatus] = []
+        var sawRoleBeforeOutput = false
+        var observedLast: [Int] = []
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if let req = request(in: store, route: "main") {
                 if statuses.last != req.status { statuses.append(req.status) }
+                if req.status == .receiving, let live = req.attempts.first, live.outcome == .pending {
+                    if live.firstOutputMS == nil { sawRoleBeforeOutput = true }
+                    if let last = live.lastOutputMS, observedLast.last != last { observedLast.append(last) }
+                }
                 if req.status == .succeeded { break }
             }
             try? await Task.sleep(nanoseconds: 10_000_000)
@@ -275,6 +282,12 @@ struct ActivityIntegrationTests {
         #expect(attempt.label == "Solo · solo")
         #expect(attempt.endedAt != nil)
         #expect(attempt.durationMS != nil)
+        #expect(sawRoleBeforeOutput)
+        #expect(observedLast.count == 2, "role, heartbeat, usage and DONE must not advance output timing")
+        #expect(attempt.firstOutputMS == observedLast.first)
+        #expect(attempt.lastOutputMS == observedLast.last)
+        let ttft = try #require(attempt.performance?.ttftMS)
+        #expect(attempt.firstOutputMS == Int(ttft))
 
         // Token accounting rides on both the request and its winning attempt.
         #expect(req.tokens.input == 5)
@@ -357,6 +370,8 @@ struct ActivityIntegrationTests {
         #expect(req.attempts[0].statusCode == 503)
         #expect(req.attempts[0].endedAt != nil)
         #expect(req.attempts[0].tokens.input == nil)
+        #expect(req.attempts[0].firstOutputMS == nil)
+        #expect(req.attempts[1].firstOutputMS != nil)
         #expect(req.attempts[1].outcome == .success)
         #expect(req.attempts[1].provider == "GoodCo")
         // Request tokens are the winning attempt's, not the failed one's.
@@ -425,6 +440,9 @@ struct ActivityIntegrationTests {
             + "Content-Type: application/json\r\nContent-Length: \(Data(body.utf8).count)\r\n\r\n" + body
         client.send(Data(raw.utf8))
         #expect(client.readUntil("tok2", timeout: 5)) // genuinely live before the client goes away
+        let live = try #require(request(in: store, route: "main")?.attempts.first)
+        #expect(live.firstOutputMS != nil)
+        #expect(live.lastOutputMS != nil)
         client.closeSocket()
 
         let snapshot = await poll(store) { $0.activeCount == 0 && !$0.requests.isEmpty }
@@ -437,6 +455,8 @@ struct ActivityIntegrationTests {
         #expect(req.attempts.count == 1)
         #expect(req.attempts[0].outcome == .cancelled)
         #expect(req.attempts[0].endedAt != nil)
+        #expect(req.attempts[0].firstOutputMS == live.firstOutputMS)
+        #expect(req.attempts[0].lastOutputMS == live.lastOutputMS)
     }
 
     // MARK: Early failure before any candidate
