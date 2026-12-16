@@ -200,18 +200,38 @@ private struct MenuBarLabel: View {
     }
 }
 
+struct PanelMenuButton: View {
+    let running: Bool
+    let failed: Bool
+    let action: () -> Void
+
+    private var status: String { failed ? "启动失败" : running ? "服务运行中" : "服务未运行" }
+    private var panelTitle: Text {
+        var indicator = AttributedString(failed ? "启动失败" : running ? "•" : "未运行")
+        indicator.foregroundColor = failed ? .red : running ? .green : .secondary
+        return Text("EZ Switch 面板…  ") + Text(indicator)
+    }
+
+    var body: some View {
+        Button(action: action) {
+            Label { panelTitle } icon: { Image(systemName: "gearshape") }
+        }
+        .help(status)
+        .accessibilityLabel("EZ Switch 面板，\(status)")
+    }
+}
+
 struct MenuView: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject private var updater = UpdateChecker.shared
 
     var body: some View {
-        Button("EZ Switch 面板…") {
+        PanelMenuButton(running: store.runningPort != nil, failed: store.serverError != nil) {
             AppWindowCoordinator.shared.showSettings(store: store)
         }
         if let err = store.serverError {
             Text("⚠️ \(err)")
         }
-        Text(store.serviceTitle)
 
         if let release = updater.availableRelease {
             Button("新版本 \(release.version) 可用…") {

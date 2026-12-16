@@ -94,13 +94,7 @@ final class UpstreamBridge: NSObject, URLSessionDataDelegate {
         completionHandler(nil)
     }
 
-    func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
-                    totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
-        if bytesSent > 0 { BuiltinExtensions.transfer(sent: Int(bytesSent)) }
-    }
-
     func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
-        BuiltinExtensions.transfer(received: data.count)
         var buf = ByteBufferAllocator().buffer(capacity: data.count)
         buf.writeBytes(data)
         continuation.yield(buf)

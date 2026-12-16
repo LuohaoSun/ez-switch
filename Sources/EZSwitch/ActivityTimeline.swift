@@ -10,12 +10,12 @@ enum ActivityVisualization: String, CaseIterable {
 }
 
 enum ActivityWindow: Int, CaseIterable {
-    case minute = 60, five = 300, fifteen = 900
+    case minute = 60, twoMinutes = 120, five = 300, fifteen = 900
     var title: String { self == .minute ? "60 秒" : "\(rawValue / 60) 分钟" }
     func tick(_ index: Int) -> String {
         if index == 0 { return "现在" }
         let seconds = index * rawValue / 4
-        if self == .minute { return "−\(seconds)s" }
+        if self == .minute || self == .twoMinutes { return "−\(seconds)s" }
         if seconds % 60 != 0 { return String(format: "−%d:%02d", seconds / 60, seconds % 60) }
         return seconds < 60 ? "−\(seconds)s" : "−\(seconds / 60)m"
     }

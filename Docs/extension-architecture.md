@@ -33,7 +33,7 @@
 
 - 出站代理面板：`Sources/EZSwitch/Extensions/Proxy/`（通用策略与传输在主干 `OutboundPolicy.swift`，不属任何连接器）
 - `Sources/EZSwitch/Extensions/CLI/` 管理命令行安装、命令执行和控制套接字。客户端单独编译为 `ezs`，随扩展一起裁剪。`extensions.cli.enabled` 缺省为真，兼容旧配置。
-- `Sources/EZSwitch/Extensions/TPS/` 管理菜单栏、弹窗和分钟采样。`extensions.tps.enabled` 缺省为假。宿主仅传递字节增量、有效事件数量、尝试时间及统计数据。停用后不再创建观察器。
+- `Sources/EZSwitch/Extensions/TPS/` 管理菜单栏、弹窗和分钟采样。`extensions.tps.enabled` 缺省为假。宿主仅传递有效事件数量、尝试时间及统计数据。停用后不再创建观察器。
 - 连接器（当前无内置）：约定集中在 `Sources/EZSwitch/Extensions/<连接器>/`，专有测试在 `Tests/EZSwitchTests/Extensions/<连接器>/`
 
 目录按扩展划分，便于整体增删，不需要在主干各文件中散点摘除。

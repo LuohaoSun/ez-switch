@@ -1,7 +1,7 @@
 #!/bin/bash
 # 构建 EZSwitch.app 并（可选）安装到 /Applications。
 #
-#   ./Scripts/build-app.sh            只构建，产物在 dist/EZSwitch.app
+#   ./Scripts/build-app.sh            只构建，产物在 .build/apps.noindex/EZSwitch.app
 #   ./Scripts/build-app.sh --install  构建后安装到 /Applications 并重启、验证服务
 #
 # 两个关键点：
@@ -20,7 +20,8 @@ OLD_APP_NAME=ModelRouter
 SWIFT_RESOURCE_BUNDLE="${APP_NAME}_${APP_NAME}.bundle"
 BUNDLE_ID=local.sunluohao.ezswitch
 INSTALL_DIR=/Applications
-DIST=dist/$APP_NAME.app
+# 中间应用包不进入 Spotlight 和启动器的常规应用扫描范围。
+DIST=.build/apps.noindex/$APP_NAME.app
 
 echo "==> Responses translator"
 "$SCRIPT_DIR/build-translator.sh"
@@ -71,6 +72,8 @@ sleep 1
 rm -rf "$INSTALL_DIR/$APP_NAME.app" "$INSTALL_DIR/$OLD_APP_NAME.app"
 cp -R "$DIST" "$INSTALL_DIR/$APP_NAME.app"
 codesign --force -s - "$INSTALL_DIR/$APP_NAME.app" 2>&1 | tail -1
+codesign --verify --deep --strict "$INSTALL_DIR/$APP_NAME.app"
+rm -rf "$DIST"
 
 echo "==> 启动并验证"
 open "$INSTALL_DIR/$APP_NAME.app"

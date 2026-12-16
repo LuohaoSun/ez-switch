@@ -38,7 +38,6 @@ final class TPSMonitor: ObservableObject {
     @Published private(set) var rolling: UsageStore.SecondTotals?
     @Published private(set) var concurrent = 0
     @Published private(set) var historyError = false
-    private var usageStore: UsageStore?
     private var restoring = false
 
     init(meter: ActivityThroughput = ActivityThroughput()) { self.meter = meter }
@@ -49,8 +48,7 @@ final class TPSMonitor: ObservableObject {
     }
 
     func restore(from store: UsageStore, now: Date = Date(), ready: @escaping @MainActor () -> Void) {
-        guard usageStore == nil else { return }
-        usageStore = store
+        guard !restoring, samples.isEmpty else { return }
         restoring = true
         store.loadRecentMinutes(endingAt: now) { [weak self] result in
             Task { @MainActor in
@@ -76,9 +74,6 @@ final class TPSMonitor: ObservableObject {
     func refresh(at minute: Int) {
         guard !restoring, samples.last?.minute != minute - 1 else { return }
         samples = meter.snapshot(at: minute)
-        if let last = samples.last, last.minute >= meter.startMinute {
-            usageStore?.saveTransfer(minute: last.minute, sent: last.sent, received: last.received)
-        }
     }
 }
 
@@ -234,9 +229,9 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         guard let monitor, let usage else { return }
         update()
         usage.invalidate()
-        let root = TPSPopover(monitor: monitor, usage: usage) { [weak self] in
+        let root = TPSPopover(monitor: monitor, usage: usage) { [weak self] section in
             self?.popover.performClose(nil)
-            AppWindowCoordinator.shared.showSettings(store: .shared, section: .usage)
+            AppWindowCoordinator.shared.showSettings(store: .shared, section: section)
         }
         popover.contentViewController = NSHostingController(rootView: root)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
@@ -246,8 +241,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         }
     }
 
-    /// 鼠标打开时让窗口先接收按键，避免 AppKit 自动选中唯一的按钮。
-    /// 只在展示时执行一次，Tab 和辅助功能仍可正常聚焦“今日用量”。
+    /// 仅在鼠标打开时清除初始焦点，Tab 仍可访问活动与用量入口。
     static func prepareInitialFocus(in window: NSWindow, event: NSEvent.EventType?) {
         if event != .keyDown && event != .keyUp {
             window.makeFirstResponder(nil)
@@ -269,7 +263,7 @@ private struct TPSPane: View {
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
-                      summary: "菜单栏显示当前并发请求数和输出 TPM，点击查看近一小时趋势和今日用量。",
+                      summary: "菜单栏显示并发请求数和输出 TPM，点击查看趋势、活动和今日用量。",
                       isEnabled: Binding(get: { store.config.extensions.tpsEnabled }, set: { enabled in
                           store.updateExtensions { $0.tpsEnabled = enabled }
                       })) {
@@ -292,24 +286,33 @@ private struct TPSPane: View {
 struct TPSPopover: View {
     @ObservedObject var monitor: TPSMonitor
     @ObservedObject var usage: MenuUsageSummary
-    let openUsage: () -> Void
+    let openSection: (SettingsSection) -> Void
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 7) {
                 Image(systemName: "chart.xyaxis.line").foregroundStyle(AppDesign.brand)
                 Text("Token 监控").font(.headline)
-                Text("并发 \(monitor.concurrent)").font(.callout).monospacedDigit().foregroundStyle(.secondary)
-                Spacer()
                 Text(monitor.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button { openSection(.activity) } label: {
+                    HoverableTableRow(horizontalPadding: 8, verticalPadding: 6) {
+                        HStack(spacing: 6) {
+                            Image(systemName: "waveform.path.ecg").foregroundStyle(AppDesign.brand)
+                            Text("活动").fontWeight(.medium)
+                            Text("并发 \(monitor.concurrent)").monospacedDigit().foregroundStyle(.secondary)
+                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                        }.font(.callout)
+                    }
+                }
+                .buttonStyle(.plain).help("打开活动页面，查看请求时间线")
+                .accessibilityLabel("打开活动，当前并发 \(monitor.concurrent) 个请求")
             }
-            .padding(.horizontal, 14).padding(.vertical, 10)
+            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
             Divider()
-            ActivityThroughputChart(samples: monitor.samples, mode: .tokens, rolling: monitor.rolling).padding(14)
+            ActivityThroughputChart(samples: monitor.samples, rolling: monitor.rolling).padding(14)
             Divider()
-            ActivityThroughputChart(samples: monitor.samples, mode: .traffic).equatable().padding(14)
-            Divider()
-            Button(action: openUsage) {
+            Button { openSection(.usage) } label: {
                 HoverableTableRow(horizontalPadding: 8, verticalPadding: 8) {
                     HStack(spacing: 6) {
                         Text("今日用量")
