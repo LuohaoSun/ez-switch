@@ -29,12 +29,6 @@ enum BuiltinExtensions {
         #endif
     }
 
-    static func transfer(sent: Int = 0, received: Int = 0) {
-        #if EZSWITCH_TPS_EXTENSION
-        ActivityThroughput.current?.add(sent: sent, received: received)
-        #endif
-    }
-
     static func outputObserver() -> (any StreamOutputObserver)? {
         #if EZSWITCH_TPS_EXTENSION
         return ActivityThroughput.current.map { ActivityThroughput.Stream(monitor: $0) }

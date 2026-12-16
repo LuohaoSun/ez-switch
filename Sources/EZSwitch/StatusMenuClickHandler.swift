@@ -84,6 +84,7 @@ final class MainStatusItem: NSObject {
             state.closed(at: ProcessInfo.processInfo.systemUptime)
             button.highlight(false)
         }
+        menu.update()
         Self.applyAppearance(NSApp.effectiveAppearance, to: menu)
         let y = button.isFlipped ? button.bounds.maxY : button.bounds.minY
         menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: y), in: button)

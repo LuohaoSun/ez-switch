@@ -26,10 +26,28 @@ struct StatusMenuClickTests {
         let store = ConfigStore(configURL: dir.appendingPathComponent("config.json"))
         let menu = NSHostingMenu(rootView: MenuView(store: store))
         menu.update()
-        #expect(menu.items.first?.title == "EZ Switch 面板…")
+        let panel = try #require(menu.items.first)
+        #expect(panel.image != nil)
+        #expect(panel.attributedTitle?.string == "EZ Switch 面板…  未运行")
+        let width = menu.size.width
+        menu.update()
+        #expect(menu.size.width == width)
+        #expect(menu.items.first?.attributedTitle?.string == "EZ Switch 面板…  未运行")
         #expect(!menu.items.contains { $0.title.contains("复制") })
-        #expect(menu.items.contains { $0.title == store.serviceTitle })
+        #expect(!menu.items.contains { $0.title == store.serviceTitle })
         #expect(menu.items.contains { $0.hasSubmenu })
+    }
+
+    @MainActor @Test func panelShowsOnlyDotWhenHealthy() throws {
+        guard #available(macOS 15, *) else { return }
+        _ = NSApplication.shared
+        for failed in [false, true] {
+            let menu = NSHostingMenu(rootView: PanelMenuButton(running: true, failed: failed) {})
+            menu.update()
+            let item = try #require(menu.items.first)
+            #expect(item.attributedTitle?.string == (failed ? "EZ Switch 面板…  启动失败" : "EZ Switch 面板…  •"))
+            #expect(item.toolTip == (failed ? "启动失败" : "服务运行中"))
+        }
     }
 
     @Test func closingPressReplayedAfterDismissal() {

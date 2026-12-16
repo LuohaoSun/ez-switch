@@ -88,8 +88,6 @@ final class UsageStore: @unchecked Sendable {
     struct MinuteTotals: Sendable {
         var input = 0
         var output = 0.0
-        var sent: Int?
-        var received: Int?
         // 仅回填滚动窗口覆盖的秒，不将整分钟数据平摊成秒级读数。
         var seconds: [Int: SecondTotals] = [:]
     }
@@ -163,15 +161,6 @@ final class UsageStore: @unchecked Sendable {
                 }
             }
         }
-        let traffic = try prepare(db, "SELECT minute, sent, received FROM transfer_minutes WHERE minute BETWEEN ? AND ?")
-        defer { sqlite3_finalize(traffic) }
-        bindOptionalInt(traffic, 1, first)
-        bindOptionalInt(traffic, 2, first + 60)
-        while try nextRow(db, traffic) {
-            let minute = Int(sqlite3_column_int64(traffic, 0))
-            totals[minute, default: MinuteTotals()].sent = optionalInt(traffic, 1)
-            totals[minute, default: MinuteTotals()].received = optionalInt(traffic, 2)
-        }
         return totals
     }
 
@@ -180,22 +169,6 @@ final class UsageStore: @unchecked Sendable {
         case SQLITE_ROW: return true
         case SQLITE_DONE: return false
         default: throw UsageStoreError.sqlite(message: lastErrorMessage(db), code: sqlite3_errcode(db))
-        }
-    }
-
-    /// 仅缓存已结束分钟的双向正文计数；重复保存同一分钟只覆盖，不叠加。
-    func saveTransfer(minute: Int, sent: Int, received: Int) {
-        queue.async { [self] in
-            do {
-                let db = try requireDB()
-                let row = try prepare(db, "INSERT OR REPLACE INTO transfer_minutes(minute,sent,received) VALUES (?,?,?)")
-                defer { sqlite3_finalize(row) }
-                bindOptionalInt(row, 1, minute)
-                bindOptionalInt(row, 2, sent)
-                bindOptionalInt(row, 3, received)
-                try stepToDone(db, row)
-                try execute(db, "DELETE FROM transfer_minutes WHERE minute < \(minute - 59)")
-            } catch { Log.shared.log("usage: transfer history unavailable: \(error)") }
         }
     }
 

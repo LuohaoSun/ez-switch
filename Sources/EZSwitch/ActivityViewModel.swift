@@ -613,7 +613,7 @@ final class ActivityViewModel: ObservableObject {
     @Published var paused: Bool = false
     @Published var visualization = ActivityVisualization.timeline
     @Published var chartExpanded = true
-    @Published var timeWindow = ActivityWindow.minute
+    @Published var timeWindow = ActivityWindow.twoMinutes
     @Published var filter = ActivityFilter.all
     @Published private(set) var selection: ActivitySelection?
     @Published private(set) var activeCount: Int = 0

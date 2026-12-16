@@ -77,22 +77,22 @@ struct ActivityThroughputTests {
         #expect(meter.snapshot(at: 102).suffix(2).map(\.output) == [50, 50])
     }
 
-    @Test func onlyCompletedMinutesAndNoStaleBytes() {
+    @Test func onlyCompletedMinutesAndNoStaleTokens() {
         let meter = ActivityThroughput()
-        meter.add(sent: 250, received: 200, at: 1)
-        meter.add(sent: 14, received: 99, at: 1)
-        meter.add(sent: 76, at: 2)
+        meter.add(input: 250, output: 200, at: 1)
+        meter.add(input: 14, output: 99, at: 1)
+        meter.add(input: 76, at: 2)
         let history = meter.snapshot(at: 2)
         #expect(history.count == 60)
-        #expect(history.last?.sent == 264)
-        #expect(history.last?.received == 299)
-        #expect(meter.snapshot(at: 61).first?.sent == 264)
-        #expect(meter.snapshot(at: 62).first?.sent == 76)
-        meter.add(received: 111, at: 62)
-        meter.add(sent: 100, at: 1)
-        #expect(meter.snapshot(at: 63).last?.received == 111)
-        #expect(meter.snapshot(at: 63).last?.sent == 0)
-        #expect(meter.snapshot(at: 200).allSatisfy { $0.sent == 0 && $0.received == 0 })
+        #expect(history.last?.input == 264)
+        #expect(history.last?.output == 299)
+        #expect(meter.snapshot(at: 61).first?.input == 264)
+        #expect(meter.snapshot(at: 62).first?.input == 76)
+        meter.add(output: 111, at: 62)
+        meter.add(input: 100, at: 1)
+        #expect(meter.snapshot(at: 63).last?.output == 111)
+        #expect(meter.snapshot(at: 63).last?.input == 0)
+        #expect(meter.snapshot(at: 200).allSatisfy { $0.input == 0 && $0.output == 0 })
     }
 
     @Test func concurrentStreamsCorrectOnlyTheirOwnMinutes() {
@@ -129,22 +129,17 @@ struct ActivityThroughputTests {
         let start = Date(timeIntervalSince1970: 6059.99)
         let end = Date(timeIntervalSince1970: 6060)
         meter.recordUsage(UsageTokens(input: 60000, output: 600), started: start, performance: nil, ended: end)
-        meter.add(sent: 6000, received: 120, at: 100)
         let streaming = UsagePerformance(streaming: true, outputDeltaCount: 3)
         meter.recordUsage(UsageTokens(input: 60000, output: 1200), started: start, performance: streaming, ended: end)
         let history = meter.snapshot(at: 102)
         let previous = try #require(history.dropLast().last)
         #expect(previous.input == 120000)
         #expect(previous.output == 0)
-        #expect(previous.uploadRate == 100)
-        #expect(previous.downloadRate == 2)
         #expect(history.last?.output == 600)
         #expect(history.last?.input == 0)
-        let tokens = ActivityRateScale(history, mode: .tokens)
+        let tokens = ActivityRateScale(history)
         #expect(tokens.leftPeak == 120000 && tokens.rightPeak == 600)
         #expect(tokens.leftMax >= 120000 && tokens.rightMax < 1200)
-        let traffic = ActivityRateScale(history, mode: .traffic)
-        #expect(traffic.leftMax == traffic.rightMax)
     }
 
     @MainActor @Test func snapshotsOnlyChangeAtMinuteBoundaries() {

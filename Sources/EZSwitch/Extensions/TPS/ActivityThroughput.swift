@@ -16,16 +16,9 @@ final class ActivityThroughput: @unchecked Sendable {
         let minute: Int
         var input = 0
         var output = 0.0
-        var sent = 0
-        var received = 0
-        var hasTraffic = false
-
-        var uploadRate: Double { Double(sent) / 60 }
-        var downloadRate: Double { Double(received) / 60 }
     }
 
     private let lock = NSLock()
-    let startMinute: Int
     private var ring = (0...window).map { Sample(minute: -1 - $0) }
     private var seconds = Array(repeating: (time: -1, value: UsageStore.SecondTotals()), count: 61)
 
@@ -51,29 +44,22 @@ final class ActivityThroughput: @unchecked Sendable {
         }
     }
 
-    init(startMinute: Int = ActivityThroughput.minute()) { self.startMinute = startMinute }
-
     func seed(_ history: [Int: UsageStore.MinuteTotals]) {
         for (minute, totals) in history {
-            add(sent: totals.sent ?? 0, received: totals.received ?? 0, input: totals.input,
-                output: totals.output, at: minute, measured: totals.sent != nil && totals.received != nil)
+            add(input: totals.input, output: totals.output, at: minute)
             for (second, value) in totals.seconds {
                 addSecond(second, input: value.input, output: value.output)
             }
         }
     }
 
-    func add(sent: Int = 0, received: Int = 0, input: Int = 0, output: Double = 0,
-             at minute: Int = ActivityThroughput.minute(), measured: Bool = false) {
+    func add(input: Int = 0, output: Double = 0, at minute: Int = ActivityThroughput.minute()) {
         guard minute >= 0 else { return }
         lock.lock()
         defer { lock.unlock() }
         let index = minute % ring.count
         guard ring[index].minute <= minute else { return }
         if ring[index].minute != minute { ring[index] = Sample(minute: minute) }
-        ring[index].sent += sent
-        ring[index].received += received
-        if measured || sent > 0 || received > 0 { ring[index].hasTraffic = true }
         ring[index].input += min(max(input, 0), Int.max - ring[index].input)
         ring[index].output = max(0, ring[index].output + output)
     }
@@ -100,9 +86,7 @@ final class ActivityThroughput: @unchecked Sendable {
         return ((now - Self.window)..<now).map { minute in
             guard minute >= 0 else { return Sample(minute: minute) }
             let value = ring[minute % ring.count]
-            var sample = value.minute == minute ? value : Sample(minute: minute)
-            if minute >= startMinute { sample.hasTraffic = true }
-            return sample
+            return value.minute == minute ? value : Sample(minute: minute)
         }
     }
 

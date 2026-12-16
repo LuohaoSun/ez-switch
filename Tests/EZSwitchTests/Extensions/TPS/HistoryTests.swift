@@ -4,7 +4,7 @@ import Testing
 
 @MainActor struct HistoryTests {
     private func restore(_ store: UsageStore, minute: Int) async -> TPSMonitor {
-        let model = TPSMonitor(meter: ActivityThroughput(startMinute: minute))
+        let model = TPSMonitor()
         await withCheckedContinuation { continuation in
             model.restore(from: store, now: Date(timeIntervalSince1970: Double(minute * 60 + 40))) {
                 continuation.resume()
@@ -50,8 +50,7 @@ import Testing
         let shifted = resumed.meter.rolling(endingAt: 100 * 60)
         #expect(shifted.input == 0)
         #expect(shifted.output == 60)
-        #expect(!model.samples.contains { $0.hasTraffic })
-        model.meter.add(sent: 600, received: 180, input: 5, at: 100)
+        model.meter.add(input: 5, at: 100)
         model.tick(at: Date(timeIntervalSince1970: 6062))
         #expect(model.rolling?.input == 0)
         #expect(model.rolling?.output == 90)
@@ -59,12 +58,9 @@ import Testing
         #expect(model.samples.last?.output == 90)
         try await store.flush()
         let reopened = await restore(UsageStore(url: url), minute: 101)
-        #expect(reopened.samples.last?.uploadRate == 10)
-        #expect(reopened.samples.last?.downloadRate == 3)
-        #expect(reopened.samples.filter(\.hasTraffic).count == 1)
         #expect(reopened.samples.last?.input == 600)
         try await store.clear()
         let cleared = await restore(store, minute: 101)
-        #expect(!cleared.samples.contains { $0.hasTraffic || $0.input > 0 || $0.output > 0 })
+        #expect(!cleared.samples.contains { $0.input > 0 || $0.output > 0 })
     }
 }

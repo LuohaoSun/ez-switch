@@ -68,6 +68,10 @@ import Testing
         let model = ActivityViewModel()
         model.ingest(rows: [success, slow, failed, older], requestRows: [request, slow, older], activeCount: 1, generatedAt: now)
         #expect(model.visibleRows.first?.id == slow.id)
+        #expect(model.timeWindow.rawValue == 120)
+        #expect(model.timeWindow.tick(1) == "−30s")
+        #expect(model.lanes.count == 3)
+        model.timeWindow = .minute
         #expect(model.lanes.count == 2)
         model.filter = .fallback
         #expect(model.lanes.count == 1)
