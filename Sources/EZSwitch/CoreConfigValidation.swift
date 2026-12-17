@@ -57,6 +57,27 @@ enum CoreConfigValidator {
         return nil
     }
 
+    /// 还原之后仍带着占位符片段的远端（凭据残留 `<redacted>`、Base URL 残留 `__redacted__`）。
+    /// 精确等于占位符的值已由还原处理；走到这里的是「复制旧占位符拼进新值」之类的残留（如
+    /// `Bearer <redacted>`），写进配置只会把字面占位符发给上游或让凭据悄悄失效，一律拒绝。
+    /// 只用于核心侧还原后的配置：前端镜像里的占位符是合法的，不能套用 `validate`。
+    static func residualPlaceholderProblem(_ config: AppConfig, remoteIDs: Set<UUID>) -> String? {
+        for remote in config.remotes where remoteIDs.contains(remote.id) {
+            if remote.apiKey.contains(CoreConfigRedaction.placeholder) {
+                return "\(remote.name)：API Key 含有占位符 \(CoreConfigRedaction.placeholder)，请重新输入完整的 Key"
+            }
+            for name in remote.extraHeaders.keys.sorted()
+            where remote.extraHeaders[name]?.contains(CoreConfigRedaction.placeholder) == true {
+                return "\(remote.name)：请求头 \(name) 含有占位符 \(CoreConfigRedaction.placeholder)，请重新输入完整的值"
+            }
+            for kind in EndpointKind.allCases
+            where remote.apiEndpoints[kind].baseURL.contains(CoreConfigRedaction.urlPlaceholder) {
+                return "\(remote.name)：\(kind.displayName) Base URL 含有占位符，请重新输入完整地址"
+            }
+        }
+        return nil
+    }
+
     /// 相对 `base`，新增或内容有变化的远端 ID。
     static func changedRemoteIDs(_ config: AppConfig, versus base: AppConfig) -> Set<UUID> {
         let existing = Dictionary(base.remotes.map { ($0.id, $0) },
@@ -77,8 +98,13 @@ struct CoreConfigEditPlan: Equatable {
 enum CoreConfigPlanner {
     static func plan(_ edit: CoreConfigEdit, current: AppConfig,
                      registry: ExtensionRegistry) throws -> CoreConfigEditPlan {
+        // 还原即地址绑定的执行点：占位符只会沿用给原来的地址 / 供应商，否则抛 `unresolvedPlaceholder`
+        // （正文写明原因并要求重新输入），不会把真实密钥发往改过的地址。
         let restored = try CoreConfigRedaction.restore(edit.config, from: current)
         let changed = CoreConfigValidator.changedRemoteIDs(restored, versus: current)
+        if let problem = CoreConfigValidator.residualPlaceholderProblem(restored, remoteIDs: changed) {
+            throw CoreConfigError.invalid(problem)
+        }
         if let problem = CoreConfigValidator.validate(restored, endpointsOf: changed) {
             throw CoreConfigError.invalid(problem)
         }
