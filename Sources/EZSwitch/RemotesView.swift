@@ -500,17 +500,20 @@ final class RemoteEditDraft: ObservableObject {
     @Published var endpoints: APIEndpointSettings
     @Published var apiKey: String
     @Published var headers: [HeaderRow]
+    /// 新增供应商的可选主页；预设带入其官网，用户可改写或清空。添加 / 编辑模型不展示、不改动。
+    @Published var homepage = ""
     @Published var revealKey = false
     @Published var confirmDelete = false
     @Published var error: String?
     @Published var modelTouched = false
     @Published var providerTouched = false
+    @Published var homepageTouched = false
     @Published var endpointsTouched = false
     @Published var fetchingModels = false
     @Published var catalogModels: [String]?
     @Published var selectedModels = Set<String>()
 
-    /// source/template 优先；新建预设分支只预填名称/协议/请求头，凭据留空。
+    /// source/template 优先；新建预设分支只预填名称/协议/请求头/主页，凭据留空。
     init(source: RemoteModel?, preset: ProviderPreset? = nil, existingProviders: Set<String> = []) {
         if let source {
             providerName = splitProviderModel(source.name).provider
@@ -526,6 +529,7 @@ final class RemoteEditDraft: ObservableObject {
             endpoints = preset.endpoints
             apiKey = ""
             headers = Self.initialHeaders(for: preset)
+            homepage = preset.homepage ?? ""
         } else {
             providerName = ""
             model = ""
@@ -602,11 +606,12 @@ struct RemoteEditSheet: View {
     private var sheetWidth: CGFloat {
         managesConnection ? ProviderSheetLayout.formWidth : ProviderSheetLayout.compactWidth
     }
-    private var sheetHeight: CGFloat { managesConnection ? 600 : 280 }
+    private var sheetHeight: CGFloat { managesConnection ? 640 : 280 }
 
-    /// 页脚上方的 sheet 级错误：保存 / 获取失败，或已编辑过连接字段后的协议校验。
+    /// 页脚上方的 sheet 级错误：保存 / 获取失败，已编辑主页后的网址校验，或已编辑过连接字段后的协议校验。
     private var sheetError: String? {
         if let error = draft.error { return error }
+        if draft.homepageTouched, let error = homepageError { return error }
         guard draft.modelTouched || draft.providerTouched || draft.endpointsTouched else { return nil }
         return connectionError
     }
@@ -627,6 +632,7 @@ struct RemoteEditSheet: View {
                 .providerSheetForm()
                 .disabled(draft.fetchingModels)
                 .onChange(of: draft.providerName) { _ in draft.providerTouched = true }
+                .onChange(of: draft.homepage) { _ in draft.homepageTouched = true }
                 .onChange(of: draft.model) { _ in draft.modelTouched = true }
                 .onChange(of: draft.endpoints) { _ in draft.endpointsTouched = true }
             }
@@ -667,17 +673,21 @@ struct RemoteEditSheet: View {
         }
     }
 
-    /// 新增供应商：名称 + 凭据、接口协议、额外请求头。
+    /// 新增供应商：名称、可选主页 + 凭据、接口协议、额外请求头。
     @ViewBuilder
     private var connectionSections: some View {
         Section {
             TextField("名称", text: $draft.providerName)
+            ProviderHomepageField(text: $draft.homepage)
             LabeledContent("API Key") { apiKeyField }
         } header: {
             Text("供应商")
         } footer: {
-            if draft.providerTouched, let error = providerError {
-                ProviderFormNote(error, tone: .danger)
+            VStack(alignment: .leading, spacing: 2) {
+                if draft.providerTouched, let error = providerError {
+                    ProviderFormNote(error, tone: .danger)
+                }
+                ProviderHomepageNote(raw: draft.homepage)
             }
         }
 
@@ -863,7 +873,13 @@ struct RemoteEditSheet: View {
         } else if draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             return "模型 ID 不能为空"
         }
-        return providerError ?? connectionError
+        return providerError ?? homepageError ?? connectionError
+    }
+
+    /// 主页可留空；填写则必须是可用网址。仅新增供应商表单有此字段。
+    private var homepageError: String? {
+        guard managesConnection else { return nil }
+        return ProviderHomepageInput(draft.homepage).errorMessage
     }
 
     private var providerError: String? {
@@ -894,16 +910,19 @@ struct RemoteEditSheet: View {
             draft.error = store.addModel(provider: provider, model: model)
         } else if draft.catalogModels == nil {
             // 允许零模型保存：先落地供应商连接配置，获取模型列表与代理配置随后进行。
-            draft.error = store.addProvider(name: provider, modelIDs: [], apiKey: draft.apiKey,
-                                            extraHeaders: parsedHeaders,
-                                            apiEndpoints: draft.endpoints)
+            draft.error = addNewProvider(provider, modelIDs: [])
         } else {
             guard let models = draft.catalogModels,
                   draft.selectedModels.isSubset(of: Set(models)) else { return }
-            draft.error = store.addProvider(name: provider, modelIDs: draft.selectedModels.sorted(),
-                                            apiKey: draft.apiKey, extraHeaders: parsedHeaders,
-                                            apiEndpoints: draft.endpoints)
+            draft.error = addNewProvider(provider, modelIDs: draft.selectedModels.sorted())
         }
         if draft.error == nil { dismiss() }
+    }
+
+    /// 新增供应商（零个、单个或多个模型）并带上主页。
+    private func addNewProvider(_ provider: String, modelIDs: [String]) -> String? {
+        ProviderHomepageCommit.addProvider(
+            store: store, name: provider, modelIDs: modelIDs, apiKey: draft.apiKey,
+            extraHeaders: parsedHeaders, apiEndpoints: draft.endpoints, homepage: draft.homepage)
     }
 }

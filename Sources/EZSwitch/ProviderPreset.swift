@@ -17,6 +17,9 @@ struct ProviderPreset: Identifiable {
     var generatesOpenCodeSession = false
     /// 搜索别名（中英文品牌词）。
     var aliases: [String] = []
+    /// 供应商主页（可选）：新增供应商选用该预设时预填到主页字段，用户可改写或清空；
+    /// 值须已是规范网址（见 `ProviderHomepage.normalized`），不含密钥或个人信息。
+    var homepage: String?
 
     static let all: [ProviderPreset] = [
         ProviderPreset(
@@ -26,7 +29,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://open.bigmodel.cn/api/coding/paas/v4",
                             messages: "https://open.bigmodel.cn/api/anthropic"),
             extraHeaders: [:],
-            aliases: ["zcode", "glm", "bigmodel", "智谱", "z.ai"]
+            aliases: ["zcode", "glm", "bigmodel", "智谱", "z.ai"],
+            homepage: "https://open.bigmodel.cn"
         ),
         ProviderPreset(
             id: "zai-coding",
@@ -35,7 +39,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://api.z.ai/api/coding/paas/v4",
                             messages: "https://api.z.ai/api/anthropic"),
             extraHeaders: [:],
-            aliases: ["zcode", "z.ai", "zai", "glm", "智谱"]
+            aliases: ["zcode", "z.ai", "zai", "glm", "智谱"],
+            homepage: "https://z.ai"
         ),
         ProviderPreset(
             id: "opencode-zen",
@@ -46,7 +51,8 @@ struct ProviderPreset: Identifiable {
                             messages: "https://opencode.ai/inference"),
             extraHeaders: [:],
             generatesOpenCodeSession: true,
-            aliases: ["opencode", "zen", "console"]
+            aliases: ["opencode", "zen", "console"],
+            homepage: "https://opencode.ai/zen"
         ),
         ProviderPreset(
             id: "opencode-go",
@@ -56,7 +62,8 @@ struct ProviderPreset: Identifiable {
                             messages: "https://opencode.ai/zen/go"),
             extraHeaders: [:],
             generatesOpenCodeSession: true,
-            aliases: ["opencode", "go"]
+            aliases: ["opencode", "go"],
+            homepage: "https://opencode.ai/go"
         ),
         // messages 的 base 不含 /v1：/v1/messages 由路由器补齐。
         ProviderPreset(
@@ -67,7 +74,8 @@ struct ProviderPreset: Identifiable {
                             responses: "https://api.commandcode.ai/provider/v1",
                             messages: "https://api.commandcode.ai/provider"),
             extraHeaders: [:],
-            aliases: ["command code", "commandcode", "cmd"]
+            aliases: ["command code", "commandcode", "cmd"],
+            homepage: "https://commandcode.ai"
         ),
         ProviderPreset(
             id: "openai",
@@ -76,7 +84,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://api.openai.com/v1",
                             responses: "https://api.openai.com/v1"),
             extraHeaders: [:],
-            aliases: ["gpt", "chatgpt"]
+            aliases: ["gpt", "chatgpt"],
+            homepage: "https://openai.com"
         ),
         ProviderPreset(
             id: "anthropic",
@@ -84,7 +93,8 @@ struct ProviderPreset: Identifiable {
             iconName: "anthropic",
             endpoints: make(messages: "https://api.anthropic.com"),
             extraHeaders: [:],
-            aliases: ["claude"]
+            aliases: ["claude"],
+            homepage: "https://www.anthropic.com"
         ),
         ProviderPreset(
             id: "gemini",
@@ -94,7 +104,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://generativelanguage.googleapis.com/v1beta/openai",
                             gemini: "https://generativelanguage.googleapis.com/v1beta"),
             extraHeaders: [:],
-            aliases: ["google", "google ai", "gemini", "谷歌"]
+            aliases: ["google", "google ai", "gemini", "谷歌"],
+            homepage: "https://aistudio.google.com"
         ),
         ProviderPreset(
             id: "deepseek",
@@ -103,7 +114,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://api.deepseek.com/v1",
                             messages: "https://api.deepseek.com/anthropic"),
             extraHeaders: [:],
-            aliases: ["deepseek", "深度求索"]
+            aliases: ["deepseek", "深度求索"],
+            homepage: "https://www.deepseek.com"
         ),
         // Kimi 开放平台按量计费；与下面的 Coding 套餐不能混用。
         ProviderPreset(
@@ -112,7 +124,8 @@ struct ProviderPreset: Identifiable {
             iconName: "kimi",
             endpoints: make(chat: "https://api.moonshot.cn/v1"),
             extraHeaders: [:],
-            aliases: ["moonshot", "月之暗面", "moonshot cn", "kimi"]
+            aliases: ["moonshot", "月之暗面", "moonshot cn", "kimi"],
+            homepage: "https://platform.kimi.com"
         ),
         ProviderPreset(
             id: "kimi-coding",
@@ -121,7 +134,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://api.kimi.com/coding/v1",
                             messages: "https://api.kimi.com/coding"),
             extraHeaders: [:],
-            aliases: ["kimi code", "kimicode", "kimi coding", "月之暗面", "moonshot"]
+            aliases: ["kimi code", "kimicode", "kimi coding", "月之暗面", "moonshot"],
+            homepage: "https://www.kimi.com/coding"
         ),
         ProviderPreset(
             id: "minimax",
@@ -130,7 +144,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://api.minimax.cn/v1",
                             messages: "https://api.minimax.cn/anthropic"),
             extraHeaders: [:],
-            aliases: ["minimax", "海螺", "minimaxi", "国内"]
+            aliases: ["minimax", "海螺", "minimaxi", "国内"],
+            homepage: "https://platform.minimax.cn"
         ),
         ProviderPreset(
             id: "minimax-overseas",
@@ -139,7 +154,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://api.minimax.io/v1",
                             messages: "https://api.minimax.io/anthropic"),
             extraHeaders: [:],
-            aliases: ["minimax", "minimax.io", "海外", "overseas"]
+            aliases: ["minimax", "minimax.io", "海外", "overseas"],
+            homepage: "https://www.minimax.io"
         ),
         ProviderPreset(
             id: "bailian",
@@ -148,7 +164,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://dashscope.aliyuncs.com/compatible-mode/v1",
                             messages: "https://dashscope.aliyuncs.com/apps/anthropic"),
             extraHeaders: [:],
-            aliases: ["alibaba", "aliyun", "dashscope", "百炼", "通义", "qwen"]
+            aliases: ["alibaba", "aliyun", "dashscope", "百炼", "通义", "qwen"],
+            homepage: "https://bailian.console.aliyun.com"
         ),
         ProviderPreset(
             id: "siliconflow",
@@ -157,7 +174,8 @@ struct ProviderPreset: Identifiable {
             endpoints: make(chat: "https://api.siliconflow.cn/v1",
                             messages: "https://api.siliconflow.cn"),
             extraHeaders: [:],
-            aliases: ["siliconflow", "硅基流动", "silicon"]
+            aliases: ["siliconflow", "硅基流动", "silicon"],
+            homepage: "https://www.siliconflow.cn"
         ),
         ProviderPreset(
             id: "openrouter",
@@ -167,7 +185,8 @@ struct ProviderPreset: Identifiable {
                             responses: "https://openrouter.ai/api/v1",
                             messages: "https://openrouter.ai/api"),
             extraHeaders: [:],
-            aliases: ["openrouter", "or"]
+            aliases: ["openrouter", "or"],
+            homepage: "https://openrouter.ai"
         ),
     ]
 
