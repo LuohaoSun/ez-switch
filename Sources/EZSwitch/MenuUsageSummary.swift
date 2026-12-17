@@ -43,14 +43,15 @@ final class MenuUsageSummary: ObservableObject {
     private var needsRefresh = false
 
     /// 生产入口：只响应本 store 的失效通知。
+    /// 只读总量（`store.totals`），不跑按天/分组聚合；`store` 为远程模式时同样适用——
+    /// 前端收到核心的 SSE 后调用 `store.notifyRemoteChange()` 即可触发刷新。
     convenience init(store: UsageStore,
                      calendar: Calendar = .autoupdatingCurrent,
                      now: @escaping () -> Date = Date.init,
                      coalesceInterval: TimeInterval = MenuUsageSummary.defaultCoalesceInterval,
                      notificationCenter: NotificationCenter = .default) {
         self.init(load: { from, to in
-            let snapshot = try await store.snapshot(from: from, to: to, grouping: .route)
-            let totals = snapshot.totals
+            let totals = try await store.totals(from: from, to: to)
             return TodaySummary(tokens: totals.total,
                                 isCompleteCoverage: totals.knownAttempts >= totals.attempts,
                                 cacheRate: UsageCacheRate.value(for: totals),

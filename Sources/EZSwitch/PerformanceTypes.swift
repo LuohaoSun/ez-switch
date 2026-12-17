@@ -103,7 +103,7 @@ extension UsagePerformance {
 
 /// 区间性能摘要。吞吐一律是"总输出 token / 总时长"的加权速率，绝不取逐请求速率的算术平均；
 /// TTFT 是有效样本的算术平均。缺失 / 无效一律为 `nil`，绝不伪造成 0。
-struct PerformanceSummary: Codable, Sendable {
+struct PerformanceSummary: Codable, Equatable, Sendable {
     var attempts: Int = 0
     /// 去重后的请求数：同一请求的多次自动回退尝试只计一次（与 `attempts` 同一记录口径）。
     var requests: Int = 0
@@ -140,14 +140,14 @@ struct PerformanceSummary: Codable, Sendable {
     }
 }
 
-struct PerformanceGroupRow: Identifiable, Codable, Sendable {
+struct PerformanceGroupRow: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var title: String
     var subtitle: String
     var summary: PerformanceSummary
 }
 
-struct PerformanceSnapshot: Codable, Sendable {
+struct PerformanceSnapshot: Codable, Equatable, Sendable {
     var summary = PerformanceSummary()
     var groups: [PerformanceGroupRow] = []
 }
