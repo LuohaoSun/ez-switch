@@ -184,4 +184,12 @@ struct ActivityThroughputTests {
         #expect(idle.isTemplate && busy.isTemplate)
         #expect(BuiltinExtensions.panes.contains { $0.id == "tps" })
     }
+
+    /// 常见读数共用同一字号：数字位数变化不会让字号跳动；只有极端读数才缩小。
+    @MainActor @Test func menuIndicatorFontSizeStaysFixedForCommonReadings() {
+        let common = [(0, "0"), (3, "8.3k"), (12, "99.9k"), (999, "100k"), (1000, "<0.1"), (5, "—")]
+        let sizes = Set(common.map { TPSExtension.indicatorFontSize(concurrent: $0.0, output: $0.1) })
+        #expect(sizes == [9])
+        #expect(TPSExtension.indicatorFontSize(concurrent: 0, output: ">999G") < 9)
+    }
 }

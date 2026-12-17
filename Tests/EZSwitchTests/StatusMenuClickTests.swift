@@ -79,4 +79,26 @@ struct StatusMenuClickTests {
             #expect(state.press(at: Double(n) + 0.001) == .pass)
         }
     }
+
+    @Test func longNamesTruncateByDisplayWidthAndShortOnesStayWhole() {
+        #expect(MenuPresentation.truncated("openai · gpt-5", limit: 20) == "openai · gpt-5")
+        #expect(MenuPresentation.truncated("abcdefghij", limit: 6) == "abc…ij")
+        #expect(MenuPresentation.truncated("abcdefghij", limit: 6, edge: .end) == "abcde…")
+        // 中文占两列：总宽恰为 9，头尾各留 2 个字。
+        let cjk = MenuPresentation.truncated("你好世界你好世界", limit: 9)
+        #expect(cjk == "你好…世界")
+        #expect(MenuPresentation.columns(of: cjk) == 9)
+        // 多行错误压成单行。
+        #expect(MenuPresentation.truncated("first\n  second \n", limit: 40) == "first second")
+    }
+
+    @Test func statusSymbolFollowsFailureThenStoppedThenUpdate() {
+        #expect(MenuPresentation.statusSymbol(failed: true, running: true, updateAvailable: true) == "exclamationmark.triangle")
+        #expect(MenuPresentation.statusSymbol(failed: false, running: false, updateAvailable: true) == "network.slash")
+        #expect(MenuPresentation.statusSymbol(failed: false, running: true, updateAvailable: true) == "arrow.down.circle")
+        #expect(MenuPresentation.statusSymbol(failed: false, running: true, updateAvailable: false) == "arrow.triangle.branch")
+        #expect(MenuPresentation.statusText(failed: false, running: true) == "服务运行中")
+        #expect(MenuPresentation.statusText(failed: false, running: false) == "服务未运行")
+        #expect(MenuPresentation.statusText(failed: true, running: true) == "启动失败")
+    }
 }

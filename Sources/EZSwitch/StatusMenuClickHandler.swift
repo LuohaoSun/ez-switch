@@ -49,12 +49,27 @@ final class MainStatusItem: NSObject {
         menu = NSHostingMenu(rootView: MenuView(store: store))
         subscription = Publishers.CombineLatest3(store.$serverError, store.$runningPort, UpdateChecker.shared.$availableRelease)
             .sink { [weak button] error, port, release in
-                let symbol = error != nil ? "exclamationmark.triangle" : port == nil ? "network.slash" :
-                    release != nil ? "arrow.down.circle" : "arrow.triangle.branch"
-                let label = release.map { "EZ Switch，新版本 \($0.version) 可用" } ?? "EZ Switch"
-                button?.image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
-                button?.setAccessibilityLabel(label)
+                guard let button else { return }
+                Self.applyStatus(failed: error != nil, running: port != nil, updateVersion: release?.version, to: button)
             }
+    }
+
+    /// 状态变化只换符号，不换大小：统一磅值与比例的单色模板图，悬停与无障碍文本同步。
+    static func applyStatus(failed: Bool, running: Bool, updateVersion: String?, to button: NSStatusBarButton) {
+        let label = MenuPresentation.accessibilityLabel(failed: failed, running: running, updateVersion: updateVersion)
+        let symbol = MenuPresentation.statusSymbol(failed: failed, running: running, updateAvailable: updateVersion != nil)
+        button.image = statusImage(symbol: symbol, description: label)
+        button.toolTip = label
+        button.setAccessibilityLabel(label)
+    }
+
+    static func statusImage(symbol: String, description: String) -> NSImage? {
+        let configuration = NSImage.SymbolConfiguration(pointSize: MenuPresentation.statusSymbolPointSize,
+                                                        weight: .regular, scale: .medium)
+        let image = NSImage(systemSymbolName: symbol, accessibilityDescription: description)?
+            .withSymbolConfiguration(configuration)
+        image?.isTemplate = true
+        return image
     }
 
     // 状态栏按钮可能随桌面背景变色。每次展开时以应用外观为准，包含路由子菜单。

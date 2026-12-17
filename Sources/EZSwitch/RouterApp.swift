@@ -222,8 +222,98 @@ private struct MenuBarLabel: View {
     @ObservedObject private var updater = UpdateChecker.shared
 
     var body: some View {
-        Image(systemName: store.serverError != nil ? "exclamationmark.triangle" : store.runningPort == nil ? "network.slash" : updater.availableRelease != nil ? "arrow.down.circle" : "arrow.triangle.branch")
-            .accessibilityLabel(updater.availableRelease.map { "\(store.serviceTitle)，新版本 \($0.version) 可用" } ?? store.serviceTitle)
+        let failed = store.serverError != nil
+        let running = store.runningPort != nil
+        let version = updater.availableRelease?.version
+        Image(systemName: MenuPresentation.statusSymbol(failed: failed, running: running, updateAvailable: version != nil))
+            .accessibilityLabel(MenuPresentation.accessibilityLabel(failed: failed, running: running, updateVersion: version))
+    }
+}
+
+/// 菜单与状态栏图标共用的展示规则：同一状态只映射一次，长文本统一截断（全称放进提示）。
+enum MenuPresentation {
+    /// 状态栏图标统一磅值与比例，不同符号的视觉大小一致。
+    static let statusSymbolPointSize: CGFloat = 14
+    /// 各类菜单文本的显示宽度上限（中日韩与全角字符按 2 列计）。
+    static let routeNameLimit = 20
+    static let currentRouteLimit = 28
+    static let candidateLimit = 44
+    static let errorLimit = 44
+
+    static func statusSymbol(failed: Bool, running: Bool, updateAvailable: Bool) -> String {
+        if failed { return "exclamationmark.triangle" }
+        if !running { return "network.slash" }
+        return updateAvailable ? "arrow.down.circle" : "arrow.triangle.branch"
+    }
+
+    static func statusText(failed: Bool, running: Bool) -> String {
+        failed ? "启动失败" : running ? "服务运行中" : "服务未运行"
+    }
+
+    static func accessibilityLabel(failed: Bool, running: Bool, updateVersion: String?) -> String {
+        var label = "\(AppBrand.name)，\(statusText(failed: failed, running: running))"
+        if let updateVersion { label += "，新版本 \(updateVersion) 可用" }
+        return label
+    }
+
+    enum TruncationEdge { case middle, end }
+
+    /// 压成单行并按显示宽度截断。名称取中间省略（保留供应商开头与模型版本后缀），
+    /// 错误信息取末尾省略（开头才是原因）。未超限时原样返回。
+    static func truncated(_ text: String, limit: Int, edge: TruncationEdge = .middle) -> String {
+        let flat = text.components(separatedBy: .newlines)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+            .filter { !$0.isEmpty }
+            .joined(separator: " ")
+        let limit = max(limit, 2)
+        guard columns(of: flat) > limit else { return flat }
+        let budget = limit - 1   // 省略号占 1 列
+        switch edge {
+        case .end:
+            return head(of: flat, columns: budget) + "…"
+        case .middle:
+            let front = (budget + 1) / 2
+            return head(of: flat, columns: front) + "…" + tail(of: flat, columns: budget - front)
+        }
+    }
+
+    static func columns(of text: String) -> Int {
+        text.reduce(0) { $0 + columns($1) }
+    }
+
+    private static func columns(_ character: Character) -> Int {
+        guard let scalar = character.unicodeScalars.first else { return 0 }
+        switch scalar.value {
+        case 0x1100...0x115F, 0x2E80...0xA4CF, 0xAC00...0xD7A3, 0xF900...0xFAFF, 0xFE30...0xFE6F,
+             0xFF00...0xFF60, 0xFFE0...0xFFE6, 0x1F300...0x1FAFF, 0x20000...0x3FFFD:
+            return 2
+        default:
+            return 1
+        }
+    }
+
+    private static func head(of text: String, columns budget: Int) -> String {
+        var used = 0
+        var result = ""
+        for character in text {
+            let width = columns(character)
+            if used + width > budget { break }
+            used += width
+            result.append(character)
+        }
+        return result.trimmingCharacters(in: .whitespaces)
+    }
+
+    private static func tail(of text: String, columns budget: Int) -> String {
+        var used = 0
+        var characters: [Character] = []
+        for character in text.reversed() {
+            let width = columns(character)
+            if used + width > budget { break }
+            used += width
+            characters.append(character)
+        }
+        return String(characters.reversed()).trimmingCharacters(in: .whitespaces)
     }
 }
 
@@ -232,7 +322,7 @@ struct PanelMenuButton: View {
     let failed: Bool
     let action: () -> Void
 
-    private var status: String { failed ? "启动失败" : running ? "服务运行中" : "服务未运行" }
+    private var status: String { MenuPresentation.statusText(failed: failed, running: running) }
     private var panelTitle: Text {
         var indicator = AttributedString(failed ? "启动失败" : running ? "•" : "未运行")
         indicator.foregroundColor = failed ? .red : running ? .green : .secondary
@@ -252,52 +342,93 @@ struct MenuView: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject private var updater = UpdateChecker.shared
 
+    /// 三组：面板入口与状态提示 → 路由 → 退出。顶层可点项都带同一套单色符号，
+    /// 文本列因此对齐；长名称截断，全称放进提示。
     var body: some View {
         PanelMenuButton(running: store.runningPort != nil, failed: store.serverError != nil) {
             AppWindowCoordinator.shared.showSettings(store: store)
         }
-        if let err = store.serverError {
-            Text("⚠️ \(err)")
+        if let error = store.serverError {
+            Button {} label: {
+                Label(MenuPresentation.truncated(error, limit: MenuPresentation.errorLimit, edge: .end),
+                      systemImage: "exclamationmark.triangle")
+            }
+            .disabled(true)
+            .help(error)
         }
-
         if let release = updater.availableRelease {
-            Button("新版本 \(release.version) 可用…") {
+            Button {
                 AppWindowCoordinator.shared.showSettings(store: store, section: .general)
-            }
-        }
-
-        Divider()
-
-        ForEach(store.config.fakes) { fake in
-            Menu {
-                let candidates = fake.orderedRemoteIDs.compactMap { id in
-                    store.config.remotes.first { $0.id == id }
-                }
-                if candidates.isEmpty {
-                    Text("未添加模型，请在面板中拖入")
-                } else {
-                    ForEach(candidates) { remote in
-                        Toggle(isOn: Binding(
-                            get: { store.router.activeRemoteID(fakeID: fake.id) == remote.id },
-                            set: { isOn in
-                                if isOn { store.selectRouteModel(fakeID: fake.id, remoteID: remote.id) }
-                            }
-                        )) {
-                            Text(remote.routeLabel)
-                        }
-                    }
-                }
             } label: {
-                // 原生菜单标签不承载 TimelineView 的定时更新。
-                Text(fake.fakeModelID)
-                    + Text(gray("  " + menuRouteLabel(fake)))
+                Label("新版本 \(release.version) 可用…", systemImage: "arrow.down.circle")
             }
         }
 
         Divider()
 
-        Button("退出 \(AppBrand.name)") {
+        routeSection
+
+        Divider()
+
+        Button {
             NSApplication.shared.terminate(nil)
+        } label: {
+            Label("退出 \(AppBrand.name)", systemImage: "power")
+        }
+        .keyboardShortcut("q")
+    }
+
+    /// 路由组：小标题 + 每条路由一个子菜单。没有路由时给出去向，不留空白。
+    @ViewBuilder
+    private var routeSection: some View {
+        if store.config.fakes.isEmpty {
+            Text("暂无路由，请在面板中添加")
+        } else {
+            Text("路由")
+            ForEach(store.config.fakes) { fake in
+                routeMenu(fake)
+            }
+        }
+    }
+
+    /// 标题固定为「路由名 当前模型」：当前模型用次色，子菜单里再用勾选标出。
+    private func routeMenu(_ fake: FakeModel) -> some View {
+        let current = menuRouteLabel(fake)
+        return Menu {
+            candidateItems(fake)
+        } label: {
+            // 原生菜单标签不承载 TimelineView 的定时更新。
+            Label {
+                Text(MenuPresentation.truncated(fake.fakeModelID, limit: MenuPresentation.routeNameLimit))
+                    + Text(gray("  " + MenuPresentation.truncated(current, limit: MenuPresentation.currentRouteLimit)))
+            } icon: {
+                Image(systemName: "arrow.triangle.branch")
+            }
+        }
+        .help("\(fake.fakeModelID)：\(current)")
+        .accessibilityLabel("\(fake.fakeModelID)，当前 \(current)")
+    }
+
+    /// 候选保持路由内的优先顺序；勾选即当前选项，再次点击已选项不会取消。
+    @ViewBuilder
+    private func candidateItems(_ fake: FakeModel) -> some View {
+        let candidates = fake.orderedRemoteIDs.compactMap { id in
+            store.config.remotes.first { $0.id == id }
+        }
+        if candidates.isEmpty {
+            Text("暂无模型，请在面板中拖入")
+        } else {
+            ForEach(candidates) { remote in
+                Toggle(isOn: Binding(
+                    get: { store.router.activeRemoteID(fakeID: fake.id) == remote.id },
+                    set: { isOn in
+                        if isOn { store.selectRouteModel(fakeID: fake.id, remoteID: remote.id) }
+                    }
+                )) {
+                    Text(MenuPresentation.truncated(remote.routeLabel, limit: MenuPresentation.candidateLimit))
+                }
+                .help(remote.routeLabel)
+            }
         }
     }
 
