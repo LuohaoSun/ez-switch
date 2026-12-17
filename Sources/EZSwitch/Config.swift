@@ -151,9 +151,14 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
     /// 非 `.api` 来源的记录由扩展连接器拥有：native 端点恒全部关闭、apiKey 为空
     /// （凭据由扩展自身持有）。
     var source: RemoteSource
+    /// 供应商主页（可选，纯展示元数据，不参与路由 / 转发）。同一供应商的全部模型取值统一，
+    /// 存放在每条记录上以便随任何一条模型往返；nil = 未设置。
+    /// 旧配置无此键 → nil；nil 不写出，未设置时序列化结果与旧版逐字节一致。
+    /// 写入前必须经 `ConfigStore.resolveHomepage`（即 `ProviderHomepage.normalized`）校验。
+    var homepage: String? = nil
     init(id: UUID, name: String, apiKey: String, model: String,
          extraHeaders: [String: String], apiEndpoints: APIEndpointSettings,
-         source: RemoteSource = .api) {
+         source: RemoteSource = .api, homepage: String? = nil) {
         self.id = id
         self.name = name
         self.apiKey = apiKey
@@ -161,13 +166,14 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
         self.extraHeaders = extraHeaders
         self.apiEndpoints = apiEndpoints
         self.source = source
+        self.homepage = homepage
     }
 
     /// 供应商空壳：只承载连接配置、尚无模型的占位记录；首个真实模型添加后由 addModel 收起。
     var isProviderShell: Bool { model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, apiKey, model, extraHeaders, apiEndpoints, source
+        case id, name, apiKey, model, extraHeaders, apiEndpoints, source, homepage
         case legacyBaseURL = "baseURL"
         case legacyEndpoint = "endpoint"
         case legacyEndpoints = "endpoints"
@@ -182,6 +188,8 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
         extraHeaders = try c.decodeIfPresent([String: String].self, forKey: .extraHeaders) ?? [:]
         // 旧配置无 source → 普通 API。
         source = try c.decodeIfPresent(RemoteSource.self, forKey: .source) ?? .api
+        // 旧配置无 homepage → nil。必须在下面的旧字段迁移提前 return 之前解码。
+        homepage = try c.decodeIfPresent(String.self, forKey: .homepage)
 
         if let settings = try c.decodeIfPresent(APIEndpointSettings.self, forKey: .apiEndpoints) {
             apiEndpoints = settings
@@ -209,6 +217,7 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
         try c.encode(extraHeaders, forKey: .extraHeaders)
         try c.encode(apiEndpoints, forKey: .apiEndpoints)
         try c.encode(source, forKey: .source)
+        try c.encodeIfPresent(homepage, forKey: .homepage)
     }
 
     /// 旧配置不含 gemini 字段；字段内只有原始三种协议，迁移时也绝不推断出 Gemini。
@@ -414,6 +423,10 @@ struct RemoteGroup: Identifiable {
 
     /// 非空壳的真实模型条目；空壳只承载供应商连接配置，不进任何模型列表。
     var modelRemotes: [RemoteModel] { remotes.filter { !$0.isProviderShell } }
+
+    /// 供应商主页。同一供应商全部模型（含空壳）统一，故取首个非空值；未设置为 nil。
+    /// 由 `remotes` 派生，始终与模型记录同步，无需单独维护。
+    var homepage: String? { remotes.lazy.compactMap(\.homepage).first }
 }
 
 // MARK: - 默认配置
@@ -825,7 +838,8 @@ final class ConfigStore: ObservableObject {
         self.usageStore = UsageStore(url: UsageStore.databaseURL(for: url))
         let (loaded, shouldPersistMigration, loadError) = ConfigStore.loadOrCreate(at: url)
         self.persistence = ConfigPersistence(url: url)
-        let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(loaded)
+        let (homepageNormalized, didNormalizeHomepages) = ConfigStore.normalizeHomepages(loaded)
+        let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(homepageNormalized)
         let (merged, didMerge) = ConfigStore.mergeDuplicateRemotes(baseNormalized)
         let (normalizedFakes, didNormalizeFakes) = ConfigStore.normalizeFakes(merged)
         let (prunedSelections, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
@@ -841,10 +855,13 @@ final class ConfigStore: ObservableObject {
             Log.shared.log("config: \(url.path) (\(self.config.remotes.count) remotes, \(self.config.fakes.count) fakes)")
         }
         if loadError == nil,
-           didNormalizeBaseURLs || didMerge || didNormalizeFakes || didPruneSelection
-            || didPruneConnector || shouldPersistMigration {
+           didNormalizeHomepages || didNormalizeBaseURLs || didMerge || didNormalizeFakes
+            || didPruneSelection || didPruneConnector || shouldPersistMigration {
             if shouldPersistMigration {
                 Log.shared.log("config: 迁移旧远端字段为三协议配置，写回文件")
+            }
+            if didNormalizeHomepages {
+                Log.shared.log("config: 规范化 / 统一供应商主页（清除非法值），写回文件")
             }
             if didNormalizeBaseURLs {
                 Log.shared.log("config: 规范化远端 Base URL，写回文件")
@@ -893,6 +910,41 @@ final class ConfigStore: ObservableObject {
             binding.providerAdded = false
             out.extensions.setConnectorSettings(binding, for: definition.settingsKey)
             changed = true
+        }
+        return (out, changed)
+    }
+
+    /// 供应商主页输入的统一解析（全部写入口与 Core 校验共用，保证口径一致）。
+    /// - 空串 / 纯空白 → `(nil, nil)`：清空。
+    /// - 合法 → `(规范化值, nil)`：规范化由 `ProviderHomepage.normalized` 负责。
+    /// - 非法（`ProviderHomepage.normalized` 返回 nil）→ `(nil, 错误文案)`；文案不回显原值。
+    static func resolveHomepage(_ raw: String) -> (value: String?, error: String?) {
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (nil, nil) }
+        guard let value = ProviderHomepage.normalized(raw), !value.isEmpty else {
+            return (nil, "供应商主页必须是有效的网址")
+        }
+        return (value, nil)
+    }
+
+    /// 主页规范化并按供应商统一：每个供应商取其成员里（配置顺序）首个合法值写给全部成员，
+    /// 其余——空串、非法（手改文件）、与首个合法值不一致——都被覆盖 / 清除，所以内存里的主页
+    /// 恒为 `ProviderHomepage.normalized` 的结果或 nil。依赖 `normalized` 幂等，否则每次重载都会判为已变更。
+    /// 启动、重载与 Core 编辑的规范化流水线（`CoreConfigPlanner.canonicalized`）共用。
+    static func normalizeHomepages(_ config: AppConfig) -> (AppConfig, Bool) {
+        var canonical: [String: String] = [:]
+        for remote in config.remotes {
+            guard let raw = remote.homepage, let value = resolveHomepage(raw).value else { continue }
+            let provider = splitProviderModel(remote.name).provider
+            if canonical[provider] == nil { canonical[provider] = value }
+        }
+        var out = config
+        var changed = false
+        for i in out.remotes.indices {
+            let target = canonical[splitProviderModel(out.remotes[i].name).provider]
+            if out.remotes[i].homepage != target {
+                out.remotes[i].homepage = target
+                changed = true
+            }
         }
         return (out, changed)
     }
@@ -1345,6 +1397,11 @@ final class ConfigStore: ObservableObject {
         let endpoints = Self.normalizedEndpoints(remote.apiEndpoints)
         if let error = Self.validateEndpoints(endpoints) { return error }
         remote.apiEndpoints = endpoints
+        if let raw = remote.homepage {
+            let resolved = Self.resolveHomepage(raw)
+            if let error = resolved.error { return error }
+            remote.homepage = resolved.value
+        }
         config.remotes.append(remote)
         router.update(config)
         save()
@@ -1352,9 +1409,12 @@ final class ConfigStore: ObservableObject {
         return nil
     }
 
+    /// `homepage`：新供应商的主页；nil / 空串 = 不设置，非法则整体拒绝（不新增任何记录），
+    /// 合法则统一写给该供应商的全部记录（含尚无模型的空壳）。
     @discardableResult
     func addProvider(name: String, modelIDs: [String], apiKey: String,
-                     extraHeaders: [String: String], apiEndpoints: APIEndpointSettings) -> String? {
+                     extraHeaders: [String: String], apiEndpoints: APIEndpointSettings,
+                     homepage: String? = nil) -> String? {
         if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
@@ -1365,10 +1425,14 @@ final class ConfigStore: ObservableObject {
         guard Set(models).count == models.count else { return "模型 ID 重复" }
         let endpoints = Self.normalizedEndpoints(apiEndpoints)
         if let error = Self.validateEndpoints(endpoints) { return error }
+        let resolvedHomepage = Self.resolveHomepage(homepage ?? "")
+        if let error = resolvedHomepage.error { return error }
+        let homepage = resolvedHomepage.value
         if models.isEmpty {
             config.remotes.append(
                 RemoteModel(id: UUID(), name: "\(name) · ", apiKey: apiKey, model: "",
-                            extraHeaders: extraHeaders, apiEndpoints: endpoints))
+                            extraHeaders: extraHeaders, apiEndpoints: endpoints,
+                            homepage: homepage))
             router.update(config)
             save()
             Log.shared.log("provider: 新增 \(name)（暂无模型，连接配置已保存）")
@@ -1376,7 +1440,7 @@ final class ConfigStore: ObservableObject {
         }
         config.remotes.append(contentsOf: models.map {
             RemoteModel(id: UUID(), name: "\(name) · \($0)", apiKey: apiKey, model: $0,
-                        extraHeaders: extraHeaders, apiEndpoints: endpoints)
+                        extraHeaders: extraHeaders, apiEndpoints: endpoints, homepage: homepage)
         })
         router.update(config)
         save()
@@ -1397,6 +1461,8 @@ final class ConfigStore: ObservableObject {
         else { return (nil, members, "该供应商的 API Key 不一致，请先在供应商设置中统一") }
         guard members.allSatisfy({ $0.extraHeaders == first.extraHeaders })
         else { return (nil, members, "该供应商的额外请求头不一致，请先在供应商设置中统一") }
+        guard members.allSatisfy({ $0.homepage == first.homepage })
+        else { return (nil, members, "该供应商的主页不一致，请先在供应商设置中统一") }
         return (first, members, nil)
     }
 
@@ -1412,7 +1478,8 @@ final class ConfigStore: ObservableObject {
 
         let remote = RemoteModel(id: UUID(), name: "\(provider) · \(model)",
                                  apiKey: first.apiKey, model: model, extraHeaders: first.extraHeaders,
-                                 apiEndpoints: first.apiEndpoints, source: first.source)
+                                 apiEndpoints: first.apiEndpoints, source: first.source,
+                                 homepage: first.homepage)
         config.remotes.append(remote)
         // 首个真实模型接管连接配置后，供应商空壳不再需要。
         config.remotes.removeAll {
@@ -1451,9 +1518,15 @@ final class ConfigStore: ObservableObject {
 
     /// 供应商共用字段一次提交，模型 ID 和路由引用保持不变。改名到已存在的供应商
     /// 一律拒绝；合法改名时同步迁移扩展里保存的供应商名。连接器来源的供应商只允许
-    /// 改名，拒绝改接口 / 凭据 / 请求头（凭据由扩展自身持有，native 端点恒为关闭）。
+    /// 改名，拒绝改接口 / 凭据 / 请求头（凭据由扩展自身持有，native 端点恒为关闭）；
+    /// 主页只是展示元数据，连接器供应商同样可改。
+    ///
+    /// `homepage`：nil = 保留现有值（含改名时随各模型一起保留）；空串 / 纯空白 = 清空；
+    /// 其余先经 `ProviderHomepage.normalized` 校验，非法则整体拒绝（不做任何改动），
+    /// 合法则统一写给该供应商的全部记录（含空壳）。
     func updateProvider(_ provider: String, name: String, apiEndpoints: APIEndpointSettings?,
-                        apiKey: String?, extraHeaders: [String: String]?) -> String? {
+                        apiKey: String?, extraHeaders: [String: String]?,
+                        homepage: String? = nil) -> String? {
         if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
@@ -1467,12 +1540,19 @@ final class ConfigStore: ObservableObject {
             return "连接器供应商只支持改名，不支持修改接口、凭据或请求头"
         }
         if let apiEndpoints, let error = Self.validateEndpoints(apiEndpoints) { return error }
+        var newHomepage: String?
+        if let homepage {
+            let resolved = Self.resolveHomepage(homepage)
+            if let error = resolved.error { return error }
+            newHomepage = resolved.value
+        }
         let sources = Set(indices.map { config.remotes[$0].source })
         for i in indices {
             config.remotes[i].name = "\(name) · \(config.remotes[i].model)"
             if let apiEndpoints { config.remotes[i].apiEndpoints = apiEndpoints }
             if let apiKey { config.remotes[i].apiKey = apiKey }
             if let extraHeaders { config.remotes[i].extraHeaders = extraHeaders }
+            if homepage != nil { config.remotes[i].homepage = newHomepage }
         }
         if name != provider {
             migrateConnectorProviderName(from: provider, to: name, sources: sources)
@@ -1790,14 +1870,15 @@ final class ConfigStore: ObservableObject {
             writeBlocked = false
             if configLoadError != nil { configLoadError = nil }
             let oldPort = config.port
-            let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(decoded)
+            let (homepageNormalized, didNormalizeHomepages) = ConfigStore.normalizeHomepages(decoded)
+            let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(homepageNormalized)
             let (merged, didMerge) = ConfigStore.mergeDuplicateRemotes(baseNormalized)
             let (normalizedFakes, didNormalizeFakes) = ConfigStore.normalizeFakes(merged)
             let (prunedSelections, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
             let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedSelections,
                                                                                        registry: registry)
-            let needsPersist = didNormalizeBaseURLs || didMerge || didNormalizeFakes
-                || didPruneSelection || didPruneConnector || shouldPersistMigration
+            let needsPersist = didNormalizeHomepages || didNormalizeBaseURLs || didMerge
+                || didNormalizeFakes || didPruneSelection || didPruneConnector || shouldPersistMigration
             // 文件监控也会收到本应用的写入；相同内容无需再次发布，但仍须保留迁移写回。
             if prunedConfig == config, !needsPersist {
                 return
@@ -1810,6 +1891,9 @@ final class ConfigStore: ObservableObject {
             if needsPersist {
                 if shouldPersistMigration {
                     Log.shared.log("reload: 迁移旧远端字段为三协议配置，写回文件")
+                }
+                if didNormalizeHomepages {
+                    Log.shared.log("reload: 规范化 / 统一供应商主页（清除非法值），写回文件")
                 }
                 if didNormalizeBaseURLs {
                     Log.shared.log("reload: 规范化远端 Base URL，写回文件")

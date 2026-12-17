@@ -3,7 +3,7 @@ import Foundation
 /// 配置入口校验：核心收到前端编辑、前端收到核心快照时都先过这一关。
 ///
 /// 结构性不变量（ID 唯一、引用不悬空、端口合法）对整份配置严格检查；
-/// 名称 / 接口 / 来源规则只检查本次新增或修改过的远端，避免历史遗留的不完整记录
+/// 名称 / 接口 / 来源 / 供应商主页规则只检查本次新增或修改过的远端，避免历史遗留的不完整记录
 /// 阻塞与之无关的编辑（也避免整份核心快照因一条手改的旧记录被前端拒收）。
 @MainActor
 enum CoreConfigValidator {
@@ -53,6 +53,31 @@ enum CoreConfigValidator {
                 // 连接器来源的记录由扩展持有凭据，native 端点恒关闭。
                 return "\(remote.name)：连接器来源的记录不能包含凭据或原生接口"
             }
+            // 主页：Core 端的最后一道闸，不依赖前端预检。非法值（如 javascript:）一律拒绝，
+            // 不会被静默丢弃后放行。
+            if let raw = remote.homepage, let problem = ConfigStore.resolveHomepage(raw).error {
+                return "\(remote.name)：\(problem)"
+            }
+        }
+        return homepageConsistencyProblem(config, endpointsOf: endpointsOf)
+    }
+
+    /// 同一供应商全部模型的主页必须统一（按规范化后的值比较；空串与 nil 都是「无主页」）。
+    /// 只检查包含本次新增 / 修改远端的供应商；调用前每条被检远端的主页已确认合法。
+    private static func homepageConsistencyProblem(_ config: AppConfig,
+                                                   endpointsOf: Set<UUID>) -> String? {
+        guard !endpointsOf.isEmpty else { return nil }
+        var touched: [String] = []
+        for remote in config.remotes where endpointsOf.contains(remote.id) {
+            let provider = splitProviderModel(remote.name).provider
+            if !touched.contains(provider) { touched.append(provider) }
+        }
+        for provider in touched {
+            var seen: Set<String?> = []
+            for remote in config.remotes where splitProviderModel(remote.name).provider == provider {
+                seen.insert(remote.homepage.flatMap { ConfigStore.resolveHomepage($0).value })
+            }
+            if seen.count > 1 { return "供应商「\(provider)」下各模型的主页不一致，请统一后再保存" }
         }
         return nil
     }
@@ -131,7 +156,8 @@ enum CoreConfigPlanner {
     /// 与启动 / `reloadFromDisk` 完全相同的规范化流水线，保证「保存后再被文件监控重新加载」
     /// 不会再改动内容（否则会无谓地多出一次 revision 递增）。
     static func canonicalized(_ config: AppConfig, registry: ExtensionRegistry) -> AppConfig {
-        let (normalizedURLs, _) = ConfigStore.normalizeBaseURLs(config)
+        let (homepages, _) = ConfigStore.normalizeHomepages(config)
+        let (normalizedURLs, _) = ConfigStore.normalizeBaseURLs(homepages)
         let (merged, _) = ConfigStore.mergeDuplicateRemotes(normalizedURLs)
         let (fakes, _) = ConfigStore.normalizeFakes(merged)
         let (selections, _) = ConfigStore.pruneExtensionSelections(fakes)
