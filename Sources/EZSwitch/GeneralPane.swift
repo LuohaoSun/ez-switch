@@ -5,6 +5,9 @@ import SwiftUI
 
 @MainActor
 final class GeneralDraft: ObservableObject {
+    @Published var previewExpanded = false
+    @Published var advancedExpanded = false
+    @Published var copied = false
     @Published var harness: HarnessTarget = .codex
 }
 
@@ -57,14 +60,14 @@ enum HarnessPrompt {
             ? "使用 OpenAI Responses 协议，设置 base_url 和 wire_api = \"responses\"，默认模型为 \(preferred)。"
             : "使用 Anthropic Messages 协议，设置 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN 和 ANTHROPIC_MODEL，默认模型为 \(preferred)。"
         return """
-        请帮我配置 \(harness.displayName) 供应商：
+        请提供 \(harness.displayName) 的配置示例和手动接入步骤。不要创建或修改文件。
 
         - 端点：\(endpoint)
         - 密钥：任意占位符（例如 ez-switch-local）
         - 模型：\(models)
 
         \(instruction)
-        请修改 \(harness.displayName) 的配置文件，先备份并保留其他设置，完成后说明如何重启和切换模型。
+        请说明如何应用配置和切换模型。
         """
     }
 }
@@ -193,10 +196,8 @@ struct GeneralPane: View {
         PanePage(title: "通用") {
             corePanel
             harnessPanel
-            startupPanel
             appPanel
-            notificationPanel
-            configPanel
+            if core.mode == .local { configPanel }
         }
         .onAppear {
             refreshLoginItemState()
@@ -243,8 +244,8 @@ struct GeneralPane: View {
             if core.mode == .local && compatibleFakes.isEmpty {
                 PaneNote(
                     text: store.config.fakes.isEmpty
-                        ? "请先在“供应商与路由”页添加本机模型 ID。"
-                        : "请先绑定支持所选工具协议的上游，并检查凭据。",
+                        ? "请先添加路由。"
+                        : "暂无可用路由，请检查接口协议和凭据。",
                     tone: .warning
                 )
                 .panePadding()
@@ -255,38 +256,51 @@ struct GeneralPane: View {
     }
 
     private var promptBlock: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(promptText)
-                .font(.system(.callout, design: .monospaced))
-                .lineSpacing(2)
-                .textSelection(.enabled)
-                .padding(12)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(
-                    PanePalette.well,
-                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
-                )
-            HStack(alignment: .center, spacing: 12) {
-                Text(core.mode == .connect
-                     ? "将 <model-id> 替换为已有的路由 ID。"
-                     : "将提示词交给 \(draft.harness.displayName) 完成接入。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Spacer(minLength: 8)
-                Button { copyText(promptText) } label: {
-                    Label("复制提示词", systemImage: "doc.on.doc")
+        VStack(alignment: .leading, spacing: 10) {
+            LabeledContent("接口地址") {
+                Text(endpointURL + draft.harness.endpointPath).textSelection(.enabled)
+            }
+            LabeledContent("路由 ID") {
+                if core.mode == .connect {
+                    Text("将 <model-id> 替换为已有的路由 ID")
+                } else {
+                    let ids = promptModelIDs.joined(separator: "、")
+                    Text(ids).lineLimit(2).help(ids).textSelection(.enabled)
+                }
+            }
+            HStack {
+                Button { draft.previewExpanded.toggle() } label: {
+                    Label(draft.previewExpanded ? "收起提示词" : "预览提示词",
+                          systemImage: draft.previewExpanded ? "chevron.down" : "chevron.right")
+                }.buttonStyle(.plain).foregroundStyle(AppDesign.brand)
+                Spacer()
+                Button {
+                    copyText(promptText)
+                    draft.copied = true
+                } label: {
+                    Label(draft.copied ? "已复制" : "复制提示词", systemImage: draft.copied ? "checkmark" : "doc.on.doc")
+                        .frame(minWidth: 84)
                 }
                 .buttonStyle(.borderedProminent)
+                .onChange(of: promptText) { _ in draft.copied = false }
+                .task(id: draft.copied) {
+                    guard draft.copied else { return }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    draft.copied = false
+                }
             }
-        }
-        .panePadding(vertical: 14)
+            if draft.previewExpanded {
+                Text(promptText).font(.system(.callout, design: .monospaced)).lineSpacing(2)
+                    .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading)
+                    .background(PanePalette.well, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
+            }
+        }.panePadding(vertical: 14)
     }
 
     // MARK: 启动
 
     private var startupPanel: some View {
-        PaneGroup("启动") {
+        VStack(spacing: 0) {
             PaneRow("登录时启动", symbol: "power") {
                 Toggle("登录时启动", isOn: Binding(
                     get: { loginItem.isEnabled },
@@ -318,6 +332,10 @@ struct GeneralPane: View {
 
     private var appPanel: some View {
         PaneGroup("应用") {
+            startupPanel
+            PaneDivider()
+            notificationPanel
+            PaneDivider()
             PaneRow("自动检查更新", symbol: "arrow.triangle.2.circlepath") {
                 Toggle("自动检查更新", isOn: Binding(
                     get: { updater.automaticallyChecksForUpdates },
@@ -338,7 +356,7 @@ struct GeneralPane: View {
     // MARK: 通知
 
     private var notificationPanel: some View {
-        PaneGroup("通知") {
+        VStack(spacing: 0) {
             PaneRow(
                 "自动切换通知",
                 detail: notificationStatusText,
@@ -366,8 +384,8 @@ struct GeneralPane: View {
         }
     }
 
-    private var notificationStatusText: String {
-        if !notifications.isEnabled { return "已关闭自动切换通知。" }
+    private var notificationStatusText: String? {
+        if !notifications.isEnabled { return nil }
         switch notifications.authorization {
         case .authorized, .provisional:
             return "自动回退到下一个候选模型时通知。"
@@ -390,27 +408,29 @@ struct GeneralPane: View {
     // MARK: 配置文件
 
     private var configPanel: some View {
-        PaneGroup("配置文件") {
-            HStack(alignment: .center, spacing: 12) {
-                Text(store.configURL.path)
-                    .font(.system(.caption, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .textSelection(.enabled)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, 10)
-                    .padding(.vertical, 8)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(
-                        PanePalette.well,
-                        in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous)
-                    )
-                Button {
-                    NSWorkspace.shared.activateFileViewerSelecting([store.configURL])
-                } label: {
-                    Label("在 Finder 中显示", systemImage: "folder")
+        PaneGroup("高级") {
+            DisclosureGroup("配置文件", isExpanded: $draft.advancedExpanded) {
+                HStack(alignment: .center, spacing: 12) {
+                    Text(store.configURL.path)
+                        .font(.system(.caption, design: .monospaced))
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .background(
+                            PanePalette.well,
+                            in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous)
+                        )
+                    Button {
+                        NSWorkspace.shared.activateFileViewerSelecting([store.configURL])
+                    } label: {
+                        Label("在 Finder 中显示", systemImage: "folder")
+                    }
                 }
-            }
-            .panePadding(vertical: 14)
+                .padding(.top, 8)
+            }.panePadding()
         }
     }
 

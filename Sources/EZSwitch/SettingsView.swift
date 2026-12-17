@@ -200,13 +200,13 @@ struct SettingsView: View {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 32, height: 32)
                     .accessibilityHidden(true)
             } else {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(AppDesign.brand)
-                    .frame(width: 38, height: 38)
+                    .frame(width: 32, height: 32)
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -323,6 +323,7 @@ private struct SettingsSidebarServiceStatus: View {
     @StateObject private var feedback = CopyFeedback()
 
     @MainActor private final class CopyFeedback: ObservableObject {
+        @Published var hovered = false
         @Published var copied = false
     }
 
@@ -355,6 +356,7 @@ private struct SettingsSidebarServiceStatus: View {
                 } label: {
                     Image(systemName: feedback.copied ? "checkmark" : "doc.on.doc")
                         .foregroundStyle(feedback.copied ? AppDesign.success : Color.secondary)
+                        .opacity(feedback.hovered || feedback.copied ? 1 : 0.42)
                         .frame(width: 24, height: 28).contentShape(Rectangle())
                 }.buttonStyle(.borderless).help("复制服务地址").accessibilityLabel("复制服务地址")
                 .task(id: feedback.copied) {
@@ -364,9 +366,10 @@ private struct SettingsSidebarServiceStatus: View {
                 }
             }
         }
-        .padding(12)
-        .background(AppDesign.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
-        .padding(12)
+        .padding(.horizontal, 17)
+        .padding(.vertical, 15)
+        .contentShape(Rectangle())
+        .onHover { feedback.hovered = $0 }
     }
 }
 

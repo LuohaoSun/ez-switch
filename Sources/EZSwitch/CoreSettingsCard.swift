@@ -137,8 +137,10 @@ struct CoreSettingsCard: View {
             PaneDivider()
             versionRow
             PaneDivider()
-            CoreModeEditor(draft: draft, onSubmit: { request(.apply) })
-            if draft.canApply(to: preferences) {
+            if draft.editingConnection {
+                CoreModeEditor(draft: draft, onSubmit: { request(.apply) })
+            }
+            if draft.validPort == nil || draft.canApply(to: preferences) {
                 applyRow
             }
             PaneDivider()
@@ -178,6 +180,13 @@ struct CoreSettingsCard: View {
                 }
             }
             Spacer(minLength: 12)
+            Button {
+                draft.editingConnection.toggle()
+            } label: {
+                Label(preferences.mode.displayName, systemImage: draft.editingConnection ? "chevron.down" : "chevron.right")
+            }
+            .disabled(draft.validPort == nil || draft.canApply(to: preferences))
+            .buttonStyle(.borderless).help("运行模式与端口")
             Button { copyText(endpointURL) } label: {
                 Label("复制地址", systemImage: "doc.on.doc")
             }
@@ -194,7 +203,7 @@ struct CoreSettingsCard: View {
             PaneValueCell(title: "核心版本", value: CoreVersionText.core(session.version))
             if session.connected {
                 Divider().frame(height: 28)
-                PaneValueCell(title: "进行中的请求", value: String(session.activeCount))
+                PaneValueCell(title: "进行中", value: String(session.activeCount))
             }
         }
         .padding(.vertical, 12)
@@ -207,7 +216,7 @@ struct CoreSettingsCard: View {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(AppDesign.warning)
                 .accessibilityHidden(true)
-            Text(preferences.hasChosenMode ? "模式或端口已修改，尚未生效。" : "尚未确认运行模式，请确认后应用。")
+            Text(preferences.hasChosenMode ? "更改尚未应用。" : "尚未确认运行模式，请确认后应用。")
                 .font(.caption)
                 .foregroundStyle(AppDesign.warning)
                 .fixedSize(horizontal: false, vertical: true)

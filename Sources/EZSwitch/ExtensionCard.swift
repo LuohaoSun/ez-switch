@@ -3,7 +3,7 @@ import AppKit
 
 /// 扩展页统一卡片：标题折叠按钮与启用开关分开，避免点击开关触发折叠。
 ///
-/// 图标底座随启用状态变化：启用为钴蓝，停用为中性灰；标题旁的圆点与文字再给出明确的“已启用 / 未启用”。
+/// 图标底座随启用状态变化：启用为钴蓝，停用为中性灰。
 struct ExtensionCard<Content: View>: View {
     let title: String
     let systemImage: String
@@ -58,14 +58,11 @@ struct ExtensionCard<Content: View>: View {
                         size: 34
                     )
                     VStack(alignment: .leading, spacing: 3) {
-                        HStack(alignment: .center, spacing: 8) {
-                            Text(title).font(.headline)
-                            ExtensionStateLabel(isEnabled: isEnabled)
-                        }
+                        Text(title).font(.headline)
                         Text(summary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(state.expanded ? nil : 1).help(summary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -104,23 +101,6 @@ struct ExtensionCard<Content: View>: View {
 
     private func toggleExpanded() {
         withAnimation(expandAnimation) { state.expanded.toggle() }
-    }
-}
-
-/// 标题旁的启用状态：6pt 语义色圆点 + 弱化文字。
-private struct ExtensionStateLabel: View {
-    let isEnabled: Bool
-
-    var body: some View {
-        HStack(spacing: 5) {
-            Circle()
-                .fill(isEnabled ? AppDesign.success : Color.secondary.opacity(0.45))
-                .frame(width: 6, height: 6)
-            Text(isEnabled ? "已启用" : "未启用")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 }
 
