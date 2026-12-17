@@ -20,16 +20,26 @@ enum BuiltinExtensions {
         return entries
     }
 
-    /// 单进程内嵌入口（兼容旧调用）：CLI + 核心采样 + 本地回环镜像 + 前端展示。
-    /// 拆成核心/前端两个进程后，核心调用 `CoreLive.start(store:)`，
-    /// 前端调用 `startFrontend(in:)` 并对每帧调用 `CoreLive.accept(_:)`，不要再调用本方法。
-    @MainActor static func start(in store: ConfigStore, runtime: ExtensionRuntime) {
+    @MainActor static func startCore(in store: ConfigStore) {
         #if EZSWITCH_CLI_EXTENSION
-        CLIExtension.start(in: store, runtime: runtime)
+        CLIExtension.start(in: store, runtime: .shared)
         #endif
         CoreLive.start(store: store)
-        CoreLive.startLoopback { CoreLive.snapshot(store: store) }
-        startFrontend(in: store)
+    }
+
+    @MainActor static func cliReply(body: Data, store: ConfigStore) async throws -> Data? {
+        #if EZSWITCH_CLI_EXTENSION
+        return try await CoreCLI.handle(body, store: store)
+        #else
+        return nil
+        #endif
+    }
+
+    @MainActor static func forwardCLI(_ transport: CoreTransport?, store: ConfigStore) {
+        #if EZSWITCH_CLI_EXTENSION
+        if let transport { CoreCLI.attach(transport: transport, store: store) }
+        else { CoreCLI.detach() }
+        #endif
     }
 
     /// 前端入口：只启动界面类扩展（目前是菜单栏 Token 监控，是否显示取决于当前账户的

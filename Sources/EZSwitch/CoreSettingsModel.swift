@@ -215,6 +215,8 @@ enum CoreVersionText {
 /// 设置卡片与等待页共用的“待应用”草稿：改动不会立即生效，必须点应用。
 @MainActor
 final class CoreSettingsDraft: ObservableObject {
+    @Published var pendingAction: CoreSettingsAction?
+    var probeStarted = false
     @Published var mode: CoreMode
     @Published var portText: String
 

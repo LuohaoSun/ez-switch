@@ -2,8 +2,8 @@ import Foundation
 
 /// 一次自动回退的“即将真正开始下一个候选”事件：上一次 attempt 失败、且确实还有
 /// 下一个候选可尝试时发一次；冷却过滤、候选耗尽、取消、客户端错误及已开始响应都不发。
-struct AutoFallbackEvent: Sendable, Equatable {
-    enum Reason: Sendable, Equatable {
+struct AutoFallbackEvent: Sendable, Equatable, Codable {
+    enum Reason: Sendable, Equatable, Codable {
         /// 上游返回了非 2xx 状态码，仅带数值。
         case httpStatus(Int)
         /// 连接失败（未拿到响应头）。

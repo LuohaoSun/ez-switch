@@ -58,7 +58,7 @@ final class AppWindowCoordinator {
         }
 
         // 隔离预览探针只挂在设置窗口；活动/日志窗口不参与预览尺寸调整。
-        let rootView = SettingsView(store: store, nav: settingsNav)
+        let rootView = CorePanel { SettingsView(store: store, nav: settingsNav) }
             .background(PreviewAppearanceProbe().frame(width: 0, height: 0))
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
@@ -105,15 +105,26 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@main
+@MainActor public func runFrontend() { RouterApp.main() }
+
+private struct CorePanel<Content: View>: View {
+    @ObservedObject private var session = CoreSession.shared
+    @ViewBuilder let content: () -> Content
+    var body: some View {
+        Group {
+            if session.connected { content() }
+            else { CoreWaitingView().frame(minWidth: 640, minHeight: 520) }
+        }
+    }
+}
+
 struct RouterApp: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = ConfigStore.shared
 
     init() {
         NSApplication.shared.setActivationPolicy(.accessory)
-        ConfigStore.shared.startServer()                      // 幂等；菜单没点开前就开始服务
-        ExtensionRuntime.shared.start(in: ConfigStore.shared)  // 通用启动胶水，无 UI 也连
+        CoreFrontend.start()
     }
 
     private var legacyMenu: Bool {
@@ -179,7 +190,7 @@ private struct PanelScene: Scene {
     var body: some Scene {
         let _ = AppWindowCoordinator.shared.register(openWindow)
         Window(AppBrand.name, id: "settings") {
-            SettingsView(store: store, nav: AppWindowCoordinator.shared.settingsNav)
+            CorePanel { SettingsView(store: store, nav: AppWindowCoordinator.shared.settingsNav) }
                 .background(PreviewAppearanceProbe().frame(width: 0, height: 0))
         }
         .defaultSize(width: 1120, height: 760)

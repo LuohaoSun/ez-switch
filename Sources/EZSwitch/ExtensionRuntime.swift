@@ -22,7 +22,7 @@ final class ExtensionRuntime: ObservableObject {
         // 应用和设置页都可能触发启动，重复打开设置不应重建已有的扩展服务。
         guard startedStore !== store else { return }
         startedStore = store
-        BuiltinExtensions.start(in: store, runtime: self)
+        BuiltinExtensions.startFrontend(in: store)
     }
 
     func connectionChanged() { revision += 1 }

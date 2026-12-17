@@ -104,7 +104,7 @@ enum CoreFrontendSupervision {
         #if DEBUG
         return .developmentUnsignedBundled
         #else
-        return .sameTeamAsHost()
+        return .bundledOnly
         #endif
     }
 
@@ -128,7 +128,8 @@ enum CoreFrontendSupervision {
                       let data = try? await transport.request(CoreAPI.healthPath, method: "GET", body: nil),
                       let health = try? CoreHealth(data: data), health.isHealthy,
                       let reported = CoreVersion(health.version), reported == context.version else { return false }
-                return true
+                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+                return object?["pid"] as? Int32 == context.pid
             },
             requestShutdown: { _ in
                 _ = try await makeTransport().request(CoreAPI.shutdownPath, method: "POST", body: nil)
@@ -264,7 +265,9 @@ enum CoreFrontendBootstrap {
         let hooks = CoreFrontendSupervision.makeHooks(
             credentials: credentials,
             port: { await MainActor.run { session.port ?? preferences.port } })
-        let supervisor = CoreSupervisor(configuration: .standard(signingPolicy: signingPolicy), hooks: hooks)
+        var configuration = CoreSupervisorConfiguration.standard(signingPolicy: signingPolicy)
+        configuration.launchEnvironment["EZSWITCH_PORT"] = String(session.port ?? preferences.port)
+        let supervisor = CoreSupervisor(configuration: configuration, hooks: hooks)
         return CoreSupervisorController(supervisor: supervisor)
     }
 }

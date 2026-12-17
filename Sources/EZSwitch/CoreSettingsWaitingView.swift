@@ -13,7 +13,10 @@ struct CoreWaitingView: View {
     @ObservedObject private var preferences = CorePreferences.shared
     @ObservedObject private var session = CoreSession.shared
     @StateObject private var draft = CoreSettingsDraft(preferences: CorePreferences.shared)
-    @State private var probeStarted = false
+    private var probeStarted: Bool {
+        get { draft.probeStarted }
+        nonmutating set { draft.probeStarted = newValue }
+    }
 
     init(legacyPort: Int? = nil) {
         self.legacyPort = legacyPort

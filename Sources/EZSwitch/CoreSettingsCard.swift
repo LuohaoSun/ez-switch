@@ -62,7 +62,10 @@ struct CoreSettingsCard: View {
     @ObservedObject private var preferences = CorePreferences.shared
     @ObservedObject private var session = CoreSession.shared
     @StateObject private var draft = CoreSettingsDraft(preferences: CorePreferences.shared)
-    @State private var pendingAction: CoreSettingsAction?
+    private var pendingAction: CoreSettingsAction? {
+        get { draft.pendingAction }
+        nonmutating set { draft.pendingAction = newValue }
+    }
 
     private var status: CoreStatusPresentation {
         CoreStatusPresentation.make(
@@ -92,6 +95,7 @@ struct CoreSettingsCard: View {
             applyRow
         }
         actionRow
+        if preferences.mode == .local && session.connected { CorePairingView() }
     }
 
     // MARK: 状态

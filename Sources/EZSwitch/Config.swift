@@ -1933,23 +1933,20 @@ final class ConfigStore: ObservableObject {
 
     // MARK: 服务
 
-    func startServer() {
+    func startServer(management: ManagementHandler? = nil, fallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil) {
         guard !started else { return }
         started = true
         // EZSWITCH_PORT 可覆盖监听端口；兼容旧 MODELROUTER_PORT，便于并行启动调试实例。
         let environment = ProcessInfo.processInfo.environment
         let port = (environment["EZSWITCH_PORT"] ?? environment["MODELROUTER_PORT"])
             .flatMap(Int.init) ?? config.port
-        let notifications = AutoFallbackNotificationService.shared
         let s = RouterServer(router: router, usageStore: usageStore,
                              extensionRegistry: registry,
-                             onAutoFallback: { event in
-                                 Task { @MainActor in notifications.receive(event) }
-                             })
+                             onAutoFallback: fallback, management: management)
         server = s
         do {
             try s.start(port: port)
-            runningPort = port
+            runningPort = s.boundPort
             Log.shared.log("server: listening on http://127.0.0.1:\(port)")
         } catch {
             serverError = "Server failed on port \(port): \(error)"
