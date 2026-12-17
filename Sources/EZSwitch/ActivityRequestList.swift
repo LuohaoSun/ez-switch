@@ -117,7 +117,8 @@ struct ActivityListHeader: View {
         .foregroundStyle(.secondary)
         .padding(.horizontal, ActivityColumns.cardInset)
         .padding(.vertical, 7)
-        .background(AppDesign.inset)
+        // 表头是一条下沉的冷灰带；必须不透明，滚动的行才不会从它下面透出来。
+        .background(ActivityTheme.well)
     }
 }
 
@@ -134,6 +135,7 @@ struct ActivityRequestRow: View {
     private static let missing = "—"
 
     @StateObject private var hover = HoverState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
@@ -141,16 +143,34 @@ struct ActivityRequestRow: View {
             if isExpanded { detail }
         }
         .background(rowBackground)
+        // 行状态轨：2pt 贴左边缘，不占布局宽度，也不改变行高。
+        .overlay(alignment: .leading) { stateRail }
         .onHover { hovering in
-            withAnimation(.easeOut(duration: 0.12)) { hover.isHovered = hovering }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
         }
     }
 
-    /// 图上高亮优先；没有高亮对象时，悬停给一层极淡的底，帮助扫行且不改变行高。
+    /// 图上高亮优先；其次悬停给一层极淡的底，最后是最终失败行的淡玫瑰底。都不改变行高。
     private var rowBackground: Color {
-        if isHighlighted { return ActivityPalette.active.opacity(0.08) }
-        return hover.isHovered ? AppDesign.hover : Color.clear
+        if isHighlighted { return ActivityTheme.cobalt.opacity(0.07) }
+        if hover.isHovered { return ActivityTheme.hover }
+        return row.phase == .failed ? ActivityTheme.rose.opacity(0.04) : Color.clear
     }
+
+    /// 左缘状态轨：高亮为钴蓝，最终失败为玫瑰，进行中沿用该请求在流向图里的识别色。
+    private var stateRail: some View {
+        Rectangle()
+            .fill(railColor ?? Color.clear)
+            .frame(width: 2)
+    }
+
+    private var railColor: Color? {
+        if isHighlighted { return ActivityTheme.cobalt }
+        if row.phase == .failed { return ActivityTheme.rose }
+        return row.isActive ? accent : nil
+    }
+
+    private var statusTone: Color { ActivityTheme.color(for: row.tone) }
 
     private var summary: some View {
         ActivityColumns.layout {
@@ -176,21 +196,15 @@ struct ActivityRequestRow: View {
 
             upstreamCell
 
-            Text(row.statusText)
-                .font(ActivityTypeScale.pill)
-                .foregroundStyle(row.tone.color)
-                .lineLimit(1)
-                .minimumScaleFactor(0.85)
-                .padding(.horizontal, ActivityColumns.statusPillInset)
-                .padding(.vertical, 2)
-                .background(row.tone.color.opacity(0.12), in: Capsule())
+            statusPill
                 .activityCell(.leading)
                 .help(statusHelp)
 
             numberCell(ActivityFormat.tokenCell(row.tokens.input), emphasized: true)
             numberCell(ActivityFormat.tokenCell(row.tokens.output), emphasized: true)
 
-            numberCell(row.ttftText)
+            // 首字等待达到慢请求阈值的行，TTFT 数字转琥珀；其余保持次色。
+            numberCell(row.ttftText, tint: ActivityFilter.slow.includes(row) ? ActivityTheme.amber : nil)
                 .help("\(ActivityPerformanceHelp.ttft)\n当前：\(row.ttftText)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TTFT（首字等待） \(row.ttftText)")
 
@@ -199,7 +213,8 @@ struct ActivityRequestRow: View {
             numberCell(row.tpsIncludingTTFTText)
                 .help("\(ActivityPerformanceHelp.tpsIncluding)\n当前：\(row.tpsIncludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TPS(含TTFT) \(row.tpsIncludingTTFTText)")
-            numberCell(row.tpsExcludingTTFTText)
+            // 生成速度是这张表唯一的强调列：有效值用青绿，与菜单栏吞吐图的输出色一致。
+            numberCell(row.tpsExcludingTTFTText, tint: ActivityTheme.teal)
                 .help("\(ActivityPerformanceHelp.tpsExcluding)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TPS \(row.tpsExcludingTTFTText)")
         }
@@ -207,18 +222,34 @@ struct ActivityRequestRow: View {
         .padding(.vertical, 9)
         .contentShape(Rectangle())
         .onTapGesture {
-            withAnimation(.easeInOut(duration: 0.12)) { onToggleExpand() }
+            withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.12)) { onToggleExpand() }
         }
+    }
+
+    /// 状态胶囊：语义色文字 + 11% 淡底 + 0.5pt 同色细边。宽度仍是「文字 + 左右内边距」，列宽测试口径不变。
+    private var statusPill: some View {
+        Text(row.statusText)
+            .font(ActivityTypeScale.pill)
+            .foregroundStyle(statusTone)
+            .lineLimit(1)
+            .minimumScaleFactor(0.85)
+            .padding(.horizontal, ActivityColumns.statusPillInset)
+            .padding(.vertical, 2)
+            .background(statusTone.opacity(0.11), in: Capsule())
+            .overlay(Capsule().strokeBorder(statusTone.opacity(0.24), lineWidth: 0.5))
     }
 
     /// 数字单元：全部数字列同一字体（11pt 圆体、逐位等宽），强弱只靠颜色——
     /// token 用主色，时间与性能列用次色，缺失值（「—」）再淡一档，不和有值的数字抢眼。
+    /// `tint` 只给有值的单元换色（青绿 TPS、琥珀慢 TTFT）。
     /// 数字宁可略微越出列宽，也不折行、不被截成「148,2…」。
     private func numberCell(_ text: String, alignment: Alignment = .trailing,
-                            emphasized: Bool = false) -> some View {
+                            emphasized: Bool = false, tint: Color? = nil) -> some View {
         let style: AnyShapeStyle
         if text == Self.missing {
             style = AnyShapeStyle(HierarchicalShapeStyle.tertiary)
+        } else if let tint {
+            style = AnyShapeStyle(tint)
         } else {
             style = emphasized
                 ? AnyShapeStyle(HierarchicalShapeStyle.primary)
@@ -263,7 +294,7 @@ struct ActivityRequestRow: View {
         .help(row.identityModelText)
     }
 
-    /// 协议徽标：中性底色 + 次色文字。颜色留给状态胶囊表达成败，
+    /// 协议徽标：中性底色 + 次色文字 + 0.5pt 细边。颜色留给状态胶囊表达成败，
     /// 协议名称本身已经写在字上，不再用四种色相重复编码（Responses / Gemini 还曾同为绿色系）。
     private var protocolBadge: some View {
         Text(row.protocolKind.badgeTitle)
@@ -271,13 +302,15 @@ struct ActivityRequestRow: View {
             .foregroundStyle(.secondary)
             .lineLimit(1).minimumScaleFactor(0.8)
             .padding(.horizontal, ActivityColumns.badgeInset).padding(.vertical, 1)
-            .background(AppDesign.inset, in: Capsule())
+            .background(ActivityTheme.well, in: Capsule())
+            .overlay(Capsule().strokeBorder(ActivityTheme.hairline, lineWidth: 0.5))
     }
 
+    /// 展开详情：收进一块下沉的冷灰面板，左缘用该请求的识别色做引导线，与流向图连线同色。
     private var detail: some View {
         HStack(alignment: .top, spacing: 10) {
-            Rectangle()
-                .fill(accent.opacity(0.45))
+            Capsule()
+                .fill(accent.opacity(0.7))
                 .frame(width: 2)
 
             VStack(alignment: .leading, spacing: 5) {
@@ -297,6 +330,9 @@ struct ActivityRequestRow: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 10)
+        .background(ActivityTheme.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .padding(.top, 2)
         .padding(.bottom, 10)
         .padding(.leading, ActivityColumns.detailLeading)
