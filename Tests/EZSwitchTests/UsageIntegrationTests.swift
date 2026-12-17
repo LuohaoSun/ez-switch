@@ -535,52 +535,6 @@ struct UsageIntegrationTests {
         #expect(records[0].outcome == "success")
     }
 
-    @Test(.enabled(if: BridgeTestExecutable.available, "Run ./Scripts/build-translator.sh to enable bridge integration"))
-    func translatedResponsesCapturesRawChatUsage() async throws {
-        // Route the bundled bridge test binary to ResponseTranslator (env path wins).
-        setenv("EZSWITCH_TRANSLATOR", BridgeTestExecutable.url.path, 1)
-        defer { unsetenv("EZSWITCH_TRANSLATOR") }
-        let chatSSE = """
-        data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"real","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}
-
-        data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"real","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3}}
-
-        data: [DONE]
-
-        """
-        let upstream = mockSession { _ in
-            UsageMockURLProtocol.Reply(status: 200,
-                headers: ["Content-Type": "text/event-stream"],
-                chunks: [Data(chatSSE.utf8)])
-        }
-        defer { UsageMockURLProtocol.handler = nil }
-
-        let bridged = remote("Bridge", "real", baseURL: "https://bridge.test/v1")
-        let fake = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: bridged.id)
-        let router = Router()
-        var config = AppConfig(port: 0, remotes: [bridged], fakes: [fake])
-        config.extensions.chatToResponses.enabled = true
-        config.extensions.chatToResponses.providerNames = ["Bridge"]
-        router.update(config)
-
-        let spy = UsageRecordSpy()
-        let server = RouterServer(router: router, recordUsage: { spy.record($0) }, session: upstream)
-        try server.start(port: 0)
-        defer { server.stop() }
-        let port = try #require(server.boundPort)
-
-        let session = URLSession(configuration: .ephemeral)
-        let response = try await post(session, port: port, path: "/v1/responses",
-                                      body: #"{"model":"main","input":"Hi","stream":true}"#)
-        #expect(response.statusCode == 200)
-
-        let records = await waitFor(spy, count: 1)
-        #expect(records.count == 1)
-        #expect(records[0].outcome == "success")
-        #expect(records[0].tokens.input == 9)
-        #expect(records[0].tokens.output == 3)
-    }
-
     // MARK: stream usage injection (no network)
 
     @Test func streamUsageInjectionIsConservativeAndPreservesKeys() throws {

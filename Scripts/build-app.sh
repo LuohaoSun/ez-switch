@@ -23,9 +23,6 @@ INSTALL_DIR=/Applications
 # 中间应用包不进入 Spotlight 和启动器的常规应用扫描范围。
 DIST=.build/apps.noindex/$APP_NAME.app
 
-echo "==> Responses translator"
-"$SCRIPT_DIR/build-translator.sh"
-
 echo "==> swift build -c release"
 swift build -c release
 
@@ -34,13 +31,11 @@ python3 Tools/collect-swift-licenses.py .build/swift-licenses
 
 echo "==> 组装 $DIST"
 rm -rf "$DIST"
-mkdir -p "$DIST/Contents/MacOS" "$DIST/Contents/Resources"
+mkdir -p "$DIST/Contents/MacOS" "$DIST/Contents/Resources/ThirdPartyLicenses"
 cp .build/release/$APP_NAME "$DIST/Contents/MacOS/$APP_NAME"
 if [[ "${EZSWITCH_DISABLE_CLI:-0}" != "1" ]]; then
     cp .build/release/ezs "$DIST/Contents/MacOS/ezs"
 fi
-cp .build/ezs-responses-bridge "$DIST/Contents/MacOS/ezs-responses-bridge"
-cp -R .build/bridge-licenses "$DIST/Contents/Resources/ThirdPartyLicenses"
 cp -R .build/swift-licenses "$DIST/Contents/Resources/ThirdPartyLicenses/swift"
 cp ThirdParty/README.md "$DIST/Contents/Resources/ThirdPartyLicenses/README.md"
 # 预设品牌图标来源（lobehub/lobe-icons，MIT）的许可与来源说明。
@@ -50,7 +45,6 @@ cp ThirdParty/provider-icons/README.md "$DIST/Contents/Resources/ThirdPartyLicen
 cp LICENSE "$DIST/Contents/Resources/LICENSE.txt"
 echo "==> 复制 SwiftPM 资源 bundle：$SWIFT_RESOURCE_BUNDLE"
 cp -R ".build/release/$SWIFT_RESOURCE_BUNDLE" "$DIST/Contents/Resources/$SWIFT_RESOURCE_BUNDLE"
-codesign --force -s - "$DIST/Contents/MacOS/ezs-responses-bridge"
 cp Resources/Info.plist "$DIST/Contents/Info.plist"
 cp Resources/AppIcon.icns "$DIST/Contents/Resources/AppIcon.icns"
 

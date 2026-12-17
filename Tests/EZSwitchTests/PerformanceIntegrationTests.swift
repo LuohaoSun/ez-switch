@@ -189,12 +189,9 @@ struct PerformanceIntegrationTests {
     }
 
     private func start(_ remote: [RemoteModel], fakeModels: [FakeModel], spy: PerfRecordSpy,
-                       session: URLSession,
-                       extensions: ExtensionSettings = ExtensionSettings()) throws -> RouterServer {
-        var config = AppConfig(port: 0, remotes: remote, fakes: fakeModels)
-        config.extensions = extensions
+                       session: URLSession) throws -> RouterServer {
         let router = Router()
-        router.update(config)
+        router.update(AppConfig(port: 0, remotes: remote, fakes: fakeModels))
         let server = RouterServer(router: router, recordUsage: { spy.record($0) }, session: session)
         try server.start(port: 0)
         return server
@@ -500,59 +497,6 @@ struct PerformanceIntegrationTests {
         #expect(perf.streaming)
         #expect(perf.outputDeltaCount == 2)
         #expect(perf.ttftMS != nil)
-    }
-
-    // MARK: Responses→Chat bridge
-
-    /// The bridge rewrites a Chat upstream into a Responses stream. Performance
-    /// must be measured on the *raw Chat* deltas before translation, exactly like
-    /// the raw usage collector.
-    @Test(.enabled(if: BridgeTestExecutable.available, "Run ./Scripts/build-translator.sh to enable bridge integration"))
-    func bridgePreservesRawChatPerformance() async throws {
-        setenv("EZSWITCH_TRANSLATOR", BridgeTestExecutable.url.path, 1)
-        defer { unsetenv("EZSWITCH_TRANSLATOR") }
-        let chatSSE = """
-        data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"real","choices":[{"index":0,"delta":{"role":"assistant"},"finish_reason":null}]}
-
-        data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"real","choices":[{"index":0,"delta":{"content":"Hi"},"finish_reason":null}]}
-
-        data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"real","choices":[{"index":0,"delta":{"content":" there"},"finish_reason":null}]}
-
-        data: {"id":"c","object":"chat.completion.chunk","created":1,"model":"real","choices":[{"index":0,"delta":{},"finish_reason":"stop"}],"usage":{"prompt_tokens":9,"completion_tokens":3}}
-
-        data: [DONE]
-
-        """
-        let upstream = mockSession { _ in
-            PerfMockURLProtocol.Reply(status: 200, headers: ["Content-Type": "text/event-stream"],
-                                      chunks: [Data(chatSSE.utf8)])
-        }
-        defer { PerfMockURLProtocol.handler = nil }
-
-        let bridged = remote("Bridge", "real", baseURL: "https://bridge.test/v1")
-        let fake = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: bridged.id)
-        let spy = PerfRecordSpy()
-        var extensions = ExtensionSettings()
-        extensions.chatToResponses.enabled = true
-        extensions.chatToResponses.providerNames = ["Bridge"]
-        let server = try start([bridged], fakeModels: [fake], spy: spy, session: upstream,
-                               extensions: extensions)
-        defer { server.stop() }
-        let port = try #require(server.boundPort)
-
-        let client = URLSession(configuration: .ephemeral)
-        let response = try await post(client, port: port, path: "/v1/responses",
-                                      body: #"{"model":"main","input":"Hi","stream":true}"#)
-        #expect(response.statusCode == 200)
-
-        let record = try #require(await waitFor(spy, count: 1).first)
-        #expect(record.outcome == "success")
-        #expect(record.tokens.input == 9) // raw Chat usage still captured
-        let perf = try #require(record.performance)
-        #expect(perf.streaming)
-        #expect(perf.outputDeltaCount == 2) // raw Chat content deltas, not translated output
-        #expect(perf.ttftMS != nil)
-        #expect(perf.generationMS != nil)
     }
 
     // MARK: Network failure

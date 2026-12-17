@@ -69,16 +69,9 @@ struct RemoteSource: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
-/// 旧版「Responses 接入方式」字段：不再编码写出，仅供 AppConfig 做一次性迁移。
-enum ResponsesTransport: String, Codable {
-    case native
-    case chatCompletions
-}
-
 /// 供应商级协议配置。每个模型复制同一份配置，UI 只允许在供应商设置中修改。
 ///
-/// 只描述 **native** 协议（Chat / Responses / Messages / Gemini）；协议转换由
-/// 独立的扩展配置（`AppConfig.extensions`）决定，两者互不污染。
+/// 只描述 **native** 协议（Chat / Responses / Messages / Gemini），请求按入站协议原样转发。
 struct APIEndpointSettings: Codable, Equatable, Hashable {
     var chat: EndpointSetting
     var responses: EndpointSetting
@@ -101,7 +94,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
         responses = try c.decodeIfPresent(EndpointSetting.self, forKey: .responses) ?? .disabled
         messages = try c.decodeIfPresent(EndpointSetting.self, forKey: .messages) ?? .disabled
         gemini = try c.decodeIfPresent(EndpointSetting.self, forKey: .gemini) ?? .disabled
-        // 旧版 responsesTransport 由 AppConfig 迁移读取；这里忽略，编码也不再输出。
+        // 旧版 responsesTransport 已退役：未知键被忽略，不产生任何效果，编码也不再输出。
     }
 
     subscript(kind: EndpointKind) -> EndpointSetting {
@@ -301,8 +294,8 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
 extension RemoteModel {
     func endpointSetting(for kind: EndpointKind) -> EndpointSetting { apiEndpoints[kind] }
 
-    /// **只表示 native 协议**是否启用。协议转换（Chat → Responses）由
-    /// `AppConfig`/`ExtensionSettings` 的有效判断决定，见 `config.supports(_:remote:)`。
+    /// **只表示 native 协议**是否启用。含连接器来源在内的有效判断见
+    /// `AppConfig`/`ExtensionSettings` 的 `supports(_:remote:)`。
     func supports(_ kind: EndpointKind) -> Bool {
         apiEndpoints[kind].enabled
     }
@@ -374,7 +367,7 @@ struct AppConfig: Codable, Equatable {
     var port: Int = 8788
     var remotes: [RemoteModel] = []
     var fakes: [FakeModel] = []
-    /// 内置扩展配置（当前只有 Chat → Responses）。默认关闭、无选择。
+    /// 扩展配置（连接器与可选扩展的原始 JSON，未识别键原样保留）。默认为空。
     var extensions: ExtensionSettings = ExtensionSettings()
 
     private enum CodingKeys: String, CodingKey {
@@ -389,47 +382,19 @@ struct AppConfig: Codable, Equatable {
                   registry: ExtensionRegistry = .builtIn) -> Bool {
         extensions.supports(endpoint, remote: remote, registry: registry)
     }
-
-    var chatToResponsesProviders: Set<String> { extensions.chatToResponses.providerNames }
 }
 
 extension AppConfig {
-    private struct LegacyRemoteProbe: Decodable {
-        struct Endpoints: Decodable {
-            var responsesTransport: ResponsesTransport?
-        }
-        var name: String?
-        var apiEndpoints: Endpoints?
-    }
-
-    /// 缺 extensions 字段时按旧的 responsesTransport 迁移一次；已存在则原样尊重，
-    /// 不得在 reload 时重新启用。迁移先遍历全部旧远端再交出去重，避免并集丢标记；
-    /// 只设置扩展，保留每模型原有 native responses.enabled / baseURL。
+    /// 缺字段按默认值解码。旧版 `remotes[].apiEndpoints.responsesTransport` 与
+    /// `extensions.chatToResponses` 已退役：解码不报错也不再产生任何效果——前者被忽略，
+    /// 后者与其它未识别扩展键一样原样往返（见 `ExtensionSettings`）。
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 8788
         remotes = try c.decodeIfPresent([RemoteModel].self, forKey: .remotes) ?? []
         fakes = try c.decodeIfPresent([FakeModel].self, forKey: .fakes) ?? []
         extensions = try c.decodeIfPresent(ExtensionSettings.self, forKey: .extensions)
-            ?? Self.migrateLegacyTransports(from: c)
-    }
-
-    private static func migrateLegacyTransports(
-        from c: KeyedDecodingContainer<CodingKeys>
-    ) -> ExtensionSettings {
-        var settings = ExtensionSettings()
-        guard let probes = try? c.decodeIfPresent([LegacyRemoteProbe].self, forKey: .remotes),
-              !probes.isEmpty else { return settings }
-        var providers: Set<String> = []
-        for probe in probes
-        where probe.apiEndpoints?.responsesTransport == .chatCompletions {
-            guard let name = probe.name else { continue }
-            providers.insert(splitProviderModel(name).provider)
-        }
-        guard !providers.isEmpty else { return settings }
-        settings.chatToResponses.enabled = true
-        settings.chatToResponses.providerNames = providers
-        return settings
+            ?? ExtensionSettings()
     }
 }
 
@@ -709,7 +674,7 @@ final class Router {
     }
 
     /// 至少有一个已绑定远端支持 `endpoint` 的 fake（config 顺序；id 去重）。
-    /// 用 effective supports（含 Chat→Responses 覆盖与连接器注册/就绪把关），本地
+    /// 用 effective supports（含连接器注册/就绪把关），本地
     /// Gemini `models.list`/`models.get` 只暴露这些「Gemini 兼容」路由。
     func fakes(supporting endpoint: EndpointKind) -> [FakeModel] {
         lock.lock()
@@ -804,8 +769,8 @@ final class ConfigStore: ObservableObject {
         let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(loaded)
         let (merged, didMerge) = ConfigStore.mergeDuplicateRemotes(baseNormalized)
         let (normalizedFakes, didNormalizeFakes) = ConfigStore.normalizeFakes(merged)
-        let (prunedChat, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
-        let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedChat,
+        let (prunedSelections, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
+        let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedSelections,
                                                                                   registry: registry)
         self.config = prunedConfig
         self.configLoadError = loadError
@@ -842,19 +807,11 @@ final class ConfigStore: ObservableObject {
         if startsWatching { startWatching() }
     }
 
-    /// 把扩展里保存的供应商选择与现存供应商求交，避免外部编辑删除供应商后留下
+    /// 让各内置扩展把保存的供应商选择与现存供应商求交，避免外部编辑删除供应商后留下
     /// 隐藏规则、随后 addProvider 同名被幽灵继承。只清理名字，不动 enabled / 其它设置。
     static func pruneExtensionSelections(_ config: AppConfig) -> (AppConfig, Bool) {
-        let providers = Set(config.remotes.map { splitProviderModel($0.name).provider })
-        let selected = config.extensions.chatToResponses.providerNames
-        let pruned = selected.intersection(providers)
         var out = config
-        var changed = false
-        if pruned != selected {
-            out.extensions.chatToResponses.providerNames = pruned
-            changed = true
-        }
-        if BuiltinExtensions.pruneSelections(&out) { changed = true }
+        let changed = BuiltinExtensions.pruneSelections(&out)
         return (out, changed)
     }
 
@@ -1024,7 +981,7 @@ final class ConfigStore: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
             let config = try JSONDecoder().decode(AppConfig.self, from: data)
-            return (config, hasLegacyRemoteFields(data) || hasLegacyTransportFields(data), nil)
+            return (config, hasLegacyRemoteFields(data), nil)
         } catch {
             Log.shared.log("config: decode failed (\(error)) — 保持原文件不变，使用空安全配置并禁止写盘")
             return (AppConfig(), false, "配置文件无法解析，已忽略且不会覆盖原文件：\(error)")
@@ -1036,18 +993,6 @@ final class ConfigStore: ObservableObject {
               let remotes = root["remotes"] as? [[String: Any]] else { return false }
         return remotes.contains {
             $0["baseURL"] != nil || $0["endpoint"] != nil || $0["endpoints"] != nil
-        }
-    }
-
-    /// 磁盘上仍是旧「Responses 接入方式」结构（有 responsesTransport 且尚无
-    /// 顶层 extensions）→ 内存迁移后需要写回，避免每次启动重复迁移。
-    private nonisolated static func hasLegacyTransportFields(_ data: Data) -> Bool {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              root["extensions"] == nil,
-              let remotes = root["remotes"] as? [[String: Any]] else { return false }
-        return remotes.contains { remote in
-            guard let endpoints = remote["apiEndpoints"] as? [String: Any] else { return false }
-            return endpoints["responsesTransport"] != nil
         }
     }
 
@@ -1427,7 +1372,6 @@ final class ConfigStore: ObservableObject {
             if let extraHeaders { config.remotes[i].extraHeaders = extraHeaders }
         }
         if name != provider {
-            migrateProviderSelection(from: provider, to: name)
             migrateConnectorProviderName(from: provider, to: name, sources: sources)
             BuiltinExtensions.providerRenamed(from: provider, to: name, in: &config)
         }
@@ -1464,7 +1408,6 @@ final class ConfigStore: ObservableObject {
         }
         binding.enabledEndpoints = enabledEndpoints
         if name != provider {
-            migrateProviderSelection(from: provider, to: name)
             binding.providerName = name
             BuiltinExtensions.providerRenamed(from: provider, to: name, in: &config)
         }
@@ -1473,14 +1416,6 @@ final class ConfigStore: ObservableObject {
         save()
         Log.shared.log("provider: 更新连接器 \(name)（\(indices.count) 个模型，端点 \(enabledEndpoints.map(\.rawValue).sorted().joined(separator: ","))）")
         return nil
-    }
-
-    private func migrateProviderSelection(from old: String, to new: String) {
-        var names = config.extensions.chatToResponses.providerNames
-        guard names.contains(old) else { return }
-        names.remove(old)
-        names.insert(new)
-        config.extensions.chatToResponses.providerNames = names
     }
 
     /// 供应商改名时同步迁移其连接器绑定名：只对「被改名远端自身 source 对应的已注册
@@ -1515,7 +1450,6 @@ final class ConfigStore: ObservableObject {
         let provider = splitProviderModel(remote.name).provider
         // 该供应商最后一个模型被删 → 清掉扩展选择与该来源连接器绑定，重新添加同名供应商不会幽灵继承。
         if !config.remotes.contains(where: { splitProviderModel($0.name).provider == provider }) {
-            config.extensions.chatToResponses.providerNames.remove(provider)
             clearConnectorBinding(ifProvider: provider, source: remote.source)
             BuiltinExtensions.providerRemoved(provider, in: &config)
         }
@@ -1545,7 +1479,6 @@ final class ConfigStore: ObservableObject {
         guard !removed.isEmpty else { return [] }
         let ids = Set(removed.map(\.id))
         config.remotes.removeAll { ids.contains($0.id) }
-        config.extensions.chatToResponses.providerNames.remove(provider)
         for source in Set(removed.map(\.source)) {
             clearConnectorBinding(ifProvider: provider, source: source)
         }
@@ -1732,7 +1665,6 @@ final class ConfigStore: ObservableObject {
         do {
             guard let data = try persistence.changedData() else { return }
             let shouldPersistMigration = ConfigStore.hasLegacyRemoteFields(data)
-                || ConfigStore.hasLegacyTransportFields(data)
             let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
             // 文件已可解析：解除写盘保护与错误提示。
             // 仅当确有错误态时才赋值 —— @Published 每次赋值都会发 objectWillChange，
@@ -1743,8 +1675,8 @@ final class ConfigStore: ObservableObject {
             let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(decoded)
             let (merged, didMerge) = ConfigStore.mergeDuplicateRemotes(baseNormalized)
             let (normalizedFakes, didNormalizeFakes) = ConfigStore.normalizeFakes(merged)
-            let (prunedChat, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
-            let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedChat,
+            let (prunedSelections, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
+            let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedSelections,
                                                                                        registry: registry)
             let needsPersist = didNormalizeBaseURLs || didMerge || didNormalizeFakes
                 || didPruneSelection || didPruneConnector || shouldPersistMigration
@@ -1866,50 +1798,6 @@ final class ConfigStore: ObservableObject {
             buckets[p, default: []].append(r)
         }
         return order.map { RemoteGroup(provider: $0, remotes: buckets[$0]!) }
-    }
-
-    // MARK: Chat → Responses 扩展
-
-    /// 只切换总开关：保留已选供应商，不改动任何 native 配置。
-    func setChatToResponsesEnabled(_ enabled: Bool) {
-        guard config.extensions.chatToResponses.enabled != enabled else { return }
-        config.extensions.chatToResponses.enabled = enabled
-        router.update(config)
-        save()
-        Log.shared.log("extension chatToResponses: enabled=\(enabled)")
-    }
-
-    /// 勾选/取消供应商。取消始终允许；勾选要求该供应商全部模型 Chat 可用。
-    /// 不满足时返回短中文原因且不做改动。
-    @discardableResult
-    func setChatToResponsesProvider(_ provider: String, selected: Bool) -> String? {
-        let name = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard config.remotes.contains(where: { splitProviderModel($0.name).provider == name }) else {
-            return "供应商已不存在，请重新打开设置"
-        }
-        if selected {
-            if let reason = chatToResponsesUnavailableReason(for: name) { return reason }
-            config.extensions.chatToResponses.providerNames.insert(name)
-        } else {
-            config.extensions.chatToResponses.providerNames.remove(name)
-        }
-        router.update(config)
-        save()
-        Log.shared.log("extension chatToResponses: \(name) selected=\(selected)")
-        return nil
-    }
-
-    /// nil = 可选；否则返回不可选的短中文原因。
-    func chatToResponsesUnavailableReason(for provider: String) -> String? {
-        let name = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-        let members = config.remotes.filter { splitProviderModel($0.name).provider == name }
-        guard !members.isEmpty else { return "供应商不存在" }
-        let usable = members.allSatisfy { remote in
-            let chat = remote.apiEndpoints.chat
-            let url = ConfigStore.normalizeBaseURL(chat.baseURL)
-            return chat.enabled && !url.isEmpty && ConfigStore.isValidHTTPURL(url)
-        }
-        return usable ? nil : "需先为该供应商启用 Chat Completions 并填写有效的 Base URL"
     }
 
     // MARK: 连接器扩展（通用）

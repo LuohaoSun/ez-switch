@@ -109,12 +109,10 @@ struct ExtensionIsolationTests {
     @Test
     func unknownExtensionKeysRoundTripAllJSONShapes() throws {
         let json = #"""
-        {"chatToResponses":{"enabled":true,"providerNames":["P"]},
-         "opaqueScalar":42,"opaqueString":"s","opaqueBool":true,"opaqueNull":null,
+        {"opaqueScalar":42,"opaqueString":"s","opaqueBool":true,"opaqueNull":null,
          "opaqueArray":[1,"a",{"b":2}],"opaqueObject":{"nested":[1,2]}}
         """#
         let settings = try JSONDecoder().decode(ExtensionSettings.self, from: Data(json.utf8))
-        #expect(settings.chatToResponses.enabled)
         #expect(settings.extensionKeys == ["opaqueArray", "opaqueBool", "opaqueNull",
                                            "opaqueObject", "opaqueScalar", "opaqueString"])
 
@@ -142,7 +140,7 @@ struct ExtensionIsolationTests {
     @Test
     func connectorSettingsPreserveUnknownFieldsAndSiblings() throws {
         let json = #"""
-        {"chatToResponses":{"enabled":false,"providerNames":[]},"opaque":"keep",
+        {"opaque":"keep",
          "conn":{"enabled":true,"providerName":"P","providerAdded":true,"futureFlag":[1,2]}}
         """#
         var settings = try JSONDecoder().decode(ExtensionSettings.self, from: Data(json.utf8))
@@ -187,8 +185,7 @@ struct ExtensionIsolationTests {
                                      "messages":{"enabled":false,"baseURL":""}},
                      "source":"acme.telemetry"}],
          "fakes":[{"id":"\(fakeID)","fakeModelID":"main","displayName":"main","remoteID":"\(remoteID)"}],
-         "extensions":{"chatToResponses":{"enabled":false,"providerNames":[]},
-                       "acmeSettings":{"enabled":true,"providerName":"Acme","providerAdded":true,
+         "extensions":{"acmeSettings":{"enabled":true,"providerName":"Acme","providerAdded":true,
                                        "customFlag":7,"nested":{"a":[1,2,3]}},
                        "opaqueScalar":"keep","opaqueArray":[1,"two",{"three":3}]}}
         """
@@ -230,8 +227,7 @@ struct ExtensionIsolationTests {
                                      "responses":{"enabled":false,"baseURL":""},
                                      "messages":{"enabled":false,"baseURL":""}}}],
          "fakes":[],
-         "extensions":{"chatToResponses":{"enabled":false,"providerNames":[]},
-                       "ghostConnector":{"enabled":true,"providerName":"Alpha","providerAdded":true}}}
+         "extensions":{"ghostConnector":{"enabled":true,"providerName":"Alpha","providerAdded":true}}}
         """
         try Data(json.utf8).write(to: url)
         let store = ConfigStore(configURL: url)

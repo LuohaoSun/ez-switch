@@ -32,7 +32,7 @@ enum ActivityAttemptOutcome: String, Codable, Sendable, Equatable {
     /// 已拿到响应头，响应体传输中途出错。
     case streamError
     case cancelled
-    /// 请求在发往上游前被拒（协议转换 / 连接器适配）。
+    /// 请求在发往上游前被拒（连接器适配）。
     case clientError
 }
 
@@ -87,7 +87,7 @@ struct ActivityAttempt: Codable, Sendable, Equatable, Identifiable {
     var label: String
     /// `RemoteSource.rawValue`（如 `api`）。
     var source: String
-    /// 本次实际上游协议（Chat 转 Responses 时为 `chat`）。
+    /// 本次实际上游协议（与入站协议一致）。
     var endpoint: String
     var startedAt: Date
     var endedAt: Date?
