@@ -538,34 +538,28 @@ struct FakeEditSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(source == nil ? "添加路由" : "编辑路由")
-                .font(.title3.bold())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 12)
+        VStack(spacing: 0) {
+            ProviderSheetHeader(title: source == nil ? "添加路由" : "编辑路由",
+                                subtitle: "客户端请求时使用的固定模型 ID",
+                                symbol: "arrow.triangle.branch")
             Form {
-                Section("客户端模型") {
+                Section {
                     TextField("对外模型 ID", text: $draft.modelID)
                         .font(.system(.body, design: .monospaced))
-                        .onChange(of: draft.modelID) { _ in draft.modelTouched = true }
-
-                    if draft.modelTouched, let error = errorText {
-                        Text(error).font(.caption).foregroundStyle(AppDesign.danger)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if draft.modelTouched, let error = errorText {
+                            ProviderFormNote(error, tone: .danger)
+                        }
+                        ProviderFormNote("模型绑定和备用顺序在主界面拖拽设置。")
                     }
                 }
-
-                Text("模型绑定和备用顺序在主界面拖拽设置。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
-            .formStyle(.grouped)
-
-            Divider()
+            .providerSheetForm()
+            .onChange(of: draft.modelID) { _ in draft.modelTouched = true }
             footer
         }
-        .frame(width: 440)
-        .frame(minHeight: 230)
+        .providerSheetFrame(width: ProviderSheetLayout.compactWidth, height: 230)
         .alert("删除这条路由？", isPresented: $draft.confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
@@ -578,19 +572,18 @@ struct FakeEditSheet: View {
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
+        ProviderSheetFooter(leading: {
             if source != nil {
                 Button("删除") { draft.confirmDelete = true }
                     .foregroundStyle(AppDesign.danger)
             }
-            Spacer()
+        }, trailing: {
             Button("取消") { dismiss() }
                 .keyboardShortcut(.cancelAction)
             Button("保存") { save() }
-                .keyboardShortcut(.defaultAction)
+                .providerPrimaryAction()
                 .disabled(errorText != nil)
-        }
-        .padding(12)
+        })
     }
 
     /// 即时校验（红字）；nil = 可以保存

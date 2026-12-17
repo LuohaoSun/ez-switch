@@ -101,29 +101,44 @@ extension View {
     }
 }
 
-// MARK: - Sheet 标题区
+// MARK: - 编辑 sheet 版式
 
-/// 供应商相关 sheet 的标题区：品牌图标 + 标题 + 一行说明。
+/// 供应商 / 模型 / 路由编辑 sheet 共用的尺寸与留白，标题区、状态条与页脚同一水平边距。
+enum ProviderSheetLayout {
+    /// 标题区、状态条、页脚的水平留白。
+    static let inset: CGFloat = 20
+    /// 含协议、凭据、请求头的表单宽度（供应商、新增供应商）。
+    static let formWidth: CGFloat = 540
+    /// 只有一两个字段的表单宽度（模型 ID、路由 ID）。
+    static let compactWidth: CGFloat = 440
+}
+
+/// 编辑 sheet 的标题区：图标 + 标题 + 一行说明。
+/// 供应商场景用品牌图标；路由等非供应商场景传 `symbol`，用同尺寸的 SF Symbol 基座。
 struct ProviderSheetHeader: View {
     let title: String
     var subtitle: String?
     var brandKey: String?
     /// 没有供应商可展示品牌时（例如新增供应商）隐藏图标基座。
     var showsBrand = true
+    /// 非 nil 时用 SF Symbol 基座代替品牌图标。
+    var symbol: String?
 
     var body: some View {
-        HStack(spacing: 12) {
-            if showsBrand {
-                ProviderBrandTile(brandKey: brandKey, label: title, size: 40)
+        HStack(spacing: 10) {
+            if let symbol {
+                ProviderSymbolTile(symbol: symbol, size: 32)
+            } else if showsBrand {
+                ProviderBrandTile(brandKey: brandKey, label: title, size: 32)
             }
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 1) {
                 Text(title)
-                    .font(.title3.weight(.semibold))
+                    .font(.headline)
                     .lineLimit(1)
                     .truncationMode(.middle)
                 if let subtitle {
                     Text(subtitle)
-                        .font(.callout)
+                        .font(.caption)
                         .foregroundStyle(.secondary)
                         .lineLimit(2)
                         .fixedSize(horizontal: false, vertical: true)
@@ -132,10 +147,140 @@ struct ProviderSheetHeader: View {
             Spacer(minLength: 0)
         }
         .frame(maxWidth: .infinity, alignment: .leading)
-        .padding(.horizontal, 20)
-        .padding(.top, 18)
-        .padding(.bottom, 14)
+        .padding(.horizontal, ProviderSheetLayout.inset)
+        .padding(.top, 16)
+        .padding(.bottom, 10)
         .accessibilityElement(children: .combine)
         .accessibilityAddTraits(.isHeader)
+    }
+}
+
+/// 与 `ProviderBrandTile` 同一基座规格的 SF Symbol 图标。
+struct ProviderSymbolTile: View {
+    let symbol: String
+    var size: CGFloat = 32
+
+    private var shape: RoundedRectangle {
+        RoundedRectangle(cornerRadius: size >= 36 ? AppDesign.Radius.inset : AppDesign.Radius.row + 2,
+                         style: .continuous)
+    }
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: size * 0.45, weight: .medium))
+            .foregroundStyle(.secondary)
+            .frame(width: size, height: size)
+            .background(AppDesign.inset, in: shape)
+            .overlay(shape.strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
+            .accessibilityHidden(true)
+    }
+}
+
+/// 编辑 sheet 页脚：分隔线 + 左侧辅助操作 + 右侧主次按钮。
+/// 取消 / 保存按钮的快捷键仍由调用方通过 `keyboardShortcut` 与 `providerPrimaryAction()` 指定。
+struct ProviderSheetFooter<Leading: View, Trailing: View>: View {
+    private let leading: Leading
+    private let trailing: Trailing
+
+    init(@ViewBuilder leading: () -> Leading, @ViewBuilder trailing: () -> Trailing) {
+        self.leading = leading()
+        self.trailing = trailing()
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Divider()
+            HStack(spacing: 8) {
+                leading
+                Spacer(minLength: 8)
+                trailing
+            }
+            .padding(.horizontal, ProviderSheetLayout.inset)
+            .padding(.vertical, 12)
+        }
+    }
+}
+
+extension ProviderSheetFooter where Leading == EmptyView {
+    /// 没有左侧辅助操作的页脚。
+    init(@ViewBuilder trailing: () -> Trailing) {
+        self.init(leading: { EmptyView() }, trailing: trailing)
+    }
+}
+
+/// 表单与页脚之间的 sheet 级提示（校验失败、保存失败、风险提示），整行可选中复制。
+struct ProviderSheetMessage: View {
+    enum Tone {
+        case error
+        case warning
+    }
+
+    let text: String
+    var tone: Tone = .error
+
+    var body: some View {
+        Label {
+            Text(text).fixedSize(horizontal: false, vertical: true)
+        } icon: {
+            Image(systemName: tone == .error ? "exclamationmark.triangle.fill" : "exclamationmark.circle.fill")
+        }
+        .font(.caption)
+        .foregroundStyle(tone == .error ? AppDesign.danger : AppDesign.warning)
+        .textSelection(.enabled)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, ProviderSheetLayout.inset)
+        .padding(.vertical, 6)
+    }
+}
+
+/// 表单分区脚注里的一条说明：普通说明用次要色，风险提示用警告色，字段错误用危险色。
+struct ProviderFormNote: View {
+    enum Tone {
+        case plain
+        case warning
+        case danger
+    }
+
+    let text: String
+    var tone: Tone = .plain
+
+    init(_ text: String, tone: Tone = .plain) {
+        self.text = text
+        self.tone = tone
+    }
+
+    private var color: Color {
+        switch tone {
+        case .plain: return Color.secondary
+        case .warning: return AppDesign.warning
+        case .danger: return AppDesign.danger
+        }
+    }
+
+    var body: some View {
+        Text(text)
+            .font(.caption)
+            .foregroundStyle(color)
+            .fixedSize(horizontal: false, vertical: true)
+            .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+extension View {
+    /// 编辑 sheet 的表单外观：原生 grouped，透出 sheet 画布。
+    func providerSheetForm() -> some View {
+        formStyle(.grouped).scrollContentBackground(.hidden)
+    }
+
+    /// 页脚主操作：Return 触发、品牌色实心按钮。
+    func providerPrimaryAction() -> some View {
+        keyboardShortcut(.defaultAction)
+            .buttonStyle(.borderedProminent)
+            .tint(AppDesign.brand)
+    }
+
+    /// 编辑 sheet 固定尺寸与画布底色。
+    func providerSheetFrame(width: CGFloat, height: CGFloat) -> some View {
+        frame(width: width, height: height).background(AppDesign.canvas)
     }
 }

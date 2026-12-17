@@ -598,6 +598,19 @@ struct RemoteEditSheet: View {
         return source == nil ? "添加模型" : "编辑模型"
     }
 
+    /// 新增供应商的连接表单更高，单个模型的表单只有两行。
+    private var sheetWidth: CGFloat {
+        managesConnection ? ProviderSheetLayout.formWidth : ProviderSheetLayout.compactWidth
+    }
+    private var sheetHeight: CGFloat { managesConnection ? 600 : 280 }
+
+    /// 页脚上方的 sheet 级错误：保存 / 获取失败，或已编辑过连接字段后的协议校验。
+    private var sheetError: String? {
+        if let error = draft.error { return error }
+        guard draft.modelTouched || draft.providerTouched || draft.endpointsTouched else { return nil }
+        return connectionError
+    }
+
     var body: some View {
         VStack(spacing: 0) {
             ProviderSheetHeader(title: headerTitle, subtitle: headerSubtitle, brandKey: headerBrandKey)
@@ -605,105 +618,25 @@ struct RemoteEditSheet: View {
                 catalogSelection(models)
             } else {
                 Form {
-                    Section("供应商") {
-                        if managesConnection {
-                            TextField("名称", text: $draft.providerName)
-                                .onChange(of: draft.providerName) { _ in draft.providerTouched = true }
-                            if draft.providerTouched, let error = providerError {
-                                Text(error).font(.caption).foregroundStyle(AppDesign.danger)
-                            }
-                        } else {
-                            Text(draft.providerName)
-                                .textSelection(.enabled)
-                        }
-                    }
-
-                    if !managesConnection {
-                        Section("模型") {
-                            TextField("模型 ID", text: $draft.model)
-                                .font(.system(.body, design: .monospaced))
-                                .onChange(of: draft.model) { _ in draft.modelTouched = true }
-
-                            if draft.modelTouched && draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text("模型 ID 不能为空").font(.caption).foregroundStyle(AppDesign.danger)
-                            }
-                        }
-                    }
-
                     if managesConnection {
-                        Section("接口协议") {
-                            EndpointSettingsEditor(settings: $draft.endpoints)
-                                .onChange(of: draft.endpoints) { _ in draft.endpointsTouched = true }
-                            Text("启用哪些协议就填写对应 Base URL；Base URL 是完整前缀，路由器只追加协议相对路径。")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-
-                        Section("凭据") {
-                            HStack(spacing: 8) {
-                                if draft.revealKey {
-                                    TextField("API Key", text: $draft.apiKey)
-                                        .font(.system(.body, design: .monospaced))
-                                } else {
-                                    SecureField("API Key", text: $draft.apiKey)
-                                        .font(.system(.body, design: .monospaced))
-                                }
-                                Button {
-                                    draft.revealKey.toggle()
-                                } label: {
-                                    Image(systemName: draft.revealKey ? "eye.slash" : "eye")
-                                }
-                                .buttonStyle(.borderless)
-                                .help(draft.revealKey ? "隐藏 key" : "显示 key")
-                            }
-                        }
-
-                        Section("额外请求头") {
-                            ForEach($draft.headers) { $row in
-                                HStack(spacing: 8) {
-                                    TextField("Header", text: $row.key)
-                                        .font(.system(.caption, design: .monospaced))
-                                    TextField("值", text: $row.value)
-                                        .font(.system(.caption, design: .monospaced))
-                                    Button {
-                                        draft.headers.removeAll { $0.id == row.id }
-                                    } label: {
-                                        Image(systemName: "minus.circle")
-                                    }
-                                    .buttonStyle(.borderless)
-                                    .help("删除这一行")
-                                }
-                            }
-                            Button("＋ 添加请求头") {
-                                draft.headers.append(HeaderRow(key: "", value: ""))
-                            }
-                        }
+                        connectionSections
+                    } else {
+                        modelSection
                     }
                 }
-                .formStyle(.grouped)
-                .scrollContentBackground(.hidden)
+                .providerSheetForm()
                 .disabled(draft.fetchingModels)
+                .onChange(of: draft.providerName) { _ in draft.providerTouched = true }
+                .onChange(of: draft.model) { _ in draft.modelTouched = true }
+                .onChange(of: draft.endpoints) { _ in draft.endpointsTouched = true }
             }
-
-            if draft.fetchingModels {
-                ProgressView("正在获取模型列表…").padding(12)
-            }
-            if let err = draft.error ?? (draft.modelTouched || draft.providerTouched || draft.endpointsTouched
-                                         ? connectionError : nil) {
-                Text(err)
-                    .font(.caption)
-                    .foregroundStyle(AppDesign.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 4)
-            }
-
             CoreConfigStatusBanner(store: store)
-            Divider()
+            if let sheetError {
+                ProviderSheetMessage(text: sheetError)
+            }
             footer
         }
-        .frame(width: 540)
-        .frame(minHeight: managesConnection ? 800 : 380)
-        .background(AppDesign.canvas)
+        .providerSheetFrame(width: sheetWidth, height: sheetHeight)
         .alert("删除这个供应商模型？", isPresented: $draft.confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
@@ -715,60 +648,160 @@ struct RemoteEditSheet: View {
         }
     }
 
+    /// 添加 / 编辑单个模型：供应商只读，只有模型 ID 可改。
+    @ViewBuilder
+    private var modelSection: some View {
+        Section {
+            LabeledContent("供应商") {
+                Text(draft.providerName)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                    .textSelection(.enabled)
+            }
+            TextField("模型 ID", text: $draft.model)
+                .font(.system(.body, design: .monospaced))
+        } footer: {
+            if draft.modelTouched && draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                ProviderFormNote("模型 ID 不能为空", tone: .danger)
+            }
+        }
+    }
+
+    /// 新增供应商：名称 + 凭据、接口协议、额外请求头。
+    @ViewBuilder
+    private var connectionSections: some View {
+        Section {
+            TextField("名称", text: $draft.providerName)
+            LabeledContent("API Key") { apiKeyField }
+        } header: {
+            Text("供应商")
+        } footer: {
+            if draft.providerTouched, let error = providerError {
+                ProviderFormNote(error, tone: .danger)
+            }
+        }
+
+        Section {
+            EndpointSettingsEditor(settings: $draft.endpoints)
+        } header: {
+            Text("接口协议")
+        } footer: {
+            ProviderFormNote("启用的协议需填写 Base URL；它是完整前缀，路由器只追加协议相对路径。")
+        }
+
+        Section {
+            ForEach($draft.headers) { $row in
+                HStack(spacing: 8) {
+                    TextField("Header", text: $row.key, prompt: Text("名称"))
+                        .labelsHidden()
+                        .font(.system(.caption, design: .monospaced))
+                        .frame(maxWidth: 160)
+                    TextField("值", text: $row.value, prompt: Text("值"))
+                        .labelsHidden()
+                        .font(.system(.caption, design: .monospaced))
+                    Button {
+                        draft.headers.removeAll { $0.id == row.id }
+                    } label: {
+                        Image(systemName: "minus.circle")
+                    }
+                    .buttonStyle(.borderless)
+                    .help("删除这一行")
+                    .accessibilityLabel("删除请求头")
+                }
+            }
+            Button {
+                draft.headers.append(HeaderRow(key: "", value: ""))
+            } label: {
+                Label("添加请求头", systemImage: "plus")
+            }
+            .buttonStyle(.borderless)
+        } header: {
+            Text("额外请求头")
+        }
+    }
+
+    /// API Key：默认遮挡，眼睛按钮仅临时显示；两种形态共用同一份草稿文本。
+    private var apiKeyField: some View {
+        HStack(spacing: 6) {
+            Group {
+                if draft.revealKey {
+                    TextField("API Key", text: $draft.apiKey, prompt: Text("可留空"))
+                } else {
+                    SecureField("API Key", text: $draft.apiKey, prompt: Text("可留空"))
+                }
+            }
+            .labelsHidden()
+            .font(.system(.body, design: .monospaced))
+            .multilineTextAlignment(.leading)
+            Button {
+                draft.revealKey.toggle()
+            } label: {
+                Image(systemName: draft.revealKey ? "eye.slash" : "eye")
+            }
+            .buttonStyle(.borderless)
+            .help(draft.revealKey ? "隐藏 Key" : "显示 Key")
+            .accessibilityLabel(draft.revealKey ? "隐藏 API Key" : "显示 API Key")
+        }
+    }
+
+    private var primaryTitle: String {
+        managesConnection && draft.catalogModels == nil ? "获取模型列表" : "保存"
+    }
+
     private var footer: some View {
-        HStack(spacing: 12) {
-            if let onBackToPresets {
-                Button("返回") { onBackToPresets() }
-                    .disabled(draft.fetchingModels)
-                    .help("返回预设列表")
-            }
-            if source != nil {
-                Button("删除") { draft.confirmDelete = true }
-                    .foregroundStyle(AppDesign.danger)
-            }
-            if managesConnection, draft.catalogModels != nil {
+        ProviderSheetFooter(leading: {
+            if draft.fetchingModels {
+                ProgressView()
+                    .controlSize(.small)
+                Text("正在获取模型列表…")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            } else if managesConnection, draft.catalogModels != nil {
                 Button("返回连接设置") {
                     draft.catalogModels = nil
                     draft.selectedModels = []
                     draft.error = nil
                 }
+                Text("已选择 \(draft.selectedModels.count) 个")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            } else if let onBackToPresets {
+                Button("返回") { onBackToPresets() }
+                    .help("返回预设列表")
             }
-            Spacer()
+            if source != nil {
+                Button("删除") { draft.confirmDelete = true }
+                    .foregroundStyle(AppDesign.danger)
+                    .disabled(draft.fetchingModels)
+            }
+        }, trailing: {
             Button("取消") { dismiss() }
                 .keyboardShortcut(.cancelAction)
                 .disabled(draft.fetchingModels)
-            Button(managesConnection && draft.catalogModels == nil ? "获取模型列表" : "保存") {
-                if managesConnection, draft.catalogModels == nil {
-                    Task { await fetchModels() }
-                } else { save() }
-            }
-                .keyboardShortcut(.defaultAction)
-                .buttonStyle(.borderedProminent)
-                .tint(AppDesign.brand)
-                .disabled(errorText != nil || draft.fetchingModels)
             if managesConnection, draft.catalogModels == nil {
                 Button("保存") { save() }
                     .disabled(errorText != nil || draft.fetchingModels)
                     .help("暂不获取模型，先保存连接设置。需要代理的供应商：保存后到「扩展 → 出站代理」勾选并配置，再从供应商菜单获取模型列表。")
             }
-        }
-        .padding(12)
+            Button(primaryTitle) {
+                if managesConnection, draft.catalogModels == nil {
+                    Task { await fetchModels() }
+                } else { save() }
+            }
+            .providerPrimaryAction()
+            .disabled(errorText != nil || draft.fetchingModels)
+        })
     }
 
-    /// 选择阶段：标题区已说明供应商与数量，这里只留列表与已选计数。
+    /// 选择阶段：标题区已说明供应商与数量，已选计数在页脚，这里只留列表。
     private func catalogSelection(_ models: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            List(models, id: \.self) { model in
-                ModelSelectionToggle(model: model, selection: $draft.selectedModels)
-            }
-            .scrollContentBackground(.hidden)
-            .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
-            Text("已选择 \(draft.selectedModels.count) 个模型")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
+        List(models, id: \.self) { model in
+            ModelSelectionToggle(model: model, selection: $draft.selectedModels)
         }
-        .padding(.horizontal, 20)
+        .scrollContentBackground(.hidden)
+        .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+        .padding(.horizontal, ProviderSheetLayout.inset)
         .padding(.bottom, 12)
         .frame(maxHeight: .infinity)
     }

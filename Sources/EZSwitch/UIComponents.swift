@@ -30,18 +30,26 @@ enum EndpointSettingsEditorLogic {
     }
 }
 
+/// 四种协议各占一行：开关 + 协议名 + Base URL。关闭的协议保留已填地址，仅停用输入。
+/// 放在 `Form` 的 `Section` 里使用，每个协议是一行表单行。
 struct EndpointSettingsEditor: View {
     @Binding var settings: APIEndpointSettings
 
     var body: some View {
         ForEach(EndpointKind.allCases, id: \.self) { kind in
-            VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 10) {
                 Toggle(kind.displayName, isOn: enabledBinding(kind))
+                    .labelsHidden()
                     .toggleStyle(.switch)
-                    .help(helpText(for: kind))
+                    .controlSize(.small)
+                Text(kind.displayName)
+                    .lineLimit(1)
+                    .foregroundStyle(settings[kind].enabled ? Color.primary : Color.secondary)
+                    .frame(width: 124, alignment: .leading)
+                    .accessibilityHidden(true)
                 nativeURLField(kind)
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+            .help(helpText(for: kind))
         }
     }
 
@@ -63,8 +71,12 @@ struct EndpointSettingsEditor: View {
     private func nativeURLField(_ kind: EndpointKind) -> some View {
         TextField("Base URL", text: baseURLBinding(kind),
                   prompt: Text(verbatim: EndpointSettingsEditorLogic.exampleBaseURL(for: kind)))
+            .labelsHidden()
             .font(.system(.body, design: .monospaced))
+            .multilineTextAlignment(.leading)
+            .truncationMode(.middle)
             .disabled(!settings[kind].enabled)
+            .accessibilityLabel("\(kind.displayName) Base URL")
     }
 
     private func helpText(for kind: EndpointKind) -> String {

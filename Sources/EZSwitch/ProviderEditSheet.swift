@@ -61,13 +61,13 @@ struct ProviderEditSheet: View {
     }
 
     /// API Key 输入框下的说明。核心下发的脱敏占位符表示“沿用核心保管的原值”，保存时不会被改动。
-    private var keyHint: String {
+    private var keyHint: ProviderFormNote {
         if CoreConfigRedaction.isPlaceholder(draft.apiKey) {
-            return "已保存的 Key 由核心保管；保持不变即沿用，输入新值会统一应用到该供应商全部模型。"
+            return ProviderFormNote("已保存的 Key 由核心保管，保持不变即沿用；输入新值会统一应用到全部模型。")
         }
         return draft.mixedKey
-            ? "当前供应商内模型的 API Key 不一致；保存后会统一为以上值。"
-            : "保存后会统一应用到该供应商全部模型。"
+            ? ProviderFormNote("各模型的 API Key 不一致，保存后会统一为以上值。", tone: .warning)
+            : ProviderFormNote("保存后统一应用到该供应商全部模型。")
     }
 
     private var headersValue: [String: String]? {
@@ -107,42 +107,53 @@ struct ProviderEditSheet: View {
                                 subtitle: headerSubtitle,
                                 brandKey: ProviderBrandResolver.resolve(group).iconName)
             Form {
-                Section("供应商") {
-                    TextField("名称", text: $draft.name)
-                }
                 if let definition = connectorDefinition {
+                    nameSection
                     connectorEndpointsSection(definition)
-                } else if !isConnectorManaged {
+                } else if isConnectorManaged {
+                    nameSection
+                } else {
+                    identitySection
                     endpointsSection
-                    credentialsSection
                     headersSection
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            .providerSheetForm()
             CoreConfigStatusBanner(store: store)
             if let error = validation ?? draft.error {
-                Text(error)
-                    .font(.caption)
-                    .foregroundStyle(AppDesign.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 8)
+                ProviderSheetMessage(text: error)
             }
-            Divider()
-            HStack(spacing: 12) {
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存供应商设置") { save() }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppDesign.brand)
+            ProviderSheetFooter {
+                Button("取消") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("保存") { save() }
+                    .providerPrimaryAction()
                     .disabled(validation != nil || !store.isEditable)
             }
-            .padding(16)
         }
-        .frame(width: 600, height: isConnectorManaged ? 440 : 740)
-        .background(AppDesign.canvas)
+        .providerSheetFrame(width: ProviderSheetLayout.formWidth,
+                            height: isConnectorManaged ? 360 : 600)
+    }
+
+    /// 仅名称：连接器供应商与缺失扩展的来源没有可填的 Base URL / API Key / 请求头。
+    @ViewBuilder
+    private var nameSection: some View {
+        Section("供应商") {
+            TextField("名称", text: $draft.name)
+        }
+    }
+
+    /// 名称 + API Key。Key 始终用 `SecureField`，脚注说明保存范围与沿用规则。
+    @ViewBuilder
+    private var identitySection: some View {
+        Section {
+            TextField("名称", text: $draft.name)
+            SecureField("API Key", text: $draft.apiKey, prompt: Text("可留空"))
+        } header: {
+            Text("供应商")
+        } footer: {
+            keyHint
+        }
     }
 
     /// 连接器供应商：按定义列出该来源可用的协议开关，不含 Base URL / API Key / 请求头。
@@ -168,41 +179,48 @@ struct ProviderEditSheet: View {
 
     @ViewBuilder
     private var endpointsSection: some View {
-        Section("接口协议") {
+        Section {
             EndpointSettingsEditor(settings: $draft.endpoints)
-            if draft.mixedEndpoints {
-                Text("当前供应商内模型的协议配置不一致；保存后会统一为以上设置。")
-                    .font(.caption).foregroundStyle(AppDesign.warning)
+        } header: {
+            Text("接口协议")
+        } footer: {
+            VStack(alignment: .leading, spacing: 2) {
+                if draft.mixedEndpoints {
+                    ProviderFormNote("各模型的协议配置不一致，保存后会统一为以上设置。", tone: .warning)
+                }
+                ProviderFormNote("Base URL 填完整前缀；路由器只追加协议相对路径。")
             }
-            Text("Base URL 填完整前缀；路由器只追加协议相对路径。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-    }
-
-    @ViewBuilder
-    private var credentialsSection: some View {
-        Section("凭据") {
-            SecureField("API Key", text: $draft.apiKey, prompt: Text("可留空"))
-            Text(keyHint)
-                .font(.caption).foregroundStyle(.secondary)
         }
     }
 
     @ViewBuilder
     private var headersSection: some View {
-        Section("额外请求头") {
+        Section {
             Toggle("统一设置请求头", isOn: $draft.changeHeaders)
             if draft.changeHeaders {
                 TextEditor(text: $draft.headers)
-                    .font(.system(.caption, design: .monospaced)).frame(height: 80)
-                if draft.headers.contains(CoreConfigRedaction.placeholder) {
-                    Text("\(CoreConfigRedaction.placeholder) 表示该值由核心保管，保持不变即沿用原值；新增或改名的请求头需填写真实值。")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            } else {
-                Text(draft.mixedHeaders ? "各模型请求头不同，保留原值" : "保留现有请求头")
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.system(.caption, design: .monospaced))
+                    .scrollContentBackground(.hidden)
+                    .autocorrectionDisabled()
+                    .frame(height: 80)
+                    .padding(4)
+                    .background(AppDesign.inset,
+                                in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
+                    .accessibilityLabel("额外请求头 JSON")
             }
+        } header: {
+            Text("额外请求头")
+        } footer: {
+            headersNote
+        }
+    }
+
+    @ViewBuilder
+    private var headersNote: some View {
+        if !draft.changeHeaders {
+            ProviderFormNote(draft.mixedHeaders ? "各模型请求头不同，保留原值。" : "保留现有请求头。")
+        } else if draft.headers.contains(CoreConfigRedaction.placeholder) {
+            ProviderFormNote("\(CoreConfigRedaction.placeholder) 表示该值由核心保管，保持不变即沿用；新增或改名的请求头需填写真实值。")
         }
     }
 
