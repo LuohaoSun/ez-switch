@@ -284,52 +284,102 @@ private struct TPSPane: View {
     }
 }
 
+/// 菜单栏面板里的整行可点入口：悬停给一层淡底，不改变行高与内容位置。
+private struct TPSLinkRow<Content: View>: View {
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    let content: Content
+
+    @StateObject private var hover = HoverState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(horizontalPadding: CGFloat, verticalPadding: CGFloat, @ViewBuilder content: () -> Content) {
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background(hover.isHovered ? ActivityTheme.hover : Color.clear,
+                        in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
+            .onHover { hovering in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
+            }
+    }
+}
+
+/// 菜单栏 Token 监控面板：冷灰画布上两张卡片——吞吐曲线卡与今日用量卡，标题行在画布上。
 struct TPSPopover: View {
     @ObservedObject var mirror: TPSMirror
     @ObservedObject var usage: MenuUsageSummary
     let openSection: (SettingsSection) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 7) {
-                Image(systemName: "chart.xyaxis.line").foregroundStyle(AppDesign.brand)
-                Text("Token 监控").font(.headline)
-                Text(mirror.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button { openSection(.activity) } label: {
-                    HoverableTableRow(horizontalPadding: 8, verticalPadding: 6) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "waveform.path.ecg").foregroundStyle(AppDesign.brand)
-                            Text("活动").fontWeight(.medium)
-                            Text("并发 \(mirror.concurrent)").monospacedDigit().foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                        }.font(.callout)
-                    }
-                }
-                .buttonStyle(.plain).help("打开活动页面，查看请求时间线")
-                .accessibilityLabel("打开活动，当前并发 \(mirror.concurrent) 个请求")
-            }
-            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
-            Divider()
-            ActivityThroughputChart(samples: mirror.samples, rolling: mirror.rolling).padding(14)
-            Divider()
-            Button { openSection(.usage) } label: {
-                HoverableTableRow(horizontalPadding: 8, verticalPadding: 8) {
+        VStack(spacing: 10) {
+            header
+            ActivityThroughputChart(samples: mirror.samples, rolling: mirror.rolling)
+                .padding(12)
+                .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
+            usageRow
+                .padding(4)
+                .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
+        }
+        .padding(12)
+        .frame(width: 384)
+        .background(ActivityTheme.canvas)
+    }
+
+    private var header: some View {
+        HStack(spacing: 7) {
+            Image(systemName: "chart.xyaxis.line")
+                .font(.system(size: 12, weight: .semibold))
+                .foregroundStyle(ActivityTheme.cobalt)
+                .frame(width: 22, height: 22)
+                .background(ActivityTheme.cobalt.opacity(0.12),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                .accessibilityHidden(true)
+            Text("Token 监控").font(.headline)
+            Text(mirror.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
+            Spacer()
+            Button { openSection(.activity) } label: {
+                TPSLinkRow(horizontalPadding: 8, verticalPadding: 4) {
                     HStack(spacing: 6) {
-                        Text("今日用量")
-                        Text(usage.isAvailable ? (usage.todayTokens.map { UsageFormat.compact($0) + " Tokens" } ?? "读取中…") : "暂不可用")
-                            .fontWeight(.semibold).monospacedDigit()
-                        Spacer()
-                        Text("缓存率 \(UsageFormat.cacheRateText(usage.cacheRate))").foregroundStyle(.secondary)
+                        Image(systemName: "waveform.path.ecg").foregroundStyle(ActivityTheme.cobalt)
+                        Text("活动").fontWeight(.medium)
+                        // 有并发请求时数字用青绿胶囊，空闲时退回次色。
+                        Text("并发 \(mirror.concurrent)").monospacedDigit()
+                            .foregroundStyle(mirror.concurrent > 0 ? ActivityTheme.teal : Color.secondary)
+                            .padding(.horizontal, 6).padding(.vertical, 1)
+                            .background((mirror.concurrent > 0 ? ActivityTheme.teal : ActivityTheme.slate).opacity(0.12),
+                                        in: Capsule())
                         Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                     }.font(.callout)
                 }
             }
-            .buttonStyle(.plain)
-            .help(usage.menuHelp).accessibilityLabel(usage.menuTitle)
-            .padding(6)
+            .buttonStyle(.plain).help("打开活动页面，查看请求时间线")
+            .accessibilityLabel("打开活动，当前并发 \(mirror.concurrent) 个请求")
         }
-        .frame(width: 384)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .padding(.leading, 2)
+    }
+
+    private var usageRow: some View {
+        Button { openSection(.usage) } label: {
+            TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
+                HStack(spacing: 6) {
+                    Text("今日用量")
+                    Text(usage.isAvailable ? (usage.todayTokens.map { UsageFormat.compact($0) + " Tokens" } ?? "读取中…") : "暂不可用")
+                        .fontWeight(.semibold).monospacedDigit()
+                    Spacer()
+                    Text("缓存率 \(UsageFormat.cacheRateText(usage.cacheRate))").foregroundStyle(.secondary)
+                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                }.font(.callout)
+            }
+        }
+        .buttonStyle(.plain)
+        .help(usage.menuHelp).accessibilityLabel(usage.menuTitle)
     }
 }

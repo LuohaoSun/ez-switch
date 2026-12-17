@@ -51,14 +51,15 @@ enum ActivityFilter: String, CaseIterable {
 struct ActivityBand: Equatable {
     enum Kind: String, CaseIterable {
         case network = "准备与上传", waiting = "等待首字", output = "生成", stalled = "停顿", failed = "失败", neutral = "其他"
+        /// 钴蓝 = 准备与上传，琥珀 = 等待首字，青绿 = 生成，紫 = 停顿，玫瑰 = 失败，石板灰 = 取消 / 无计时。
         var color: Color {
             switch self {
-            case .network: return .blue
-            case .waiting: return .orange
-            case .output: return AppDesign.chartOutput
-            case .stalled: return .purple
-            case .failed: return .red
-            case .neutral: return .secondary
+            case .network: return ActivityTheme.cobalt
+            case .waiting: return ActivityTheme.amber
+            case .output: return ActivityTheme.teal
+            case .stalled: return ActivityTheme.violet
+            case .failed: return ActivityTheme.rose
+            case .neutral: return ActivityTheme.slate
             }
         }
     }
@@ -121,12 +122,96 @@ extension ActivityViewModel {
     }
 }
 
+/// 一条请求的时间线：左侧路由 / 模型，中间分段条，右侧状态与耗时。
+/// 行高固定为 `lineHeight`，外层滚动区按它整除计算可见行数。
+private struct ActivityTimelineLaneRow: View {
+    let lane: ActivityLane
+    let accent: Color
+    let isHighlighted: Bool
+    let isRelated: Bool
+    let labelWidth: CGFloat
+    let statusWidth: CGFloat
+    let lineHeight: CGFloat
+    let onToggle: () -> Void
+
+    @StateObject private var hover = HoverState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let row = lane.request
+        Button(action: onToggle) {
+            HStack(spacing: 12) {
+                HStack(spacing: 6) {
+                    Text(row.routeName).font(ActivityTypeScale.labelMedium).frame(maxWidth: 57, alignment: .leading)
+                    Text(row.upstreamModel ?? "—").foregroundStyle(.secondary).truncationMode(.middle)
+                }.frame(width: labelWidth, alignment: .leading)
+                track(row)
+                HStack(spacing: 4) {
+                    Text(row.graphStatusText).foregroundStyle(ActivityTheme.color(for: row.tone))
+                    Text(row.isStalled ? ActivityFormat.elapsed(ms: row.outputSilenceMS ?? 0) : row.durationText)
+                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 50, alignment: .trailing)
+                }.frame(width: statusWidth, alignment: .trailing)
+            }
+            .lineLimit(1).font(ActivityTypeScale.cell)
+            .padding(.horizontal, ActivityTimeline.sideInset)
+            .background(background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
+            // 左缘状态轨与请求表同一规则：高亮钴蓝、最终失败玫瑰、进行中取该请求的识别色。
+            .overlay(alignment: .leading) {
+                if let rail = railColor(row) {
+                    Capsule().fill(rail).frame(width: 2, height: lineHeight - 10)
+                }
+            }
+            .opacity(isRelated ? 1 : 0.55)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityAddTraits(isHighlighted ? .isSelected : [])
+        .onHover { hovering in
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
+        }
+        .help("#\(row.shortID) · \(row.identityModelText)\n\(row.progressHelp ?? row.statusText) · 总耗时 \(row.durationText)\n\(row.attemptChainText ?? "点击高亮对应请求")")
+    }
+
+    private var background: Color {
+        if isHighlighted { return ActivityTheme.cobalt.opacity(0.08) }
+        return hover.isHovered ? ActivityTheme.hover : Color.clear
+    }
+
+    private func railColor(_ row: ActivityRowModel) -> Color? {
+        if isHighlighted { return ActivityTheme.cobalt }
+        if row.phase == .failed { return ActivityTheme.rose }
+        return row.isActive ? accent : nil
+    }
+
+    /// 轨道：浅底圆角槽 + 四条等分刻度 + 分段条；最右一条刻度是「现在」，钴蓝着色。
+    private func track(_ row: ActivityRowModel) -> some View {
+        Canvas { context, size in
+            let groove = CGRect(x: 0, y: (size.height - 14) / 2, width: size.width, height: 14)
+            context.fill(Path(roundedRect: groove, cornerRadius: 4), with: .color(ActivityTheme.well))
+            for i in 0...4 {
+                let x = min(CGFloat(i) * size.width / 4, size.width - 1)
+                let color: Color = i == 4 ? ActivityTheme.cobalt.opacity(0.45) : ActivityTheme.hairline
+                context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(color))
+            }
+            for band in lane.bands {
+                let x = min(band.start * size.width, size.width - 2)
+                let width = max(2, band.end * size.width - x)
+                let rect = CGRect(x: x, y: (size.height - 10) / 2, width: width, height: 10)
+                context.fill(Path(roundedRect: rect, cornerRadius: min(3, width / 2)),
+                             with: .color(band.kind.color.opacity(row.isActive ? 1 : 0.78)))
+            }
+        }.frame(height: lineHeight)
+    }
+}
+
 struct ActivityTimeline: View {
     @ObservedObject var model: ActivityViewModel
     let height: CGFloat
     private let labelWidth: CGFloat = 178
     private let statusWidth: CGFloat = 119
     private let lineHeight: CGFloat = 26
+    /// 表头与每一行左右各留的内边距：给左缘状态轨腾位置，同时让表头刻度与分段条对齐。
+    fileprivate static let sideInset: CGFloat = 6
 
     var body: some View {
         let lanes = model.lanes
@@ -136,19 +221,35 @@ struct ActivityTimeline: View {
                 GeometryReader { proxy in
                     ForEach(0...4, id: \.self) { i in
                         Text(i == 0 && model.paused ? ActivityFormat.time(model.generatedAt) : model.timeWindow.tick(i))
+                            .foregroundStyle(i == 0 ? ActivityTheme.cobalt : Color.secondary)
                             .monospacedDigit().frame(width: 60, alignment: i == 0 ? .trailing : i == 4 ? .leading : .center)
                             .position(x: proxy.size.width * CGFloat(4 - i) / 4 + (i == 0 ? -30 : i == 4 ? 30 : 0), y: 8)
                     }
                 }
                 Text("状态  /  耗时").frame(width: statusWidth, alignment: .trailing)
-            }.font(ActivityTypeScale.cell).foregroundStyle(.secondary).frame(height: 17)
+            }
+            .font(ActivityTypeScale.cell).foregroundStyle(.secondary).frame(height: 17)
+            .padding(.horizontal, Self.sideInset)
             if lanes.isEmpty {
-                Text("这段时间内没有匹配的请求").font(ActivityTypeScale.label).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).frame(height: 60)
+                VStack(spacing: 6) {
+                    Image(systemName: "clock")
+                        .font(.system(size: 14, weight: .medium)).foregroundStyle(.tertiary)
+                        .accessibilityHidden(true)
+                    Text("这段时间内没有匹配的请求").font(ActivityTypeScale.label).foregroundStyle(.secondary)
+                }
+                .frame(maxWidth: .infinity).frame(height: 60)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {
-                        ForEach(lanes) { lane in laneView(lane) }
+                        ForEach(lanes) { lane in
+                            ActivityTimelineLaneRow(
+                                lane: lane,
+                                accent: model.color(for: lane.request.id),
+                                isHighlighted: model.isRowHighlighted(lane.request),
+                                isRelated: model.isRequestRelated(lane.request),
+                                labelWidth: labelWidth, statusWidth: statusWidth, lineHeight: lineHeight,
+                                onToggle: { model.toggle(request: lane.request.id) })
+                        }
                     }
                 }.frame(height: min(floor(height / lineHeight), CGFloat(lanes.count)) * lineHeight)
             }
@@ -161,42 +262,9 @@ struct ActivityTimeline: View {
                 }
                 Spacer()
                 Text("\(lanes.count) 个请求").monospacedDigit()
-            }.font(ActivityTypeScale.cell).foregroundStyle(.secondary).padding(.top, 4)
-        }
-    }
-
-    private func laneView(_ lane: ActivityLane) -> some View {
-        let row = lane.request
-        return Button { model.toggle(request: row.id) } label: {
-            HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    Text(row.routeName).font(ActivityTypeScale.labelMedium).frame(maxWidth: 57, alignment: .leading)
-                    Text(row.upstreamModel ?? "—").foregroundStyle(.secondary).truncationMode(.middle)
-                }.frame(width: labelWidth, alignment: .leading)
-                Canvas { context, size in
-                    for i in 0...4 {
-                        let x = CGFloat(i) * size.width / 4
-                        context.fill(Path(CGRect(x: min(x, size.width - 1), y: 0, width: 1, height: size.height)), with: .color(.secondary.opacity(0.14)))
-                    }
-                    for band in lane.bands {
-                        let x = min(band.start * size.width, size.width - 2)
-                        let width = max(2, band.end * size.width - x)
-                        let rect = CGRect(x: x, y: (size.height - 10) / 2, width: width, height: 10)
-                        context.fill(Path(roundedRect: rect, cornerRadius: min(2, width / 2)), with: .color(band.kind.color.opacity(row.isActive ? 0.95 : 0.72)))
-                    }
-                }.frame(height: lineHeight)
-                HStack(spacing: 4) {
-                    Text(row.graphStatusText).foregroundStyle(row.tone.color)
-                    Text(row.isStalled ? ActivityFormat.elapsed(ms: row.outputSilenceMS ?? 0) : row.durationText)
-                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 50, alignment: .trailing)
-                }.frame(width: statusWidth, alignment: .trailing)
             }
-            .lineLimit(1).font(ActivityTypeScale.cell)
-            .background(model.isRowHighlighted(row) ? AppDesign.brand.opacity(0.1) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-            .opacity(model.isRequestRelated(row) ? 1 : 0.55)
-            .contentShape(Rectangle())
+            .font(ActivityTypeScale.cell).foregroundStyle(.secondary)
+            .padding(.top, 4).padding(.horizontal, Self.sideInset)
         }
-        .buttonStyle(.plain)
-        .help("#\(row.shortID) · \(row.identityModelText)\n\(row.progressHelp ?? row.statusText) · 总耗时 \(row.durationText)\n\(row.attemptChainText ?? "点击高亮对应请求")")
     }
 }

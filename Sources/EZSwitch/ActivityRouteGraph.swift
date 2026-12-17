@@ -8,7 +8,13 @@ import AppKit
 /// 中间节点高度随连接数伸缩，锚点不越出节点可见高度；同一请求左右连线同色；
 /// 只展示前 `ActivityLimits.graphRequests` 个图上节点（在途 + 刚结束驻留）。
 /// 请求节点第二行显示 `#短ID · 当前状态 · 耗时`（快照真实字段，窄宽度截断时由 tooltip / 辅助功能补全）。
+///
+/// 视觉语言：节点是浅色 / 石墨小卡片，左缘识别色条与连线同色，右上角状态点表达当前阶段
+/// （等待首字琥珀、生成中青绿、停顿紫、失败玫瑰）；连线在途时加一层淡晕，等待首字时用虚线，
+/// 驻留的终态请求变细变淡。所有状态都由快照字段静态推导，没有持续动画，每秒刷新只重绘 Canvas。
 struct ActivityRouteGraph: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     let rows: [ActivityRowModel]
     let activeCount: Int
     let selection: ActivitySelection?
@@ -69,12 +75,35 @@ struct ActivityRouteGraph: View {
                       let upstreamIndex = upstreams.firstIndex(where: { $0.key == key }) else { continue }
                 let color = colorFor(row.id)
                 let opacity: Double = isRequestRelated(row) ? 1 : 0.15
-                let lineWidth: CGFloat = isSelected(request: row.id) ? 2.2 : 1.6
-                let style = StrokeStyle(lineWidth: lineWidth, lineCap: .round)
-                ctx.stroke(curve(from: layout.leftAnchor(index), to: layout.midLeftAnchor(index)),
-                           with: .color(color.opacity(opacity)), style: style)
-                ctx.stroke(curve(from: layout.midRightAnchor(index), to: layout.rightAnchor(upstreamIndex)),
-                           with: .color(color.opacity(opacity)), style: style)
+                let selected = isSelected(request: row.id)
+                // 在途或被选中的连线更实、带淡晕；驻留的终态请求变细变淡，一眼分出「还在跑」。
+                let prominent = row.isActive || selected
+                let waiting = row.isActive && row.firstOutputMS == nil
+                let core = StrokeStyle(lineWidth: selected ? 2.2 : (prominent ? 1.6 : 1.2), lineCap: .round,
+                                       dash: waiting ? [5, 4] : [])
+                let halo = StrokeStyle(lineWidth: selected ? 6 : 4.5, lineCap: .round)
+                let lineOpacity = opacity * (prominent ? 1 : 0.6)
+
+                let start = layout.leftAnchor(index)
+                let routerIn = layout.midLeftAnchor(index)
+                let routerOut = layout.midRightAnchor(index)
+                let end = layout.rightAnchor(upstreamIndex)
+                let first = curve(from: start, to: routerIn)
+                let second = curve(from: routerOut, to: end)
+                if prominent {
+                    ctx.stroke(first, with: .color(color.opacity(0.10 * opacity)), style: halo)
+                    ctx.stroke(second, with: .color(color.opacity(0.10 * opacity)), style: halo)
+                }
+                ctx.stroke(first, with: .color(color.opacity(lineOpacity)), style: core)
+                ctx.stroke(second, with: .color(color.opacity(lineOpacity)), style: core)
+
+                // 端点小圆点：压在节点边缘上，像连接器的接口。
+                let anchors: [(CGPoint, CGFloat)] = [(start, 2.4), (end, 2.4), (routerIn, 1.8), (routerOut, 1.8)]
+                for (point, radius) in anchors {
+                    let dot = CGRect(x: point.x - radius, y: point.y - radius,
+                                     width: radius * 2, height: radius * 2)
+                    ctx.fill(Path(ellipseIn: dot), with: .color(color.opacity(lineOpacity)))
+                }
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -111,8 +140,9 @@ struct ActivityRouteGraph: View {
         let detail = row.graphNodeSubtitle
         return Button { onToggleRequest(row.id) } label: {
             RouteNodeFace(width: layout.sideWidth, height: ActivityRouteGraphGeometry.nodeHeight,
-                          color: color, selected: selected) {
-                nodeLabel(title: title, dot: color) {
+                          color: color, selected: selected,
+                          badge: ActivityTheme.color(for: row.tone)) {
+                nodeLabel(title: title, accent: color.opacity(row.isActive ? 1 : 0.6)) {
                     Text(detail)
                         .font(ActivityTypeScale.nodeSubtitle).foregroundStyle(.secondary)
                         .lineLimit(1).truncationMode(.middle)
@@ -138,7 +168,7 @@ struct ActivityRouteGraph: View {
         return Button { onToggleUpstream(node.key) } label: {
             RouteNodeFace(width: layout.sideWidth, height: ActivityRouteGraphGeometry.nodeHeight,
                           color: color, selected: selected) {
-                nodeLabel(title: title, subtitle: node.model, dot: color)
+                nodeLabel(title: title, subtitle: node.model, accent: color)
             }
         }
         .buttonStyle(.plain)
@@ -152,10 +182,11 @@ struct ActivityRouteGraph: View {
     }
 
     /// 节点两行文字：主标题 + 自定义第二行（请求节点放状态详情，上游节点放模型）。
-    private func nodeLabel<Subtitle: View>(title: String, dot: Color,
+    /// 左缘 3pt 识别色条取代原来的圆点：与连线同色，状态另由节点右上角的状态点表达。
+    private func nodeLabel<Subtitle: View>(title: String, accent: Color,
                                            @ViewBuilder subtitle: () -> Subtitle) -> some View {
         HStack(spacing: 7) {
-            Circle().fill(dot).frame(width: 6, height: 6)
+            Capsule().fill(accent).frame(width: 3, height: 20)
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
                     .font(ActivityTypeScale.nodeTitle).lineLimit(1).truncationMode(.tail)
@@ -166,8 +197,8 @@ struct ActivityRouteGraph: View {
     }
 
     /// 纯文本第二行（上游节点模型名）。
-    private func nodeLabel(title: String, subtitle: String, dot: Color) -> some View {
-        nodeLabel(title: title, dot: dot) {
+    private func nodeLabel(title: String, subtitle: String, accent: Color) -> some View {
+        nodeLabel(title: title, accent: accent) {
             Text(subtitle)
                 .font(ActivityTypeScale.nodeSubtitle).foregroundStyle(.secondary)
                 .lineLimit(1).truncationMode(.middle)
@@ -187,19 +218,28 @@ struct ActivityRouteGraph: View {
             .padding(.vertical, 4)
             .frame(width: layout.midWidth, height: layout.midHeight)
             .background {
+                // 中枢节点：卡片底色上叠一层钴蓝淡染，有高亮对象时再深一档。
                 RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius,
                                  style: .continuous)
-                    .fill(AppDesign.inset)
-                    .shadow(color: Color.black.opacity(0.05), radius: 2, y: 1)
+                    .fill(AppDesign.surface)
+                    .shadow(color: Color.black.opacity(0.06), radius: 2, y: 1)
+                    .overlay(
+                        RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius,
+                                         style: .continuous)
+                            .fill(ActivityTheme.cobalt.opacity(selection == nil ? 0.05 : 0.11))
+                    )
             }
             .overlay(
                 RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius, style: .continuous)
-                    .strokeBorder(selection == nil ? AppDesign.border : ActivityPalette.active,
+                    .strokeBorder(selection == nil ? ActivityTheme.cobalt.opacity(0.4) : ActivityTheme.cobalt,
                                   lineWidth: selection == nil ? 1 : 1.6)
             )
+            .overlay(alignment: .topTrailing) {
+                RouteStatusDot(color: activeCount > 0 ? ActivityTheme.teal : ActivityTheme.slate)
+            }
             .contentShape(RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius,
                                            style: .continuous))
-            .animation(.easeOut(duration: 0.15), value: selection == nil)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selection == nil)
         }
         .buttonStyle(.plain)
         .position(x: layout.midX, y: layout.midCenterY)
@@ -226,13 +266,17 @@ struct ActivityRouteGraph: View {
     }
 
     private var idleState: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 7) {
             Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 22)).foregroundStyle(.tertiary)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(ActivityTheme.cobalt)
+                .frame(width: 34, height: 34)
+                .background(ActivityTheme.cobalt.opacity(0.10), in: Circle())
+                .accessibilityHidden(true)
             Text("当前没有进行中的请求")
-                .font(.callout).foregroundStyle(.secondary)
+                .font(ActivityTypeScale.labelMedium).foregroundStyle(.secondary)
             Text("客户端发起请求后，这里会实时显示「请求 → EZSwitch → 上游」的流向。")
-                .font(.caption).foregroundStyle(.tertiary).multilineTextAlignment(.center)
+                .font(ActivityTypeScale.cell).foregroundStyle(.tertiary).multilineTextAlignment(.center)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .padding(16)
@@ -301,14 +345,17 @@ private struct RouteNodeFace<Content: View>: View {
     let height: CGFloat
     let color: Color
     let selected: Bool
+    /// 右上角状态点颜色；上游节点没有阶段概念，传 nil。
+    let badge: Color?
     let content: Content
 
-    init(width: CGFloat, height: CGFloat, color: Color, selected: Bool,
+    init(width: CGFloat, height: CGFloat, color: Color, selected: Bool, badge: Color? = nil,
          @ViewBuilder content: () -> Content) {
         self.width = width
         self.height = height
         self.color = color
         self.selected = selected
+        self.badge = badge
         self.content = content()
     }
 
@@ -317,31 +364,52 @@ private struct RouteNodeFace<Content: View>: View {
     }
 
     @StateObject private var hover = HoverState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         content
             .padding(.horizontal, 8)
             .frame(width: width, height: height, alignment: .leading)
             .background {
-                shape.fill(background)
-                    .shadow(color: Color.black.opacity(0.05), radius: 2, y: 1)
+                // 节点底是卡片色（浅色白 / 深色石墨），选中与悬停只在上面叠一层淡染。
+                shape.fill(AppDesign.surface)
+                    .shadow(color: Color.black.opacity(0.06), radius: 2, y: 1)
+                    .overlay(shape.fill(tint))
             }
-            .overlay(shape.strokeBorder(border, lineWidth: selected ? 1.8 : 1))
+            .overlay(shape.strokeBorder(border, lineWidth: selected ? 1.6 : 1))
+            .overlay(alignment: .topTrailing) {
+                if let badge { RouteStatusDot(color: badge) }
+            }
             .contentShape(shape)
             .onHover { hovering in
-                withAnimation(.easeOut(duration: 0.15)) { hover.isHovered = hovering }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.15)) { hover.isHovered = hovering }
             }
-            .animation(.easeOut(duration: 0.15), value: selected)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selected)
     }
 
-    private var background: Color {
-        if selected { return color.opacity(0.18) }
-        if hover.isHovered { return AppDesign.hover }
-        return AppDesign.inset
+    private var tint: Color {
+        if selected { return color.opacity(0.12) }
+        return hover.isHovered ? ActivityTheme.cobalt.opacity(0.05) : Color.clear
     }
 
     private var border: Color {
-        selected ? color : AppDesign.border
+        if selected { return color }
+        return hover.isHovered ? ActivityTheme.cobalt.opacity(0.35) : ActivityTheme.hairline
+    }
+}
+
+/// 节点右上角的状态点：压在边框角上，外圈用卡片色隔开，不占布局空间。
+private struct RouteStatusDot: View {
+    let color: Color
+
+    var body: some View {
+        Circle()
+            .fill(color)
+            .frame(width: 7, height: 7)
+            .padding(1.5)
+            .background(AppDesign.surface, in: Circle())
+            .offset(x: 4, y: -4)
+            .accessibilityHidden(true)
     }
 }
 
