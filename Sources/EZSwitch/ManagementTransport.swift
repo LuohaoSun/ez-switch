@@ -17,9 +17,17 @@ struct ManagementRequest: Sendable {
 }
 
 /// 管理响应。`.events` 的每个 `Data` 是一条单行 JSON，传输层包装为 SSE `data: ...\n\n`。
+///
+/// `.signedJSON` / `.signedEvents` 与前两者语义相同，另带一组附加响应头 `[String: String]`。
+/// 传输层只放行白名单头 `X-EZS-Server-Proof`（名字大小写不敏感，按规范大小写输出；见
+/// `ManagementTransport.sanitizedExtraHeaders`）：其他名字、非法/超长的值、同名多写法歧义一律丢弃，
+/// 因此 handler 无法借此覆盖 `content-length`/`transfer-encoding`/`connection` 等帧头或注入换行。
+/// 签名头在响应头阶段一次性写出，`.signedEvents` 的签名因此只能覆盖请求上下文而非后续事件。
 enum ManagementResponse: Sendable {
     case json(Int, Data)
     case events(AsyncStream<Data>)
+    case signedJSON(Int, Data, [String: String])
+    case signedEvents(AsyncStream<Data>, [String: String])
 }
 
 /// 传输层限额。默认值即生产值；测试通过 `RouterServer.managementLimits` 在 start 前覆盖。
@@ -49,9 +57,16 @@ struct ManagementLimits: Sendable {
 ///   所以不会与同连接上的模型响应交错。
 /// - SSE：逐帧等待写完成再拉取下一条（背压）；单次写停滞超时即关连接；客户端断开/写失败时
 ///   取消消费，`AsyncStream` 的 `onTermination` 随之触发，由生产方清理订阅。
+/// - 签名头：`.signedJSON` / `.signedEvents` 只允许附加 `X-EZS-Server-Proof`（白名单），见
+///   `sanitizedExtraHeaders`；传输层自己生成的 403/404/413 不带签名头。
 /// - 鉴权不在此处，由 handler 自行实现。
 struct ManagementTransport: Sendable {
     static let namespace = "/api/v1"
+
+    /// 唯一允许附加的响应头（输出时使用此规范大小写）。
+    static let serverProofHeaderName = "X-EZS-Server-Proof"
+    /// 附加头值的字节上限（足够容纳 base64 签名 + 时间戳/密钥 ID）。
+    static let maxExtraHeaderValueBytes = 1024
 
     let handler: ManagementHandler?
     let limits: ManagementLimits
@@ -191,14 +206,55 @@ struct ManagementTransport: Sendable {
         return out
     }
 
+    // MARK: 附加响应头（白名单）
+
+    /// 过滤 handler 提供的附加响应头，只返回可安全写出的部分：
+    /// - 名字（仅 ASCII，大小写不敏感）必须是 `X-EZS-Server-Proof`，输出时使用规范大小写；
+    /// - 值必须非空、≤ `maxExtraHeaderValueBytes`、仅可见 ASCII 与内部空格（无 CR/LF/NUL/TAB/非 ASCII），
+    ///   首尾不得为空格；
+    /// - 同一头出现多种大小写写法视为歧义，全部丢弃（字典遍历顺序不确定，不能择一）。
+    /// 被丢弃的头只记录数量，不记录名字与值，避免日志注入或泄漏签名材料。
+    static func sanitizedExtraHeaders(_ extra: [String: String]) -> [(name: String, value: String)] {
+        guard !extra.isEmpty else { return [] }
+        let allowed = serverProofHeaderName.lowercased()
+        var candidates: [String] = []
+        var dropped = 0
+        for (name, value) in extra {
+            if name.utf8.allSatisfy({ $0 < 0x80 }), name.lowercased() == allowed {
+                candidates.append(value)
+            } else {
+                dropped += 1
+            }
+        }
+        var result: [(name: String, value: String)] = []
+        if candidates.count == 1, isValidExtraHeaderValue(candidates[0]) {
+            result.append((serverProofHeaderName, candidates[0]))
+        } else {
+            dropped += candidates.count
+        }
+        if dropped > 0 {
+            Log.shared.log("management: dropped \(dropped) disallowed response header(s)")
+        }
+        return result
+    }
+
+    static func isValidExtraHeaderValue(_ value: String) -> Bool {
+        let bytes = value.utf8
+        guard !bytes.isEmpty, bytes.count <= maxExtraHeaderValueBytes,
+              bytes.first != 0x20, bytes.last != 0x20 else { return false }
+        return bytes.allSatisfy { $0 >= 0x20 && $0 <= 0x7E }
+    }
+
     // MARK: 处理（在 ProxyHandler 的单连接任务中运行）
 
     /// 处理一个管理请求并关闭连接。`oversize` 表示 body 已超限（调用方不再缓冲，只回 413）。
     func serve(channel: Channel, head: HTTPRequestHead, body: ByteBuffer, oversize: Bool) async {
         if let rejection = Self.admission(head.headers) {
             Log.shared.log("management: 403 \(rejection.code)")
+            // 超限上传仍在进行时同样要宽限，否则关闭连接的 RST 会吞掉 403。
             await respond(channel: channel, head: head, status: 403,
-                          data: Self.errorBody(rejection.code, rejection.message))
+                          data: Self.errorBody(rejection.code, rejection.message),
+                          linger: oversize)
             return
         }
         if oversize {
@@ -226,8 +282,14 @@ struct ManagementTransport: Sendable {
         switch response {
         case .json(let status, let data):
             await respond(channel: channel, head: head, status: status, data: data)
+        case .signedJSON(let status, let data, let extra):
+            await respond(channel: channel, head: head, status: status, data: data,
+                          extraHeaders: Self.sanitizedExtraHeaders(extra))
         case .events(let events):
             await writeEvents(channel: channel, head: head, events: events)
+        case .signedEvents(let events, let extra):
+            await writeEvents(channel: channel, head: head, events: events,
+                              extraHeaders: Self.sanitizedExtraHeaders(extra))
         }
     }
 
@@ -249,11 +311,13 @@ struct ManagementTransport: Sendable {
 
     /// 写出 JSON 响应并关闭连接。`linger` 用于 413：先半关闭写端，宽限期内继续丢弃客户端上传。
     private func respond(channel: Channel, head: HTTPRequestHead, status: Int, data: Data,
-                         linger: Bool = false) async {
+                         linger: Bool = false,
+                         extraHeaders: [(name: String, value: String)] = []) async {
         let code = (200...599).contains(status) ? status : 500
         let bodyless = code == 204 || code == 205 || code == 304
         var headers = Self.baseHeaders(contentType: "application/json")
         if !bodyless { headers.add(name: "content-length", value: "\(data.count)") }
+        for (name, value) in extraHeaders { headers.add(name: name, value: value) }
         var parts: [HTTPServerResponsePart] = [
             .head(HTTPResponseHead(version: .http1_1, status: HTTPResponseStatus(statusCode: code),
                                    headers: headers))
@@ -277,8 +341,10 @@ struct ManagementTransport: Sendable {
     }
 
     /// SSE 响应：逐帧写、等写完成再拉下一条（背压）；任何写失败/取消都停止消费并关连接。
-    private func writeEvents(channel: Channel, head: HTTPRequestHead, events: AsyncStream<Data>) async {
+    private func writeEvents(channel: Channel, head: HTTPRequestHead, events: AsyncStream<Data>,
+                             extraHeaders: [(name: String, value: String)] = []) async {
         var headers = Self.baseHeaders(contentType: "text/event-stream; charset=utf-8")
+        for (name, value) in extraHeaders { headers.add(name: name, value: value) }
         if head.method == .HEAD {
             try? await send(channel, [
                 .head(HTTPResponseHead(version: .http1_1, status: .ok, headers: headers)),
