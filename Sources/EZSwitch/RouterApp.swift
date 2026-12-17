@@ -191,7 +191,7 @@ struct RouterApp: App {
         NSApplication.shared.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = AppBrand.name
-        alert.informativeText = "点击菜单栏中的箭头图标可切换路由；选择“EZ Switch 面板…”可管理模型、供应商和核心端口。"
+        alert.informativeText = "点击菜单栏中的分支图标可切换路由；选择“EZ Switch 面板…”可管理模型、供应商和核心端口。"
         alert.addButton(withTitle: "好")
         alert.runModal()
     }

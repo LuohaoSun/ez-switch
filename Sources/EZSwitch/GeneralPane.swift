@@ -241,11 +241,10 @@ struct GeneralPane: View {
             .panePadding(vertical: 12)
             PaneDivider()
             if core.mode == .local && compatibleFakes.isEmpty {
+                let noRoutes = store.config.fakes.isEmpty
                 PaneNote(
-                    text: store.config.fakes.isEmpty
-                        ? "请先添加路由。"
-                        : "暂无兼容路由，请检查接口协议和凭据。",
-                    tone: .warning
+                    text: noRoutes ? "请先添加路由。" : "暂无兼容路由，请检查接口协议和凭据。",
+                    tone: noRoutes ? .neutral : .warning
                 )
                 .panePadding()
             } else {
