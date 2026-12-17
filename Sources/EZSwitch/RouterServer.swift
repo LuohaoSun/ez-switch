@@ -15,6 +15,9 @@ final class RouterServer {
     private let session: URLSession
     private let extensionRegistry: ExtensionRegistry
     private let maxPendingRequests: Int
+    private let management: ManagementHandler?
+    /// 管理传输层限额（默认即生产值）；测试可在 `start` 之前覆盖。
+    var managementLimits: ManagementLimits = .standard
     private let group: MultiThreadedEventLoopGroup
     private var channel: Channel?
 
@@ -23,13 +26,17 @@ final class RouterServer {
     /// `activityStore` 提供结构化实时活动快照（默认 `.shared`；传 nil 可关闭，测试可注入独立实例）。
     /// `onAutoFallback` 在每次真正开始下一个候选之前回调一次（默认 nil = 不通知）。
     /// `extensionRegistry` 提供已注册的连接器定义（默认为内置扩展），连接器来源经它转发。
+    /// `management` 处理同端口 `/api/v1/` 管理命名空间（见 `ManagementTransport`）；
+    /// 该命名空间始终与模型入口隔离，nil 时一律 404。
     init(router: Router, usageStore: UsageStore? = nil, recordUsage: UsageRecorder? = nil,
          activityStore: ActivityStore? = .shared,
          session: URLSession = Forwarder.session,
          extensionRegistry: ExtensionRegistry = .builtIn,
          maxPendingRequests: Int = RouterServer.defaultMaxPendingRequests,
-         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil) {
+         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil,
+         management: ManagementHandler? = nil) {
         self.router = router
+        self.management = management
         if let recordUsage {
             self.recordUsage = recordUsage
         } else if let store = usageStore {
@@ -53,6 +60,7 @@ final class RouterServer {
         let session = self.session
         let extensionRegistry = self.extensionRegistry
         let maxPendingRequests = self.maxPendingRequests
+        let managementTransport = ManagementTransport(handler: management, limits: managementLimits)
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 256)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -67,7 +75,8 @@ final class RouterServer {
                                                         session: session,
                                                         extensionRegistry: extensionRegistry,
                                                         maxPendingRequests: maxPendingRequests,
-                                                        onAutoFallback: onAutoFallback))
+                                                        onAutoFallback: onAutoFallback,
+                                                        management: managementTransport))
                 }
             }
         channel = try bootstrap.bind(host: "127.0.0.1", port: port).wait()
@@ -90,10 +99,18 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
+    /// 请求去向：模型入口，或 `/api/v1/` 管理命名空间（`.managementOversize` = body 超限，只回 413）。
+    private enum RequestKind {
+        case model
+        case management
+        case managementOversize
+    }
+
     private struct PendingRequest {
         let head: HTTPRequestHead
         let body: ByteBuffer
         let closeAfter: Bool
+        let kind: RequestKind
     }
 
     private let router: Router
@@ -103,6 +120,7 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
     private let session: URLSession
     private let extensionRegistry: ExtensionRegistry
     private let maxPendingRequests: Int
+    private let management: ManagementTransport
 
     private var head: HTTPRequestHead?
     private var body: ByteBuffer?
@@ -110,12 +128,17 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
     private var task: Task<Void, Never>?
     private var closing = false
     private var disconnected = false
+    /// 当前正在接收的请求属于管理命名空间（需按 `management.limits.maxBodyBytes` 限制缓冲）。
+    private var receivingManagement = false
+    /// 管理请求 body 超限后：丢弃该连接后续全部入站数据，等 413 写出并关闭。
+    private var discardInbound = false
 
     init(router: Router, recordUsage: UsageRecorder?, activityStore: ActivityStore?,
          session: URLSession,
          extensionRegistry: ExtensionRegistry = .builtIn,
          maxPendingRequests: Int = RouterServer.defaultMaxPendingRequests,
-         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil) {
+         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil,
+         management: ManagementTransport = ManagementTransport()) {
         self.router = router
         self.recordUsage = recordUsage
         self.activityStore = activityStore
@@ -123,25 +146,49 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
         self.session = session
         self.extensionRegistry = extensionRegistry
         self.maxPendingRequests = max(1, maxPendingRequests)
+        self.management = management
     }
 
     // MARK: ChannelInboundHandler
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard !disconnected, !closing else { return }
+        guard !disconnected, !closing, !discardInbound else { return }
         let part = unwrapInboundIn(data)
         switch part {
         case .head(let h):
             head = h
             body = context.channel.allocator.buffer(capacity: 0)
+            receivingManagement = ManagementTransport.isManagementURI(h.uri)
+            // 声明长度已超限：不缓冲、不等 body，直接排队 413。
+            if receivingManagement,
+               let declared = h.headers.first(name: "content-length").flatMap({ Int($0) }),
+               declared > management.limits.maxBodyBytes {
+                rejectOversizeManagement(channel: context.channel, head: h)
+            }
         case .body(var chunk):
+            if receivingManagement, let h = head,
+               (body?.readableBytes ?? 0) + chunk.readableBytes > management.limits.maxBodyBytes {
+                rejectOversizeManagement(channel: context.channel, head: h)
+                return
+            }
             body?.writeBuffer(&chunk)
         case .end:
             guard let h = head, let buf = body else { return }
+            let kind: RequestKind = receivingManagement ? .management : .model
             head = nil
             body = nil
-            enqueue(channel: context.channel, head: h, body: buf)
+            receivingManagement = false
+            enqueue(channel: context.channel, head: h, body: buf, kind: kind)
         }
+    }
+
+    private func rejectOversizeManagement(channel: Channel, head h: HTTPRequestHead) {
+        discardInbound = true
+        head = nil
+        body = nil
+        receivingManagement = false
+        enqueue(channel: channel, head: h, body: channel.allocator.buffer(capacity: 0),
+                kind: .managementOversize)
     }
 
     func channelInactive(context: ChannelHandlerContext) {
@@ -155,14 +202,21 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
 
     // MARK: 队列（仅 event loop）
 
-    private func enqueue(channel: Channel, head h: HTTPRequestHead, body buf: ByteBuffer) {
+    private func enqueue(channel: Channel, head h: HTTPRequestHead, body buf: ByteBuffer,
+                         kind: RequestKind) {
         let outstanding = queue.count + (task == nil ? 0 : 1)
         guard outstanding < maxPendingRequests else {
             Log.shared.log("pipeline: 单连接积压超过 \(maxPendingRequests)，将在响应结束后关闭连接")
             stopAcceptingAndCloseWhenIdle(channel: channel)
             return
         }
-        queue.append(PendingRequest(head: h, body: buf, closeAfter: !h.isKeepAlive))
+        // 管理请求一条连接一个请求：响应后总是关闭连接。
+        let closeAfter: Bool
+        switch kind {
+        case .model: closeAfter = !h.isKeepAlive
+        case .management, .managementOversize: closeAfter = true
+        }
+        queue.append(PendingRequest(head: h, body: buf, closeAfter: closeAfter, kind: kind))
         startNextIfIdle(channel: channel)
     }
 
@@ -170,11 +224,17 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
         guard !disconnected, !closing, channel.isActive, task == nil, !queue.isEmpty else { return }
         let next = queue.removeFirst()
         task = Task {
-            await RequestProcessor.process(channel: channel, head: next.head, body: next.body,
-                                           router: router, recordUsage: recordUsage,
-                                           activityStore: activityStore, session: session,
-                                           extensionRegistry: extensionRegistry,
-                                           onAutoFallback: onAutoFallback)
+            switch next.kind {
+            case .model:
+                await RequestProcessor.process(channel: channel, head: next.head, body: next.body,
+                                               router: router, recordUsage: recordUsage,
+                                               activityStore: activityStore, session: session,
+                                               extensionRegistry: extensionRegistry,
+                                               onAutoFallback: onAutoFallback)
+            case .management, .managementOversize:
+                await management.serve(channel: channel, head: next.head, body: next.body,
+                                       oversize: next.kind == .managementOversize)
+            }
             // 回到 event loop 串行化下一个请求（连接已关闭则不再调度）。
             guard channel.isActive else { return }
             channel.eventLoop.execute {
