@@ -29,6 +29,11 @@ struct CLISettingsSection: View {
                 } else if let message = service.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(AppDesign.danger).textSelection(.enabled)
+                } else if service.isForwarding {
+                    if enabled {
+                        Text("命令将转发给核心执行，本机路由与配置不会被修改。")
+                            .foregroundStyle(.secondary)
+                    }
                 } else if enabled && store.runningPort == nil {
                     Text("本机服务启动后，命令行控制将自动可用。")
                         .foregroundStyle(.secondary)
