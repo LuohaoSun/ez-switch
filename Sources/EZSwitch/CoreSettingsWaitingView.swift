@@ -9,7 +9,8 @@ struct CoreWaitingView: View {
             mode: preferences.mode,
             connected: session.connected,
             busy: session.busy,
-            message: session.message
+            message: session.message,
+            failed: CoreStatusPresentation.failed(in: session.state)
         )
     }
 
@@ -40,7 +41,7 @@ struct CoreWaitingView: View {
                     PaneDivider()
                     HStack {
                         Button { session.retry() } label: {
-                            Label("手动重连", systemImage: "arrow.clockwise")
+                            Label(CoreSettingsAction.retry.title, systemImage: CoreSettingsAction.retry.systemImage)
                         }
                         .disabled(session.busy)
                         Spacer(minLength: 0)
@@ -71,7 +72,7 @@ struct CoreWaitingView: View {
                 if let detail = status.detail {
                     Text(detail)
                         .font(.callout)
-                        .foregroundStyle(.secondary)
+                        .foregroundStyle(status.tone == .failed ? AppDesign.danger : Color.secondary)
                         .multilineTextAlignment(.center)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)

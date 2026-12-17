@@ -80,8 +80,11 @@ struct CoreSettingsModelTests {
     // MARK: 状态展示
 
     @Test func statusPresentationFollowsSession() {
+        // 本机托管 = “运行中”，连接已有 = “已连接”。
         let connected = CoreStatusPresentation.make(mode: .connect, connected: true, busy: false, message: "")
-        #expect(connected == CoreStatusPresentation(tone: .connected, title: "核心已连接", detail: nil))
+        #expect(connected == CoreStatusPresentation(tone: .connected, title: "已连接", detail: nil))
+        let running = CoreStatusPresentation.make(mode: .local, connected: true, busy: false, message: "")
+        #expect(running == CoreStatusPresentation(tone: .connected, title: "运行中", detail: nil))
 
         let starting = CoreStatusPresentation.make(mode: .local, connected: false, busy: true, message: " 启动中 ")
         #expect(starting.tone == .working)
@@ -94,13 +97,55 @@ struct CoreSettingsModelTests {
         let processing = CoreStatusPresentation.make(mode: .local, connected: true, busy: true, message: "")
         #expect(processing.title == "正在处理…")
 
-        let offlineLocal = CoreStatusPresentation.make(mode: .local, connected: false, busy: false, message: "端口被占用")
+        let offlineLocal = CoreStatusPresentation.make(mode: .local, connected: false, busy: false, message: "核心已停止")
         #expect(offlineLocal.tone == .offline)
-        #expect(offlineLocal.title == "核心未运行")
-        #expect(offlineLocal.detail == "端口被占用")
+        #expect(offlineLocal.title == "未运行")
+        #expect(offlineLocal.detail == "核心已停止")
 
         let offlineConnect = CoreStatusPresentation.make(mode: .connect, connected: false, busy: false, message: "")
-        #expect(offlineConnect.title == "未连接到核心")
+        #expect(offlineConnect.tone == .offline)
+        #expect(offlineConnect.title == "未连接")
+    }
+
+    @Test func failureIsDistinctFromNormalOffline() {
+        // 异常单独为“连接失败”并保留原因；正常未运行 / 未连接不带异常语义。
+        for mode in CoreMode.allCases {
+            let failed = CoreStatusPresentation.make(mode: mode, connected: false, busy: false,
+                                                     message: "端口被占用", failed: true)
+            #expect(failed.tone == .failed)
+            #expect(failed.title == "连接失败")
+            #expect(failed.detail == "端口被占用")
+            let normal = CoreStatusPresentation.make(mode: mode, connected: false, busy: false, message: "")
+            #expect(normal.tone == .offline)
+            #expect(normal.title != failed.title)
+        }
+        // 已连接或处理中时，failed 标记不会改写状态。
+        #expect(CoreStatusPresentation.make(mode: .local, connected: true, busy: false, message: "", failed: true).title == "运行中")
+        #expect(CoreStatusPresentation.make(mode: .connect, connected: false, busy: true, message: "", failed: true).tone == .working)
+
+        #expect(CoreStatusPresentation.failed(in: .disconnected(reason: "x", retryIn: 1)))
+        #expect(!CoreStatusPresentation.failed(in: .idle))
+        #expect(!CoreStatusPresentation.failed(in: .connecting(attempt: 1)))
+        #expect(!CoreStatusPresentation.failed(in: .connected))
+    }
+
+    // MARK: 用语与危险操作
+
+    @Test func onlyStopIsDestructive() {
+        #expect(CoreSettingsPolicy.isDestructive(.stop))
+        for action in [CoreSettingsAction.apply, .retry, .restart, .update] {
+            #expect(!CoreSettingsPolicy.isDestructive(action))
+        }
+        // 停止仍保留在宿主操作集合里（界面把它放到最右），且仍受确认策略约束。
+        #expect(CoreSettingsPolicy.actions(for: .local).contains(.stop))
+        #expect(CoreSettingsPolicy.needsConfirmation(.stop, activeCount: 1))
+    }
+
+    @MainActor @Test func reconnectWordingIsConsistent() {
+        #expect(CoreSettingsAction.retry.title == "重新连接")
+        #expect(CoreMode.connect.summary.contains("自动重连"))
+        #expect(CoreMode.connect.summary.contains("重新连接"))
+        #expect(CoreSettingsCard.accessNote.hasPrefix(CoreSettingsCard.accessSummary))
     }
 
     // MARK: 首次检测

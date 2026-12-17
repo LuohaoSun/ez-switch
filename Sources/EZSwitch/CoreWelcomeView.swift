@@ -29,20 +29,6 @@ import SwiftUI
     }
 }
 
-private struct WelcomeActionStyle: ButtonStyle {
-    @Environment(\.isEnabled) private var enabled
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .foregroundStyle(.white)
-            .padding(.vertical, 8)
-            .background(Color(red: 0.12, green: 0.36, blue: 0.83).gradient,
-                        in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .shadow(color: Color.blue.opacity(0.18), radius: 8, y: 4)
-            .opacity(enabled ? (configuration.isPressed ? 0.76 : 1) : 0.45)
-    }
-}
-
 struct CoreWelcomeView: View {
     @StateObject private var model = CoreWelcomeModel()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -51,7 +37,6 @@ struct CoreWelcomeView: View {
         VStack(spacing: 0) {
             Image(nsImage: NSApplication.shared.applicationIconImage)
                 .resizable().interpolation(.high).frame(width: 116, height: 116)
-                .shadow(color: Color.accentColor.opacity(0.16), radius: 18, y: 8)
                 .accessibilityHidden(true)
             Text(model.manual ? "连接已有核心" : "欢迎使用 EZ Switch")
                 .font(.system(size: 32, weight: .bold, design: .rounded)).padding(.top, 18)
@@ -74,19 +59,19 @@ struct CoreWelcomeView: View {
             Button { submit(model.manual ? .connect : .local) } label: {
                 Text(model.manual ? "连接已有核心" : "开始使用").fontWeight(.semibold).frame(width: 178, height: 26)
             }
-            .keyboardShortcut(.defaultAction).buttonStyle(WelcomeActionStyle())
+            .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).controlSize(.large)
+            .tint(AppDesign.brand)
             .disabled(model.submitting || (model.manual && CorePort.parse(model.portText) == nil))
             .padding(.top, model.manual ? 22 : 36)
             Button(model.manual ? "返回" : "手动配置") {
                 model.warning = nil
                 model.manual.toggle()
             }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.top, 16)
-            Text("本机所有账户和程序均可管理配置与用量。")
+            Text(CoreSettingsCard.accessSummary)
                 .font(.caption).foregroundStyle(.secondary).padding(.top, 32)
         }
         .frame(maxWidth: 440).padding(32)
         .frame(minWidth: 640, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
-        .background(RadialGradient(colors: [Color.accentColor.opacity(0.11), .clear], center: UnitPoint(x: 0.5, y: 0.32), startRadius: 0, endRadius: 350))
         .background(AppDesign.canvas)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.manual)
     }

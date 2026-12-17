@@ -215,7 +215,6 @@ struct GeneralPane: View {
         PaneGroup("核心", footer: CoreSettingsCard.accessNote) {
             CoreSettingsCard(
                 endpointURL: endpointURL,
-                appVersion: appVersion,
                 legacyPort: store.config.port
             )
             if core.mode == .local, let error = store.serverError {
@@ -388,7 +387,7 @@ struct GeneralPane: View {
         if !notifications.isEnabled { return nil }
         switch notifications.authorization {
         case .authorized, .provisional:
-            return "自动回退到下一个候选模型时通知。"
+            return "自动切换到下一个候选模型时通知。"
         case .denied:
             return "macOS 未允许通知，请在系统设置中开启。"
         case .notDetermined:

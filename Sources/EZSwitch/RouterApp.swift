@@ -191,7 +191,7 @@ struct RouterApp: App {
         NSApplication.shared.activate(ignoringOtherApps: true)
         let alert = NSAlert()
         alert.messageText = AppBrand.name
-        alert.informativeText = "点击菜单栏中的箭头图标可切换路由；选择“EZ Switch 面板…”可管理模型、供应商和服务端口。"
+        alert.informativeText = "点击菜单栏中的箭头图标可切换路由；选择“EZ Switch 面板…”可管理模型、供应商和核心端口。"
         alert.addButton(withTitle: "好")
         alert.runModal()
     }
@@ -220,13 +220,15 @@ private struct PanelScene: Scene {
 private struct MenuBarLabel: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject private var updater = UpdateChecker.shared
+    @ObservedObject private var preferences = CorePreferences.shared
 
     var body: some View {
         let failed = store.serverError != nil
         let running = store.runningPort != nil
         let version = updater.availableRelease?.version
         Image(systemName: MenuPresentation.statusSymbol(failed: failed, running: running, updateAvailable: version != nil))
-            .accessibilityLabel(MenuPresentation.accessibilityLabel(failed: failed, running: running, updateVersion: version))
+            .accessibilityLabel(MenuPresentation.accessibilityLabel(
+                failed: failed, running: running, updateVersion: version, mode: preferences.mode))
     }
 }
 
@@ -246,12 +248,21 @@ enum MenuPresentation {
         return updateAvailable ? "arrow.down.circle" : "arrow.triangle.branch"
     }
 
-    static func statusText(failed: Bool, running: Bool) -> String {
-        failed ? "启动失败" : running ? "服务运行中" : "服务未运行"
+    /// 与设置页核心卡片同一套用语：本机托管“运行中 / 未运行”，连接已有“已连接 / 未连接”，
+    /// 异常单独为“启动失败”，不与正常的未运行混用。
+    static func statusText(failed: Bool, running: Bool, mode: CoreMode = .local) -> String {
+        if failed { return "启动失败" }
+        switch (mode, running) {
+        case (.local, true): return "运行中"
+        case (.local, false): return "未运行"
+        case (.connect, true): return "已连接"
+        case (.connect, false): return "未连接"
+        }
     }
 
-    static func accessibilityLabel(failed: Bool, running: Bool, updateVersion: String?) -> String {
-        var label = "\(AppBrand.name)，\(statusText(failed: failed, running: running))"
+    static func accessibilityLabel(failed: Bool, running: Bool, updateVersion: String?,
+                                   mode: CoreMode = .local) -> String {
+        var label = "\(AppBrand.name)，\(statusText(failed: failed, running: running, mode: mode))"
         if let updateVersion { label += "，新版本 \(updateVersion) 可用" }
         return label
     }
@@ -320,11 +331,13 @@ enum MenuPresentation {
 struct PanelMenuButton: View {
     let running: Bool
     let failed: Bool
+    var mode: CoreMode = .local
     let action: () -> Void
 
-    private var status: String { MenuPresentation.statusText(failed: failed, running: running) }
+    private var status: String { MenuPresentation.statusText(failed: failed, running: running, mode: mode) }
     private var panelTitle: Text {
-        var indicator = AttributedString(failed ? "启动失败" : running ? "•" : "未运行")
+        // 正常运行只显示圆点；未运行 / 未连接 / 失败直接写出状态文字。
+        var indicator = AttributedString(running && !failed ? "•" : status)
         indicator.foregroundColor = failed ? .red : running ? .green : .secondary
         return Text("EZ Switch 面板…  ") + Text(indicator)
     }
@@ -341,11 +354,13 @@ struct PanelMenuButton: View {
 struct MenuView: View {
     @ObservedObject var store: ConfigStore
     @ObservedObject private var updater = UpdateChecker.shared
+    @ObservedObject private var preferences = CorePreferences.shared
 
     /// 三组：面板入口与状态提示 → 路由 → 退出。顶层可点项都带同一套单色符号，
     /// 文本列因此对齐；长名称截断，全称放进提示。
     var body: some View {
-        PanelMenuButton(running: store.runningPort != nil, failed: store.serverError != nil) {
+        PanelMenuButton(running: store.runningPort != nil, failed: store.serverError != nil,
+                        mode: preferences.mode) {
             AppWindowCoordinator.shared.showSettings(store: store)
         }
         if let error = store.serverError {

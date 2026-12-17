@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// 核心状态图标：语义色 10% 底座 + 同色符号；进行中显示原生进度圈。
-/// 设置卡片与离线等待页共用，状态只靠图标形状与语义色表达。
+/// 设置卡片与离线等待页共用，状态只靠图标形状与语义色表达：
+/// 绿色 = 运行中 / 已连接，中性灰 = 正常未运行 / 未连接，红色三角 = 异常。
 struct CoreStatusGlyph: View {
     let tone: CoreStatusPresentation.Tone
     var size: CGFloat = 40
@@ -9,8 +10,8 @@ struct CoreStatusGlyph: View {
     private var color: Color {
         switch tone {
         case .connected: return AppDesign.success
-        case .working: return Color.secondary
-        case .offline: return AppDesign.warning
+        case .working, .offline: return Color.secondary
+        case .failed: return AppDesign.danger
         }
     }
 
@@ -25,6 +26,10 @@ struct CoreStatusGlyph: View {
                     .foregroundStyle(color)
             case .offline:
                 Image(systemName: "network.slash")
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(color)
+            case .failed:
+                Image(systemName: "exclamationmark.triangle.fill")
                     .font(.system(size: size * 0.42, weight: .medium))
                     .foregroundStyle(color)
             }
@@ -105,11 +110,11 @@ enum CoreSettingsCommands {
 /// 通用设置里的“核心”卡片内容，放进 `PaneGroup("核心") { … }` 使用。
 struct CoreSettingsCard: View {
     /// 卡片下方的脚注，由放置分组的页面传给 `PaneGroup(footer:)`。
-    static let accessNote = "本机账户和程序可管理配置与用量。仅托管账户可停止或重启核心。"
+    static let accessSummary = "本机账户和程序可管理配置与用量。"
+    static let accessNote = accessSummary + "仅托管账户可停止或重启核心。"
 
     /// 接入工具使用、可复制的核心地址。
     let endpointURL: String
-    let appVersion: String
     /// 1.x 保存的本机端口，仅在用户尚未选择模式时一次性沿用。
     let legacyPort: Int
 
@@ -126,7 +131,8 @@ struct CoreSettingsCard: View {
             mode: preferences.mode,
             connected: session.connected,
             busy: session.busy,
-            message: session.message
+            message: session.message,
+            failed: CoreStatusPresentation.failed(in: session.state)
         )
     }
 
@@ -174,7 +180,7 @@ struct CoreSettingsCard: View {
                 if let detail = status.detail {
                     Text(detail)
                         .font(.caption)
-                        .foregroundStyle(status.tone == .offline ? AppDesign.warning : Color.secondary)
+                        .foregroundStyle(status.tone == .failed ? AppDesign.danger : Color.secondary)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
                 }
@@ -195,15 +201,14 @@ struct CoreSettingsCard: View {
         .panePadding(vertical: 14)
     }
 
-    /// 应用版本、核心版本与（连接后的）进行中请求并排，数值等宽、未知值变灰。
+    /// 核心版本与（连接后的）进行中请求并排，数值等宽、未知值变灰。
+    /// 应用版本只在“应用”分组的更新区显示一次，这里不再重复。
     private var versionRow: some View {
         HStack(spacing: 0) {
-            PaneValueCell(title: "应用版本", value: appVersion)
-            Divider().frame(height: 28)
             PaneValueCell(title: "核心版本", value: CoreVersionText.core(session.version))
             if session.connected {
                 Divider().frame(height: 28)
-                PaneValueCell(title: "进行中", value: String(session.activeCount))
+                PaneValueCell(title: "进行中请求", value: String(session.activeCount))
             }
         }
         .padding(.vertical, 12)
@@ -232,19 +237,20 @@ struct CoreSettingsCard: View {
         .background(AppDesign.warning.opacity(0.06))
     }
 
+    /// 重启 / 更新 / 重新连接靠左；停止核心是破坏性操作，红色并单独放在最右。
     private var actionRow: some View {
-        HStack(spacing: 10) {
-            ForEach(CoreSettingsPolicy.actions(for: preferences.mode), id: \.self) { action in
-                Button(role: action == .stop ? .destructive : nil) {
-                    request(action)
-                } label: {
-                    Label(action.title, systemImage: action.systemImage)
-                }
+        let actions = CoreSettingsPolicy.actions(for: preferences.mode)
+        return HStack(spacing: 10) {
+            ForEach(actions.filter { !CoreSettingsPolicy.isDestructive($0) }, id: \.self) { action in
+                actionButton(action)
             }
             if session.busy {
                 ProgressView().controlSize(.small)
             }
-            Spacer(minLength: 0)
+            Spacer(minLength: 12)
+            ForEach(actions.filter { CoreSettingsPolicy.isDestructive($0) }, id: \.self) { action in
+                actionButton(action)
+            }
         }
         .panePadding(vertical: 12)
         .disabled(session.busy)
@@ -263,6 +269,24 @@ struct CoreSettingsCard: View {
         } message: {
             if let action = pendingAction {
                 Text(CoreSettingsPolicy.confirmationMessage(for: action, activeCount: session.activeCount))
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func actionButton(_ action: CoreSettingsAction) -> some View {
+        if CoreSettingsPolicy.isDestructive(action) {
+            Button(role: .destructive) {
+                request(action)
+            } label: {
+                Label(action.title, systemImage: action.systemImage)
+                    .foregroundStyle(AppDesign.danger)
+            }
+        } else {
+            Button {
+                request(action)
+            } label: {
+                Label(action.title, systemImage: action.systemImage)
             }
         }
     }

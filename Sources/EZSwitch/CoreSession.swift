@@ -638,7 +638,7 @@ final class CoreSession: ObservableObject {
         busy = false
         state = .disconnected(reason: reason, retryIn: delay)
         let seconds = max(1, Int(delay.rounded(.up)))
-        message = "\(wasConnected ? "连接已断开" : "无法连接核心")：\(reason)；约 \(seconds) 秒后重试"
+        message = "\(wasConnected ? "连接已断开" : "无法连接核心")：\(reason)；约 \(seconds) 秒后自动重连"
         Log.shared.log("core session: \(wasConnected ? "disconnected" : "connect failed") — \(reason)")
         if wasConnected { emit(.disconnected(reason)) }
     }

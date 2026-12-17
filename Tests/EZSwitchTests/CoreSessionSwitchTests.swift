@@ -214,6 +214,9 @@ struct CoreSessionSwitchTests {
         h.session.select(mode: .connect, port: 39001)
 
         #expect(await eventually { h.session.credentialsMissing && !h.session.busy })
+        // 自动重连用语统一，并且会话处于“失败”而非已停止。
+        #expect(h.session.message.contains("秒后自动重连"))
+        #expect(CoreStatusPresentation.failed(in: h.session.state))
         let stage = CoreFirstRunGuide.stage(
             hasChosenMode: false, probeStarted: true, connected: false, busy: false, version: "",
             credentialsMissing: h.session.credentialsMissing)
