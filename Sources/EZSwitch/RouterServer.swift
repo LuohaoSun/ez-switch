@@ -325,7 +325,7 @@ enum RequestProcessor {
         let fake = route.fake
         let compatible = route.candidates
         guard !compatible.isEmpty else {
-            // 未绑定任何远端，或候选都不支持该入站协议（含选中转换但 Chat 不可用 → 直接无效）。
+            // 未绑定任何远端，或候选都不支持该入站协议。
             let unbound = fake.orderedRemoteIDs.isEmpty
             let message = unbound
                 ? "model '\(fake.fakeModelID)' has no usable remote (bind one via menu bar)"
@@ -364,7 +364,6 @@ enum RequestProcessor {
         activity.start(at: requestStarted)
         var headWritten = false
         var selected: (remote: RemoteModel, upstream: UpstreamResponse)?
-        var selectedAdapter: ProtocolAdapter = .passthrough
         var selectedAttempt = 0
         var selectedStarted = requestStarted
         var lastError: Error?
@@ -376,7 +375,6 @@ enum RequestProcessor {
         for (index, candidate) in compatible.enumerated() {
             let remote = candidate.remote
             let adapter = candidate.adapter
-            let upstreamEndpoint: EndpointKind = adapter == .chatToResponses ? .chat : endpoint
             if let pending = pendingFallback {
                 pendingFallback = nil
                 // 连接已取消/断开就不再启动下一个候选，也不通知。
@@ -396,12 +394,12 @@ enum RequestProcessor {
             }
             let attempt = index + 1
             let attemptStarted = Date()
-            // 单调起点在建请求之前捕获：TTFT 覆盖连接/建包/桥接准备，且不会
+            // 单调起点在建请求之前捕获：TTFT 覆盖连接/建包准备，且不会
             // 因上游 body 被 URLSession 后台预读而失真。
             let attemptStartMonotonic = DispatchTime.now()
-            let onOutput = activity.startAttempt(attempt: attempt, remote: remote, upstreamEndpoint: upstreamEndpoint,
+            let onOutput = activity.startAttempt(attempt: attempt, remote: remote, upstreamEndpoint: endpoint,
                                                  at: attemptStarted, monotonicStart: attemptStartMonotonic)
-            let endpointBaseURL = remote.endpointSetting(for: upstreamEndpoint).baseURL
+            let endpointBaseURL = remote.endpointSetting(for: endpoint).baseURL
             Log.shared.log("[\(endpoint.rawValue)] \(head.method) \(path) model=\(fake.fakeModelID) → \(remote.name) \(hostOf(endpointBaseURL))/\(remote.model)")
             do {
                 let upstream = try await Forwarder.makeRequest(clientHead: head, body: bodyData,
@@ -449,13 +447,12 @@ enum RequestProcessor {
                     continue
                 }
                 selected = (remote, upstream)
-                selectedAdapter = adapter
                 selectedAttempt = attempt
                 selectedStarted = attemptStarted
                 break
             } catch {
                 lastError = error
-                // 请求本身在发往上游前就被拒绝（Responses 转换 / 连接器适配）：没有
+                // 请求本身在发往上游前就被拒绝（连接器适配）：没有
                 // HTTP attempt，不算可计费，直接返回客户端错误，不回退。
                 if isClientError(error) {
                     activity.finishAttempt(attempt: attempt, outcome: .clientError, statusCode: nil,
@@ -530,8 +527,7 @@ enum RequestProcessor {
         let isSSE = (upstream.response.value(forHTTPHeaderField: "content-type") ?? "")
             .lowercased().contains("text/event-stream")
         let isSuccess = (200..<300).contains(upstream.response.statusCode)
-        let converting = selectedAdapter == .chatToResponses
-        let reorderer: SSEReorderer? = (endpoint == .responses && isSuccess && isSSE && !converting) ? SSEReorderer() : nil
+        let reorderer: SSEReorderer? = (endpoint == .responses && isSuccess && isSSE) ? SSEReorderer() : nil
 
         func write(_ chunk: ByteBuffer) async throws -> Int {
             guard let reorderer else {
@@ -655,12 +651,9 @@ enum RequestProcessor {
     }
 
     /// 请求级客户端错误：请求体本身不被适配器接受，应在发往上游前返回 400 且不回退。
-    /// 连接器适配器以 `ClientRequestFailure.clientError` 标记这一语义；Responses 转换器
-    /// 的 `ResponseTranslationError` 同样以 `clientError` 标记（它不是本类型族成员，
-    /// 故专门判断）。
+    /// 连接器适配器以 `ClientRequestFailure.clientError` 标记这一语义。
     private static func isClientError(_ error: Error?) -> Bool {
         if let failure = error as? any ClientRequestFailure { return failure.clientError }
-        if let error = error as? ResponseTranslationError { return error.clientError }
         return false
     }
 

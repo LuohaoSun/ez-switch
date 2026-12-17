@@ -12,7 +12,7 @@
 - **推理 tokens**：输出的细分，仅在上游提供时记录，不重复计入总量。Gemini 的 `thoughtsTokenCount` 是输出的一部分，同时作为推理子项单独记录。
 - **覆盖率**：输入、输出均已获得的上游尝试数占全部尝试的比例。显示的 token 合计是已获得的部分，存在未知用量时不代表全部实际消耗。
 
-流式事件中的累计用量取最新有效值，不逐条相加。Gemini 的输入／输出分量（prompt、tool-use prompt、candidates、thoughts）各自独立保留上次有效值：后续累计快照省略已上报的可选分量时不会把它从合计里丢掉，只有显式 `0` 才重置，无效值不覆盖，从未上报的可选分量按 0 计入其所属合计。Chat Completions、Responses、Messages、原生 Gemini（`generateContent` 与 `streamGenerateContent`）的流式和普通 JSON 响应分别适配。Gemini 非 SSE 的 `streamGenerateContent` 会在完整的有界缓冲内按 JSON 数组解析，取最后一个累计快照；`:countTokens` 返回的 `totalTokens` 只是输入预估，不计入生成用量，也不进性能样本。协议转换保留原始上游的用量，不能把转换器补出的零当作真实 usage。Chat 流式请求未指定 `stream_options.include_usage` 时会补为 `true`，显式值（包括 `false`）保留；供应商不支持该选项时仍按原有规则返回错误，不额外重试。DeepSeek 的 `prompt_cache_hit_tokens` 也可用于缓存命中统计。Gemini 仅在能确定一侧、另一侧缺失时才用权威 `totalTokenCount` 推导缺失的一侧，绝不产生负数，也不覆盖已确定的字段；无法解析的用量保持未知。
+流式事件中的累计用量取最新有效值，不逐条相加。Gemini 的输入／输出分量（prompt、tool-use prompt、candidates、thoughts）各自独立保留上次有效值：后续累计快照省略已上报的可选分量时不会把它从合计里丢掉，只有显式 `0` 才重置，无效值不覆盖，从未上报的可选分量按 0 计入其所属合计。Chat Completions、Responses、Messages、原生 Gemini（`generateContent` 与 `streamGenerateContent`）的流式和普通 JSON 响应分别适配。Gemini 非 SSE 的 `streamGenerateContent` 会在完整的有界缓冲内按 JSON 数组解析，取最后一个累计快照；`:countTokens` 返回的 `totalTokens` 只是输入预估，不计入生成用量，也不进性能样本。Chat 流式请求未指定 `stream_options.include_usage` 时会补为 `true`，显式值（包括 `false`）保留；供应商不支持该选项时仍按原有规则返回错误，不额外重试。DeepSeek 的 `prompt_cache_hit_tokens` 也可用于缓存命中统计。Gemini 仅在能确定一侧、另一侧缺失时才用权威 `totalTokenCount` 推导缺失的一侧，绝不产生负数，也不覆盖已确定的字段；无法解析的用量保持未知。
 
 解析器限制单个 SSE 事件为 1 MiB、非流式响应缓冲为 16 MiB，超过限制的用量可能显示未知，但不会因此截断客户端响应。数据库无法写入期间的记录可能丢失，恢复后继续记录，不追补缺失历史。
 
@@ -33,7 +33,7 @@ CSV 导出保留所选时间范围内的逐次上游尝试记录。缓存和推�
 | 阶段 | 起止与范围 | CSV 列 |
 | --- | --- | --- |
 | 前序等待 | 路由开始到本次尝试开始，包含之前的尝试与回退。仅在总览和路由分组中计入 | `requestTTFTMS` 减 `ttftMS` |
-| 准备与调度 | 从开始准备本次请求到开始发送，扣除建连。包含构建请求、协议转换和连接池等待 | `preparationMS` |
+| 准备与调度 | 从开始准备本次请求到开始发送，扣除建连。包含构建请求和连接池等待 | `preparationMS` |
 | 建连 | DNS 解析和新建连接（含 TLS）的时间，重叠部分只算一次。复用连接时为 0 | `connectionMS` |
 | 上传 | URLSession 开始发送请求到发送结束，包含请求头和请求体 | `uploadMS` |
 | 等首响应 | 发送结束到收到上游首字节，包含网络往返、网关等待和上游处理 | `responseWaitMS` |
@@ -72,7 +72,7 @@ ezs usage --performance --group route --json
 
 `--performance` 报告流式请求的**首输出延迟（TTFT）**与**输出速率（TPS）**，用于比较实际使用表现，不是供应商计费或模型内部解码速率的度量。
 
-- **测量范围**：原生 Responses、Chat Completions、Anthropic Messages、原生 Gemini SSE，以及经桥接转换的路由，均按**原始上游响应**测量；协议转换补出的事件不参与统计。
+- **测量范围**：原生 Responses、Chat Completions、Anthropic Messages、原生 Gemini SSE 均按**原始上游响应**测量。
 - **TTFT**：从开始准备该次上游请求到收到**首个非空正文、推理或工具参数片段**的毫秒数。心跳、仅含角色或生命周期信息的事件不计入。Gemini 按 `candidates[].content.parts[]` 判定：非空 `text`（含 `thought: true` 的思考文本）、非空名称的 `functionCall`（零参数工具可省略 `args` 或传 `{}`）、以及有效的 `inlineData` 多模态结果都算有效输出；仅 `thoughtSignature`、空 part、`safetyRatings`／`finishReason`／`role` 或仅用量事件不计入。流式片段可能包含多个 token，无法据此还原模型内部的首 token 生成时刻。
 - **Gemini 非 SSE 流**：`streamGenerateContent` 不带 `alt=sse` 时返回 JSON 数组，需要完整响应体才能解析，**不产生任何性能样本**（不显示 TTFT／TPS），但用量仍按完整有界缓冲提取。需要性能统计时应使用 SSE 入口。
 - **TPS**：输出计数使用上游报告的输出 token，可能包含思考 token。分母计入首输出等待与生成时间（覆盖从请求进入到响应体正常结束的整个响应期），按总 token ÷ 总时间汇总。上游缓冲和网络传输会影响观测值，无法据此还原模型内部解码速度。应用内性能页另展示「不含 TTFT」的平均 TPS（分母只算首分片到响应结束的生成时间），仅作对照；攒批一次性下发的上游会低估生成时长、让该值偏高。

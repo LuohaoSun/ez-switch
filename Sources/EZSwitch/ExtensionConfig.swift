@@ -1,11 +1,9 @@
 import Foundation
 
-/// 一次上游请求的协议适配方式：原样透传，把入站 Responses 转成 Chat Completions，
-/// 或交给某个扩展连接器（按 `RemoteSource` 身份）转发。
-/// 只从路由配置快照解析一次，之后该请求内所有 URL / 鉴权 / 转换 / 用量 / 重排判断复用。
+/// 一次上游请求的适配方式：原生协议原样透传，或交给某个扩展连接器（按 `RemoteSource` 身份）转发。
+/// 只从路由配置快照解析一次，之后该请求内所有 URL / 鉴权 / 用量 / 重排判断复用。
 enum ProtocolAdapter: Equatable, Sendable {
     case passthrough
-    case chatToResponses
     /// 经宿主侧扩展连接器转发；连接器身份即远端来源，不承载凭据。
     case connector(RemoteSource)
 }
@@ -78,42 +76,6 @@ extension ExtensionJSONValue {
     var objectValue: [String: ExtensionJSONValue]? {
         if case .object(let value) = self { return value }
         return nil
-    }
-}
-
-/// Chat Completions → Responses 转换扩展。
-///
-/// 供应商当前没有独立 UUID，按供应商 **name** 作为身份键。关闭 `enabled` 不清除
-/// `providerNames`；该扩展不改动任何 native 配置。存量旧 `responsesTransport`
-/// 只在首次加载（缺 extensions 字段）时迁移一次。
-struct ChatToResponsesSettings: Codable, Equatable {
-    var enabled: Bool = false
-    var providerNames: Set<String> = []
-
-    init(enabled: Bool = false, providerNames: Set<String> = []) {
-        self.enabled = enabled
-        self.providerNames = providerNames
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case enabled, providerNames
-    }
-
-    init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        enabled = try c.decodeIfPresent(Bool.self, forKey: .enabled) ?? false
-        providerNames = try c.decodeIfPresent(Set<String>.self, forKey: .providerNames) ?? []
-    }
-
-    /// 排序后写出，避免集合哈希序导致持久化输出抖动。
-    func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(enabled, forKey: .enabled)
-        try c.encode(providerNames.sorted(), forKey: .providerNames)
-    }
-
-    func covers(provider: String) -> Bool {
-        enabled && providerNames.contains(provider)
     }
 }
 
@@ -209,20 +171,14 @@ struct ConnectorSettings: Codable, Equatable {
     }
 }
 
-/// 扩展配置。`chatToResponses` 有强类型；其余顶层键（连接器设置与任何未知扩展）
-/// 一律以原始 JSON 保留，读写都不丢数据、不因未知结构报错。
+/// 扩展配置。全部顶层键（连接器设置与任何未知扩展）一律以原始 JSON 保留，
+/// 读写都不丢数据、不因未知结构报错。主干不解释任何协议转换键：已退役的旧键
+/// （例如曾经的 `chatToResponses`）与其它未识别键一样只做原样往返，不产生任何路由效果。
 struct ExtensionSettings: Codable, Equatable {
-    var chatToResponses: ChatToResponsesSettings
-    /// 除 `chatToResponses` 外的全部顶层键，原样保留。
-    private var otherExtensions: [String: ExtensionJSONValue]
+    private var entries: [String: ExtensionJSONValue]
 
-    init(chatToResponses: ChatToResponsesSettings = ChatToResponsesSettings()) {
-        self.chatToResponses = chatToResponses
-        self.otherExtensions = [:]
-    }
-
-    private enum CodingKeys: String, CodingKey {
-        case chatToResponses
+    init() {
+        self.entries = [:]
     }
 
     private struct DynamicKey: CodingKey {
@@ -233,23 +189,17 @@ struct ExtensionSettings: Codable, Equatable {
     }
 
     init(from decoder: Decoder) throws {
-        let c = try decoder.container(keyedBy: CodingKeys.self)
-        chatToResponses = try c.decodeIfPresent(ChatToResponsesSettings.self, forKey: .chatToResponses)
-            ?? ChatToResponsesSettings()
         let dynamic = try decoder.container(keyedBy: DynamicKey.self)
         var bag: [String: ExtensionJSONValue] = [:]
-        for key in dynamic.allKeys where key.stringValue != CodingKeys.chatToResponses.stringValue {
+        for key in dynamic.allKeys {
             bag[key.stringValue] = try dynamic.decode(ExtensionJSONValue.self, forKey: key)
         }
-        otherExtensions = bag
+        entries = bag
     }
 
     func encode(to encoder: Encoder) throws {
-        var c = encoder.container(keyedBy: CodingKeys.self)
-        try c.encode(chatToResponses, forKey: .chatToResponses)
-        guard !otherExtensions.isEmpty else { return }
         var dynamic = encoder.container(keyedBy: DynamicKey.self)
-        for (key, value) in otherExtensions {
+        for (key, value) in entries {
             guard let codingKey = DynamicKey(stringValue: key) else { continue }
             try dynamic.encode(value, forKey: codingKey)
         }
@@ -257,7 +207,7 @@ struct ExtensionSettings: Codable, Equatable {
 
     /// 读取某个连接器键的设置；缺失或不是对象时返回默认值，原值仍留在 bag 中不被丢弃。
     func connectorSettings(for key: String) -> ConnectorSettings {
-        guard let value = otherExtensions[key],
+        guard let value = entries[key],
               value.objectValue != nil,
               let settings = try? value.decode(ConnectorSettings.self) else {
             return ConnectorSettings()
@@ -272,43 +222,36 @@ struct ExtensionSettings: Codable, Equatable {
             Log.shared.log("extension \(key): 连接器设置无法编码，保留原值不覆盖")
             return
         }
-        otherExtensions[key] = value
+        entries[key] = value
     }
 
     func extensionValue(for key: String) -> ExtensionJSONValue? {
-        otherExtensions[key]
+        entries[key]
     }
 
     mutating func setExtensionValue(_ value: ExtensionJSONValue?, for key: String) {
-        guard key != CodingKeys.chatToResponses.rawValue else { return }
-        otherExtensions[key] = value
+        entries[key] = value
     }
 
-    /// 全部非 `chatToResponses` 顶层键（测试/诊断用；不暴露可变内容）。
-    var extensionKeys: [String] { otherExtensions.keys.sorted() }
+    /// 全部顶层扩展键（测试/诊断用；不暴露可变内容）。
+    var extensionKeys: [String] { entries.keys.sorted() }
 }
 
 extension ExtensionSettings {
-    /// 适配身份只由 `source` 决定：主干原生 HTTP（`.api`）才可能透传或做转换；
+    /// 适配身份只由 `source` 决定：主干原生 HTTP（`.api`）原样透传；
     /// 任何非 `.api` 来源恒为 `.connector(source)`，即便该来源尚未注册，绝不回退 native。
     func adapter(for remote: RemoteModel, endpoint: EndpointKind) -> ProtocolAdapter {
-        if !remote.source.isAPI { return .connector(remote.source) }
-        guard endpoint == .responses else { return .passthrough }
-        return chatToResponses.covers(provider: splitProviderModel(remote.name).provider)
-            ? .chatToResponses : .passthrough
+        remote.source.isAPI ? .passthrough : .connector(remote.source)
     }
 
-    /// 配置层面的可用性（不含运行时连接就绪，后者由 Router 把关）。连接器来源需由
-    /// 传入 registry 注册且已开启并绑定；两类覆盖不满足时都不可用，绝不回退 native。
+    /// 配置层面的可用性（不含运行时连接就绪，后者由 Router 把关）。原生来源只看其
+    /// native 协议开关；连接器来源需由传入 registry 注册且已开启并绑定，不满足时不可用，
+    /// 绝不回退 native。
     func supports(_ endpoint: EndpointKind, remote: RemoteModel,
                   registry: ExtensionRegistry = .builtIn) -> Bool {
         switch adapter(for: remote, endpoint: endpoint) {
         case .passthrough:
             return remote.supports(endpoint)
-        case .chatToResponses:
-            let chat = remote.apiEndpoints.chat
-            let url = ConfigStore.normalizeBaseURL(chat.baseURL)
-            return chat.enabled && !url.isEmpty && ConfigStore.isValidHTTPURL(url)
         case .connector:
             return registry.supports(endpoint, remote: remote, settings: self)
         }

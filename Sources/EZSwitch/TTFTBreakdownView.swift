@@ -24,7 +24,7 @@ struct TTFTBreakdownView: View {
         }
         parts.append(contentsOf: [
             Stage(title: "准备与调度", ms: timing.preparationMS, color: .secondary,
-                  help: "发出请求前除建连以外的时间，包括组装请求、协议转换和等待连接可用。"),
+                  help: "发出请求前除建连以外的时间，包括组装请求和等待连接可用。"),
             Stage(title: "建连", ms: timing.connectionMS, color: AppDesign.chartInput.opacity(0.55),
                   help: "DNS 解析和新建连接（含 TLS）的耗时。复用已有连接时为 0。"),
             Stage(title: "上传", ms: timing.uploadMS, color: AppDesign.chartInput,

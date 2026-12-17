@@ -92,9 +92,9 @@ http://127.0.0.1:8788
 
 原生 Gemini 的模型 ID 写在请求路径里：本机请求 `POST http://127.0.0.1:8788/v1beta/models/main:generateContent` 会按路径中的 `main` 选路，再替换为远端模型 ID。Gemini 的原生 Base URL 填完整版本前缀（预设为 `https://generativelanguage.googleapis.com/v1beta`），路由器追加 `/models/{model}:{操作}`。正文保持 Gemini 原生格式，上游认证使用配置中的 `x-goog-api-key`，客户端查询参数里的 `key` 不会转发。流式请求保留客户端选择的 SSE 或 JSON 数组格式；JSON 数组可提取最终用量，但不提供流式 TTFT/TPS。`countTokens` 的预估结果不计实际消耗、不改变生成请求的运行时首选。暂不提供 Vertex AI OAuth、文件／缓存资源管理、Live API 或 Gemini 跨协议翻译。
 
-若上游只提供 Chat Completions，可在侧栏“扩展”页开启内置的 **Chat → Responses** 转换，并按供应商勾选（顶部的扩展总开关 + 供应商名单；按供应商生效，不对单个模型单独设置）。开启且勾选后，Codex 仍请求本机 `/v1/responses`，应用用内置转换器生成 Chat 请求并把响应转回 Responses：转换复用该供应商已配置的 Chat Completions 地址与凭据，不改写原生地址、凭据或协议开关；未开启或未勾选的供应商保持原生 Responses 转发。该模式要求客户端发送完整历史，明确拒绝 `previous_response_id`、`conversation` 和远程压缩，转换并非无损。详见[扩展说明](Docs/extensions.md)。
+EZ Switch 不做 Chat Completions 与 Responses 之间的转换：`/v1/responses` 只会转发到已启用 Responses 的原生地址，Codex 需要使用提供原生 Responses 的上游。旧版的 Chat → Responses 转换及其配置（`responsesTransport`、`extensions.chatToResponses`）已移除；旧配置仍可正常读取，这些键不再生效。详见[扩展说明](Docs/extensions.md)。
 
-「扩展」页还提供 **出站代理**：一个总开关与两份勾选名单——**原生供应商**（按名）与**已注册连接器**（按来源）。被勾选的来源**跟随 macOS 系统代理**（含 PAC 与例外列表；系统代理未开启时自动直连），不再需要手填代理地址；总开关关闭或来源未勾选即**严格直连**（绕开系统代理）。代理失败只让当前候选失败并走现有自动回退，**不偷偷直连**。该策略对推理、模型目录与 Chat → Responses 一致；连接器自带的上游出站（含 OAuth 与令牌刷新，若有）同样按其出站。连接器自带的本地通道恒为直连；被勾选来源若上游本身是本机回环（`127.0.0.1`），是否经代理由 macOS 例外列表决定（多数系统默认绕过 localhost），应用不再额外拒绝。系统代理若要求账号密码，请求会失败并如实报错。修改开关或名单会重启受影响的连接器组件、可能中断进行中的工具会话。目前没有内置连接器，名单里实际列出的只有原生供应商；连接器来源选择能力保留给将来注册的扩展。详见[扩展说明](Docs/extensions.md)。
+「扩展」页还提供 **出站代理**：一个总开关与两份勾选名单——**原生供应商**（按名）与**已注册连接器**（按来源）。被勾选的来源**跟随 macOS 系统代理**（含 PAC 与例外列表；系统代理未开启时自动直连），不再需要手填代理地址；总开关关闭或来源未勾选即**严格直连**（绕开系统代理）。代理失败只让当前候选失败并走现有自动回退，**不偷偷直连**。该策略对推理与模型目录一致；连接器自带的上游出站（含 OAuth 与令牌刷新，若有）同样按其出站。连接器自带的本地通道恒为直连；被勾选来源若上游本身是本机回环（`127.0.0.1`），是否经代理由 macOS 例外列表决定（多数系统默认绕过 localhost），应用不再额外拒绝。系统代理若要求账号密码，请求会失败并如实报错。修改开关或名单会重启受影响的连接器组件、可能中断进行中的工具会话。目前没有内置连接器，名单里实际列出的只有原生供应商；连接器来源选择能力保留给将来注册的扩展。详见[扩展说明](Docs/extensions.md)。
 
 ## 命令行入口 ezs
 
@@ -125,11 +125,11 @@ ezs usage --performance
 - 服务只监听本机，不提供远程访问和鉴权。
 - 修改端口后需要重启应用。
 - 每条路由有独立的有序候选列表，按可回退的上游失败顺序尝试；不做负载均衡。回退覆盖所有非 2xx 响应与连接失败，远端侧失败会让该上游冷却 60 秒（有 `Retry-After` 时按它，夹在 1–300 秒），请求侧 4xx 只跳过当前请求。
-- 默认按原协议转发；**Chat → Responses** 转换在“扩展”页开启总开关并按供应商勾选，按供应商生效，不对单个模型单独设置。
+- 只按原协议转发，不提供协议转换；已移除的 Chat → Responses 转换留在旧配置里的设置会被忽略。
 - 扩展随应用内置。出站代理、命令行工具和 Token 监控可分别在构建时通过 `EZSWITCH_DISABLE_PROXY=1`、`EZSWITCH_DISABLE_CLI=1`、`EZSWITCH_DISABLE_TPS=1` 排除。详见[扩展架构与移除说明](Docs/extension-architecture.md)。
 - 出站代理：被勾选的来源跟随 macOS 系统代理（含 PAC 与例外列表），系统代理关闭时自动直连；只要求 macOS 13 或以上，没有额外的代理类型限制。来源未勾选或总开关关闭即严格直连（绕开系统代理）；代理失败只让当前候选失败并走现有自动回退，不偷偷直连。连接器本地通道恒直连；系统代理若要求账号密码，请求会如实报错。修改开关或名单会重启受影响的连接器组件，可能中断进行中的工具会话。
 - 客户端请求头按端到端语义透传（含会话头、SDK 头与自定义头）；hop-by-hop 字段（含 `Connection` 声明的字段）、`Host`、`Content-Length`、`Accept-Encoding` 由本机或 URLSession 重新生成，供应商鉴权头按端点替换为配置的 API Key。供应商 `extraHeaders` 最后应用，可覆盖以上任何值。
 
 ## 许可证
 
-[MIT License](LICENSE)。Responses → Chat 转换使用 CLIProxyAPI；该组件及其它第三方依赖的来源、版本与许可声明见 [ThirdParty/README.md](ThirdParty/README.md)。
+[MIT License](LICENSE)。第三方依赖的来源、版本与许可声明见 [ThirdParty/README.md](ThirdParty/README.md)。
