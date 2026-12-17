@@ -1,25 +1,44 @@
 import SwiftUI
 
 /// 折叠卡片几何：展开高度取真实排版值，不做行数估算。
+/// 两栏卡片共用同一套外圈内缩、标题栏高度、分隔线留白与行高，左右首行才能对齐。
 /// 供应商 = 分隔线及其留白 + 原生表格真实行区净高（`tightContentHeight`）；
-/// 路由 = 分隔线及留白 + 候选表行几何（候选行 + 末尾占位行）+ 底部留白。
+/// 路由 = 分隔线及留白 + 候选表高度（`routeListHeight`）+ 底部留白。
 enum CollapsibleMetrics {
     static let separator: CGFloat = 1
+
+    /// 卡片内容相对卡片边缘的左右 / 顶部内缩：供应商卡与路由卡一致。
+    static let cardInsetX: CGFloat = 12
+    static let cardInsetTop: CGFloat = 10
+    /// 标题栏最小高度：供应商标题（品牌图标 + 两行文字）与路由标题（路由 ID + 开关）取同一高度。
+    static let headerMinHeight: CGFloat = 32
+    /// 标题文字相对卡片内容左缘的缩进 = 箭头列宽 10 + 间距 9（见 `CollapsibleCardHeader`）。
+    static let headerTitleInset: CGFloat = 19
+    /// 面板首行（标题 + 数量，供应商栏还有搜索）的固定行高：两栏第一张卡片因此同高起笔。
+    static let panelHeaderHeight: CGFloat = 28
+    /// 行高：供应商模型行与路由候选行共用。
+    static let rowHeight: CGFloat = 30
+
     static let supplierSeparatorTop: CGFloat = 6
-    static let supplierListTop: CGFloat = 10
+    static let supplierListTop: CGFloat = 6
+    /// 分隔线与列表底色相对卡片内容左右缘的缩进：与 `.inset` 表格原生选中的内缩一致，路由侧沿用。
     static let supplierSelectionInset: CGFloat = 10
+    static let listInsetX: CGFloat = CollapsibleMetrics.supplierSelectionInset
     /// 空壳供应商（尚无模型行）的提示高度：caption 两行 + 上下内边距。
     static let emptySupplierHintHeight: CGFloat = 48
 
     static let routeSeparatorTop: CGFloat = 6
-    static let routeListTop: CGFloat = 4
-    static let routeListBottom: CGFloat = 12
-    /// 与 `NativeRouteCandidateList.rowHeight` 默认值一致（工作区未覆盖行高）。
-    static let routeRowHeight: CGFloat = 34
+    static let routeListTop: CGFloat = 6
+    /// 候选表自带末尾落点区，底部不再额外留白。
+    static let routeListBottom: CGFloat = 0
+    /// 非空路由末行下方的无形落点区（表格 frame 内，不画占位）：拖动时可投放到末尾。
+    static let routeDropTail: CGFloat = 10
+    /// 与 `NativeRouteCandidateList.defaultRowHeight` 一致（工作区未覆盖行高）。
+    static let routeRowHeight: CGFloat = CollapsibleMetrics.rowHeight
 
-    static let routeSummaryTop: CGFloat = 10
+    static let routeSummaryTop: CGFloat = 2
     static let routeSummaryLine: CGFloat = 18
-    static let routeSummaryBottom: CGFloat = 12
+    static let routeSummaryBottom: CGFloat = 10
 
     /// 表格高度未量到前返回 0（首帧后回填，回填不触发动画）。
     static func supplierBodyHeight(tableHeight: CGFloat) -> CGFloat {
@@ -27,8 +46,16 @@ enum CollapsibleMetrics {
         return separator + supplierSeparatorTop + supplierListTop + tableHeight
     }
 
+    /// 候选表自身高度：空路由是一行占位提示；非空路由没有占位行，只在末行下方留一段无形落点区。
+    static func routeListHeight(candidateCount: Int,
+                                rowHeight: CGFloat = CollapsibleMetrics.routeRowHeight) -> CGFloat {
+        guard candidateCount > 0 else { return rowHeight }
+        return CGFloat(candidateCount) * rowHeight + routeDropTail
+    }
+
     static func routeBodyHeight(candidateCount: Int, rowHeight: CGFloat = CollapsibleMetrics.routeRowHeight) -> CGFloat {
-        separator + routeSeparatorTop + routeListTop + CGFloat(candidateCount + 1) * rowHeight + routeListBottom
+        separator + routeSeparatorTop + routeListTop
+            + routeListHeight(candidateCount: candidateCount, rowHeight: rowHeight) + routeListBottom
     }
 
     static var routeSummaryHeight: CGFloat { routeSummaryTop + routeSummaryLine + routeSummaryBottom }

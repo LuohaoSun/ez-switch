@@ -78,8 +78,8 @@ struct NativeSupplierModelList: NSViewRepresentable {
     /// 收起时内容不可交互：不参与键盘焦点循环，也不暴露辅助功能元素
     /// （SwiftUI 的裁剪与 `allowsHitTesting` 只作用于 SwiftUI 层，挡不住 Tab 焦点）。
     var isInteractive: Bool = true
-    /// 紧凑行高（约 系统字号 + 15）：圆角内缩选中更贴合单行文本，与右侧候选行节奏一致。
-    var rowHeight: CGFloat = 28
+    /// 行高与右侧候选行共用（`CollapsibleMetrics.rowHeight`）：两栏同一节奏，首行才能对齐。
+    var rowHeight: CGFloat = CollapsibleMetrics.rowHeight
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -983,8 +983,9 @@ final class SupplierModelCell: NSTableCellView {
             hoverFill.trailingAnchor.constraint(equalTo: trailingAnchor),
             hoverFill.topAnchor.constraint(equalTo: topAnchor),
             hoverFill.bottomAnchor.constraint(equalTo: bottomAnchor),
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            // 与右侧候选行同为 8pt：行底色 / 选中边缘到内容的距离两栏一致。
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
