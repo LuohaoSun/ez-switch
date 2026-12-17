@@ -16,7 +16,10 @@ import Foundation
 ///
 /// 接入点（详见回复说明）
 /// 1. 仅在「本机模式」创建并调用；「连接已有」模式完全不要实例化。`init` 不触碰文件系统、进程或注入闭包。
-/// 2. 构造：`CoreSupervisor(configuration: .standard(signingPolicy:), hooks: .init(healthCheck:requestShutdown:))`。
+/// 2. 构造：`CoreSupervisor(configuration: .standard(), hooks: .init(healthCheck:requestShutdown:))`。
+///    Release（ad hoc 签名）用默认的 `.bundledOnly`：只信任同 App 内置核心，拒绝本地文件与外部下载。
+///    要给 Core 指定端口等环境：`config.launchEnvironment["EZSWITCH_PORT"] = "…"`（整体替换 Core 的启动环境，
+///    默认是 `ProcessInfo.processInfo.environment`；`--version` 探测不使用它）。
 /// 3. 启动：`try await ensureRunning()`；退出：`detach()`；用户点「停止」：`stop()`；「重启」：`restart()`。
 /// 4. 更新：`updateCore(from: .bundled / .localFile(url) / .remote(package))`，返回 `CoreUpdateResult`。
 /// 5. UI 绑定：`status`（`@Published`）。
@@ -67,7 +70,7 @@ final class CoreSupervisor: ObservableObject {
         desiredRunning = true
         autoRestartAttempts = 0
         do {
-            try await transition { try await reconcile() }
+            try await transition(launching: true) { try await reconcile() }
         } catch {
             syncStatus(error: error)
             throw error
@@ -82,7 +85,7 @@ final class CoreSupervisor: ObservableObject {
         desiredRunning = true
         autoRestartAttempts = 0
         do {
-            try await transition {
+            try await transition(launching: true) {
                 if let record = await findRunningCore() { try await stopVerified(record, requestGracefully: true) }
                 try await startBestVersion()
             }
@@ -131,7 +134,7 @@ final class CoreSupervisor: ObservableObject {
     @discardableResult
     func updateCore(from source: CoreInstallSource, allowDowngrade: Bool = false) async throws -> CoreUpdateResult {
         do {
-            let result = try await transition { () async throws -> CoreUpdateResult in
+            let result = try await transition(launching: true) { () async throws -> CoreUpdateResult in
                 publish(.updating, record: currentRecord)
                 let installed = try await installLocked(source)
                 let running = await findRunningCore()
@@ -164,7 +167,7 @@ final class CoreSupervisor: ObservableObject {
         desiredRunning = true
         autoRestartAttempts = 0
         do {
-            let result = try await transition { () async throws -> CoreUpdateResult in
+            let result = try await transition(launching: true) { () async throws -> CoreUpdateResult in
                 publish(.updating, record: currentRecord)
                 return try await switchLocked(to: version)
             }
@@ -190,7 +193,10 @@ final class CoreSupervisor: ObservableObject {
 
     // MARK: - 串行化：进程内闸门 + 跨实例文件锁
 
-    private func transition<T>(_ body: () async throws -> T) async throws -> T {
+    /// `launching`：这次流程会（重新）启动 Core。启动环境不合法时在拿锁、停旧核心之前就失败，
+    /// 避免「已经停掉正在运行的核心、却因为配置错误起不来」。
+    private func transition<T>(launching: Bool = false, _ body: () async throws -> T) async throws -> T {
+        if launching { _ = try CoreProcessLauncher.encodeEnvironment(configuration.launchEnvironment) }
         await gate.acquire()
         defer { gate.release() }
         try store.prepareDirectories()
@@ -299,6 +305,8 @@ final class CoreSupervisor: ObservableObject {
         var attempted: [CoreVersion] = []
         var failures: [String] = []
         var lastError: Error?
+        /// 因完整性校验失败（哈希/签名/目录异常）而没能启动的版本：内置核心重装后可以再试一次。
+        var integrityFailed = Set<CoreVersion>()
 
         func attempt(_ version: CoreVersion) async throws -> Bool {
             attempted.append(version)
@@ -312,6 +320,7 @@ final class CoreSupervisor: ObservableObject {
                 if case .startFailed = error as? CoreSupervisorError {
                     quarantine(version, reason: describe(error))
                 }
+                if case .integrityFailure = error as? CoreSupervisorError { integrityFailed.insert(version) }
                 log("core: \(version) 启动失败，尝试回退：\(describe(error))")
                 return false
             }
@@ -324,7 +333,8 @@ final class CoreSupervisor: ObservableObject {
         if configuration.bundledCoreURL != nil {
             do {
                 let installed = try await installLocked(.bundled)
-                if !attempted.contains(installed.version), try await attempt(installed.version) { return }
+                let untried = !attempted.contains(installed.version) || integrityFailed.contains(installed.version)
+                if untried, try await attempt(installed.version) { return }
             } catch {
                 if error is CancellationError { throw error }
                 lastError = lastError ?? error
@@ -343,7 +353,8 @@ final class CoreSupervisor: ObservableObject {
 
         let pid: Int32
         do {
-            pid = try CoreProcessLauncher.spawn(executable: plan.executable, logURL: store.prepareLogFile())
+            pid = try CoreProcessLauncher.spawn(executable: plan.executable, logURL: store.prepareLogFile(),
+                                                environment: configuration.launchEnvironment)
         } catch {
             throw CoreSupervisorError.startFailed(version: version.rawValue, reason: describe(error))
         }
@@ -470,6 +481,8 @@ final class CoreSupervisor: ObservableObject {
     // MARK: - 安装 / 切换 / 清理
 
     private func installLocked(_ source: CoreInstallSource) async throws -> CoreInstalledVersion {
+        // 策略闸门：不被放行的来源（bundledOnly 下的本地文件/外部包）在碰文件、网络、执行之前就拒绝。
+        try configuration.signingPolicy.requireSourceAllowed(source.kind)
         let inUse = Set([currentRecord?.version, state.current?.version].compactMap { $0 })
         let store = self.store
         switch source {
@@ -626,7 +639,7 @@ final class CoreSupervisor: ObservableObject {
         guard desiredRunning, !Task.isCancelled else { return }
         do {
             // 重新对账：若别的前端实例已经重启了核心，这里会直接接管而不是再起一个。
-            try await transition { try await reconcile() }
+            try await transition(launching: true) { try await reconcile() }
         } catch {
             syncStatus(error: error)
         }

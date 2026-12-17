@@ -90,7 +90,8 @@ struct CoreVersion: Hashable, Comparable, Codable, CustomStringConvertible, Send
 // MARK: - 签名策略
 
 /// 谁签的核心才可以被安装/启动。所有来源都必须通过，没有「跳过校验」的开关
-/// （`developmentUnsignedBundled` 仅 DEBUG 构建且仅对随 App 内置的核心生效）。
+/// （`developmentUnsignedBundled` 仅 DEBUG 构建且仅对随 App 内置的核心生效；
+/// `bundledOnly` 不看签名者，但要求有效签名 + 只接受内置来源）。
 enum CoreSigningPolicy: Sendable, Equatable {
     /// 任意 codesign requirement 文本，例如
     /// `identifier "ezswitch-core" and anchor apple generic and certificate leaf[subject.OU] = "ABCDE12345"`。
@@ -99,6 +100,33 @@ enum CoreSigningPolicy: Sendable, Equatable {
     case sameTeamAsHost(identifier: String? = "ezswitch-core")
     /// 开发期：接受未签名/ad-hoc 的随 App 内置核心。Release 构建中恒拒绝。
     case developmentUnsignedBundled
+    /// Release（ad hoc 签名、没有 Team ID）使用：只信任「同一个 App 内置」的核心。
+    /// - 来源：只接受 `.bundled`；`.localFile` / `.remote` 在复制、下载、执行之前就被拒绝，
+    ///   已安装的非内置版本启动前同样被拒绝。
+    /// - codesign：核心必须带有效签名（ad hoc 即可），做严格完整性校验（所有架构 + strict），
+    ///   不比对签名者身份——ad hoc 没有可比对的身份，信任来自「它就在本 App 里」。
+    /// - 哈希：复制进私有目录后重新计算 SHA-256，必须与内置源文件一致；
+    ///   此后每次启动前再按 manifest 重验哈希与签名。
+    case bundledOnly
+
+    /// 该策略是否放行某个来源。`bundledOnly` 只放行内置核心，其余策略不限制来源（由签名校验把关）。
+    func permits(_ kind: CoreSourceKind) -> Bool {
+        if case .bundledOnly = self { return kind == .bundled }
+        return true
+    }
+
+    /// 来源不被策略放行时抛错。必须在触碰文件系统/网络之前调用。
+    func requireSourceAllowed(_ kind: CoreSourceKind) throws {
+        guard !permits(kind) else { return }
+        switch kind {
+        case .remote:
+            throw CoreSupervisorError.remoteRejected("bundledOnly 策略禁止外部下载")
+        case .local:
+            throw CoreSupervisorError.unsafeSource("bundledOnly 策略禁止本地文件，只接受随 App 内置的核心")
+        case .bundled:
+            return
+        }
+    }
 
     /// 把 Team ID 与可选 identifier 拼成 requirement，输入不合法就拒绝（避免 requirement 注入）。
     static func requirementText(teamID: String, identifier: String?) throws -> String {
@@ -295,6 +323,7 @@ enum CoreSupervisorError: LocalizedError, Equatable, Sendable {
     case notNewer(candidate: String, current: String)
     case rollbackFailed(attempted: String, restored: String, reason: String)
     case noInstalledCore
+    case invalidLaunchEnvironment(String)
     case io(String)
 
     var errorDescription: String? {
@@ -319,6 +348,7 @@ enum CoreSupervisorError: LocalizedError, Equatable, Sendable {
         case .rollbackFailed(let attempted, let restored, let reason):
             return "Core \(attempted) 启动失败，回退到 \(restored) 也失败：\(reason)"
         case .noInstalledCore: return "没有可用的 Core 版本。"
+        case .invalidLaunchEnvironment(let detail): return "Core 启动环境变量无效：\(detail)"
         case .io(let detail): return "Core 文件操作失败：\(detail)"
         }
     }
@@ -336,6 +366,12 @@ struct CoreSupervisorConfiguration: Sendable {
     /// 允许下载外部包的 host（小写）。空集合 = 禁用外部包。
     var allowedRemoteHosts: Set<String> = []
     var maxExecutableBytes: Int64 = 256 * 1024 * 1024
+
+    /// Core 进程的完整启动环境（整体替换，不与当前进程环境合并）。
+    /// 默认是创建配置时 `ProcessInfo.processInfo.environment` 的快照，行为与以往的「原样继承」一致；
+    /// 想改端口等就在默认值上改，例如 `config.launchEnvironment["EZSWITCH_PORT"] = "9001"`，
+    /// 或整体替换成最小环境。只作用于 Core 常驻进程；`--version` 探测永远使用独立的最小环境。
+    var launchEnvironment: [String: String] = ProcessInfo.processInfo.environment
 
     var startupTimeout: TimeInterval = 20
     var pollInterval: TimeInterval = 0.2
@@ -369,8 +405,10 @@ struct CoreSupervisorConfiguration: Sendable {
     }
 
     /// 生产默认值：`~/Library/Application Support/EZSwitch/Core`，内置核心取自 `Bundle.main`。
+    /// 默认策略 `.bundledOnly`（Release 是 ad hoc 签名，只信任同 App 内置核心）。
     /// 只做路径计算，不创建任何目录。
-    static func standard(signingPolicy: CoreSigningPolicy, bundle: Bundle = .main) -> CoreSupervisorConfiguration {
+    static func standard(signingPolicy: CoreSigningPolicy = .bundledOnly,
+                         bundle: Bundle = .main) -> CoreSupervisorConfiguration {
         let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
             ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
         return CoreSupervisorConfiguration(

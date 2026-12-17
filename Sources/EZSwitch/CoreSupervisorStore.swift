@@ -69,10 +69,13 @@ final class CoreSupervisorStore: Sendable {
     private let policy: CoreSigningPolicy
     private let probeTimeout: TimeInterval
     private let maxBytes: Int64
+    private let copier: @Sendable (URL, URL) throws -> Void
 
     private static let maxLogBytes = 5 * 1024 * 1024
 
-    init(configuration: CoreSupervisorConfiguration, verifier: CoreCodeVerifying) {
+    /// `copier` 只给测试注入「复制出错/被篡改」用；生产永远是 `FileManager.copyItem`。
+    init(configuration: CoreSupervisorConfiguration, verifier: CoreCodeVerifying,
+         copier: @escaping @Sendable (URL, URL) throws -> Void = { try FileManager.default.copyItem(at: $0, to: $1) }) {
         rawRoot = configuration.rootDirectory
         paths = CoreSupervisorPaths(root: configuration.rootDirectory)
         executableName = configuration.executableName
@@ -80,6 +83,7 @@ final class CoreSupervisorStore: Sendable {
         probeTimeout = configuration.versionProbeTimeout
         maxBytes = configuration.maxExecutableBytes
         self.verifier = verifier
+        self.copier = copier
     }
 
     // MARK: 目录与锁
@@ -244,14 +248,21 @@ final class CoreSupervisorStore: Sendable {
     }
 
     /// 把源文件复制进 staging。源只会被读取，不会被执行。
+    /// 复制前后各算一次 SHA-256：私有目录里的副本必须与源文件逐字节一致，
+    /// 否则（复制出错、源在复制途中被改动）整个 staging 丢弃。
     func stage(copying source: URL) throws -> CoreStagedCore {
         _ = try CoreFileChecks.requireRegularFile(source, maxBytes: maxBytes)
+        let sourceDigest = try CoreFileChecks.sha256(of: source)
         let slot = try makeStagingSlot()
         do {
-            try FileManager.default.copyItem(at: source, to: slot.executable)
+            try copier(source, slot.executable)
         } catch {
             discard(slot)
             throw CoreSupervisorError.io("复制 Core 失败：\(error.localizedDescription)")
+        }
+        guard (try? CoreFileChecks.sha256(of: slot.executable)) == sourceDigest else {
+            discard(slot)
+            throw CoreSupervisorError.integrityFailure("复制到私有目录后的 SHA-256 与来源文件不一致")
         }
         return slot
     }
@@ -265,6 +276,8 @@ final class CoreSupervisorStore: Sendable {
         var committed = false
         defer { if !committed { discard(staged) } }
 
+        // 策略闸门（纵深防御：Supervisor 入口已经拦过一次）。必须早于任何执行。
+        try policy.requireSourceAllowed(kind)
         guard chmod(staged.executable.path, 0o700) == 0 else {
             throw CoreSupervisorError.io("无法设置 Core 权限")
         }
@@ -289,8 +302,15 @@ final class CoreSupervisorStore: Sendable {
         let target = paths.directory(for: version)
         var existing = stat()
         if lstat(target.path, &existing) == 0 {
-            if let current = manifest(for: version), current.sha256 == digest { return current }
-            // 同版本号、不同内容：只允许用 App 内置核心修复/覆盖，且该版本不能正在运行。
+            // 幂等：manifest 与磁盘上的真实文件都吻合才算「已安装」。
+            // 只看 manifest 会放过「manifest 没动、可执行文件被改/损坏」的副本，导致无法用内置核心修复。
+            // 来源标记不同（例如旧版本以 local 装过同一份字节）时，内置来源可以把它纠正为 bundled。
+            if let current = manifest(for: version), current.sha256 == digest,
+               (try? CoreFileChecks.sha256(of: paths.executable(for: version, name: executableName))) == digest,
+               current.source == kind || kind != .bundled || inUse.contains(version) {
+                return current
+            }
+            // 同版本号、不同内容（或副本已损坏）：只允许用 App 内置核心修复/覆盖，且该版本不能正在运行。
             guard kind == .bundled, !inUse.contains(version) else {
                 throw CoreSupervisorError.versionConflict(version.rawValue)
             }
@@ -307,7 +327,22 @@ final class CoreSupervisorStore: Sendable {
         return installed
     }
 
+    /// `--version` 探测专用的最小环境：不继承前端环境，更不带 `launchEnvironment`。
+    /// - 没有 `EZSWITCH_PORT` / `EZSWITCH_CONFIG` 等变量，即使被探测的程序错误地起了服务也不会碰到用户的端口与数据；
+    /// - 没有 `__CFBundleIdentifier`、`XPC_SERVICE_NAME` 等把子进程伪装成前端 App 的变量；
+    /// - HOME / TMPDIR 指向一次性 staging 目录。
+    static func probeEnvironment(scratch: URL) -> [String: String] {
+        [
+            "PATH": "/usr/bin:/bin",
+            "HOME": scratch.path,
+            "TMPDIR": scratch.path + "/",
+            "LANG": "C",
+        ]
+    }
+
     /// `--version` 必须以 0 退出，且 stdout 只有版本号（允许一个结尾换行）。
+    /// 契约：Core 必须在初始化任何 UI / 服务之前处理 `--version` 并立即退出；
+    /// 这里用最小环境 + 超时强杀兜底——如果它起了 GUI/服务，事件循环不会退出，探测超时即失败。
     private func probeVersion(of executable: URL, workingDirectory: URL) throws -> CoreVersion {
         let outputURL = workingDirectory.appendingPathComponent("probe.out")
         guard FileManager.default.createFile(atPath: outputURL.path, contents: nil,
@@ -323,6 +358,8 @@ final class CoreSupervisorStore: Sendable {
         let process = Process()
         process.executableURL = executable
         process.arguments = ["--version"]
+        process.environment = Self.probeEnvironment(scratch: workingDirectory)
+        process.currentDirectoryURL = workingDirectory
         process.standardInput = FileHandle.nullDevice
         process.standardOutput = output
         process.standardError = FileHandle.nullDevice
@@ -361,6 +398,11 @@ final class CoreSupervisorStore: Sendable {
     func verifyForLaunch(_ version: CoreVersion) throws -> CoreLaunchPlan {
         guard let installed = manifest(for: version) else {
             throw CoreSupervisorError.notInstalled(version.rawValue)
+        }
+        // 策略收紧后（例如改用 bundledOnly），此前以 local/remote 装进来的版本不再允许启动。
+        guard policy.permits(installed.source) else {
+            throw CoreSupervisorError.integrityFailure(
+                "\(version) 来自 \(installed.source.rawValue)，当前签名策略只允许启动随 App 内置的核心")
         }
         var info = stat()
         guard lstat(paths.directory(for: version).path, &info) == 0,
