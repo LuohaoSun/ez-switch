@@ -94,15 +94,18 @@ struct ProviderEditSheet: View {
         return nil
     }
 
+    /// 标题区副标题：只说明作用范围，不重复各分区下已有的说明。
+    private var headerSubtitle: String {
+        group.modelRemotes.isEmpty
+            ? "供应商设置 · 尚无模型，添加模型时自动应用"
+            : "供应商设置 · 应用于全部 \(group.modelRemotes.count) 个模型"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 6) {
-                Text("供应商设置").font(.title2.bold())
-                Text(group.modelRemotes.isEmpty
-                     ? "尚无模型；连接设置已保存，获取或添加模型时自动应用。"
-                     : "连接设置统一应用于 \(group.modelRemotes.count) 个模型，保留各模型 ID 和路由绑定。")
-                    .font(.callout).foregroundStyle(.secondary)
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(20)
+            ProviderSheetHeader(title: group.provider,
+                                subtitle: headerSubtitle,
+                                brandKey: ProviderBrandResolver.resolve(group).iconName)
             Form {
                 Section("供应商") {
                     TextField("名称", text: $draft.name)
@@ -114,19 +117,32 @@ struct ProviderEditSheet: View {
                     credentialsSection
                     headersSection
                 }
-            }.formStyle(.grouped)
+            }
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
             CoreConfigStatusBanner(store: store)
             if let error = validation ?? draft.error {
-                Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 20).padding(.bottom, 8)
+                Text(error)
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.bottom, 8)
             }
             Divider()
-            HStack {
+            HStack(spacing: 12) {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存供应商设置") { save() }.keyboardShortcut(.defaultAction)
+                Button("保存供应商设置") { save() }
+                    .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppDesign.brand)
                     .disabled(validation != nil || !store.isEditable)
-            }.padding(16)
-        }.frame(width: 600, height: isConnectorManaged ? 420 : 760)
+            }
+            .padding(16)
+        }
+        .frame(width: 600, height: isConnectorManaged ? 440 : 740)
+        .background(AppDesign.canvas)
     }
 
     /// 连接器供应商：按定义列出该来源可用的协议开关，不含 Base URL / API Key / 请求头。
@@ -156,7 +172,7 @@ struct ProviderEditSheet: View {
             EndpointSettingsEditor(settings: $draft.endpoints)
             if draft.mixedEndpoints {
                 Text("当前供应商内模型的协议配置不一致；保存后会统一为以上设置。")
-                    .font(.caption).foregroundStyle(.orange)
+                    .font(.caption).foregroundStyle(AppDesign.warning)
             }
             Text("Base URL 填完整前缀；路由器只追加协议相对路径。")
                 .font(.caption).foregroundStyle(.secondary)

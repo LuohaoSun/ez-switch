@@ -55,6 +55,18 @@ struct RouteWorkspaceView: View {
     private var remoteByID: [UUID: RemoteModel] {
         Dictionary(uniqueKeysWithValues: store.config.remotes.map { ($0.id, $0) })
     }
+    /// 供应商名 → 品牌图标 key；无法可靠识别的供应商不在表中，调用方退回中性图标。
+    private var brandKeys: [String: String] {
+        ProviderBrandResolver.brandKeys(for: store.groupedRemotes())
+    }
+    /// 每个模型被多少条路由引用：供应商模型行据此显示“用于路由”标记。
+    private var routeUsageCounts: [UUID: Int] {
+        var counts: [UUID: Int] = [:]
+        for fake in store.config.fakes {
+            for id in fake.orderedRemoteIDs { counts[id, default: 0] += 1 }
+        }
+        return counts
+    }
     /// 工作区共享选中只在模型仍存在时生效：模型被移除（删模型 / 删供应商 / 目录取消勾选）后自动清空。
     private var selectedModelID: UUID? {
         guard let id = ui.selectedModelID,
@@ -70,6 +82,7 @@ struct RouteWorkspaceView: View {
                 .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
+        .background(AppDesign.canvas)
         .toolbar {
             ToolbarItem(placement: .primaryAction) {
                 Menu {
@@ -140,28 +153,31 @@ struct RouteWorkspaceView: View {
         }
     }
 
+    // MARK: 页面头
+
     /// 页面头 + 轻量配置摘要：供应商 / 模型 / 待凭据。
     /// 只读现有配置，不新增状态；服务运行状态由右侧 `ServiceSummary` 单独负责，这里不重复。
+    /// 窄窗口放不下一行时，摘要自动换到标题下方，而不是挤压标题。
     private var pageHeader: some View {
         let counts = configurationCounts
-        return HStack(alignment: .top, spacing: AppDesign.Space.section) {
-            AppPageHeader(title: "供应商与路由",
-                          subtitle: "先添加供应商与模型，再拖入右侧路由；客户端只需配置路由 ID。")
-            Spacer(minLength: 8)
-            HStack(spacing: 10) {
-                summaryItem("供应商", count: counts.providers, help: "已配置的供应商数量")
-                summaryItem("模型", count: counts.models, help: "所有供应商下的模型总数")
-                if counts.pendingCredentials > 0 {
-                    summaryItem("待凭据", count: counts.pendingCredentials,
-                                help: "仍使用占位密钥 sk-REPLACE-ME 的模型数量",
-                                warning: true)
-                }
+        return ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: AppDesign.Space.section) {
+                headerTitle
+                summaryStrip(counts)
             }
-            .fixedSize()
+            VStack(alignment: .leading, spacing: 8) {
+                headerTitle
+                summaryStrip(counts)
+            }
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 14)
         .padding(.bottom, 12)
+    }
+
+    private var headerTitle: some View {
+        AppPageHeader(title: "供应商与路由",
+                      subtitle: "把模型拖进右侧路由，客户端只需使用路由 ID。")
     }
 
     private var configurationCounts: (providers: Int, models: Int, pendingCredentials: Int) {
@@ -176,27 +192,59 @@ struct RouteWorkspaceView: View {
         store.config.remotes.filter { !$0.isProviderShell }.count
     }
 
+    private func summaryStrip(_ counts: (providers: Int, models: Int, pendingCredentials: Int)) -> some View {
+        HStack(spacing: 16) {
+            summaryItem("供应商", count: counts.providers, help: "已配置的供应商数量")
+            summaryItem("模型", count: counts.models, help: "所有供应商下的模型总数")
+            if counts.pendingCredentials > 0 {
+                summaryItem("待凭据", count: counts.pendingCredentials,
+                            help: "仍使用占位密钥 sk-REPLACE-ME 的模型数量",
+                            warning: true)
+            }
+        }
+        .fixedSize()
+    }
+
+    /// 数字在前、名称在后：数字用等宽数字 + 半粗，名称退到次要色，一眼扫到数量。
     private func summaryItem(_ title: String, count: Int, help: String,
                              warning: Bool = false) -> some View {
-        HStack(spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
+            if warning {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.warning)
+            }
+            Text("\(count)")
+                .font(.title3.weight(.semibold))
+                .monospacedDigit()
+                .foregroundStyle(warning ? AppDesign.warning : Color.primary)
             Text(title)
                 .font(.caption)
                 .foregroundStyle(warning ? AppDesign.warning : Color.secondary)
-            CountBadge(count: count)
         }
+        .lineLimit(1)
         .help(help)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(title) \(count)")
     }
 
+    /// 两个面板共用的小节标题：标题 + 数量胶囊。
+    private func panelTitle(_ title: String, count: Int, help: String) -> some View {
+        HStack(spacing: 8) {
+            Text(title).font(.headline)
+            CountBadge(count: count)
+                .help(help)
+            Spacer(minLength: 0)
+        }
+    }
+
+    // MARK: 供应商面板
+
     private var supplierPanel: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("供应商与模型").font(.headline)
-                CountBadge(count: configuredModelCount)
-                    .help("共 \(configuredModelCount) 个模型")
-                Spacer(minLength: 0)
-            }
+        let usage = routeUsageCounts
+        let brands = brandKeys
+        return VStack(alignment: .leading, spacing: 12) {
+            panelTitle("供应商与模型", count: configuredModelCount, help: "共 \(configuredModelCount) 个模型")
             // 搜索框排在“全部收起”按钮之前：键盘焦点环的起点仍是搜索框，而不是这个次要按钮。
             HStack(spacing: 8) {
                 TextField("搜索供应商或模型", text: $ui.query)
@@ -209,12 +257,17 @@ struct RouteWorkspaceView: View {
                            symbol: "server.rack",
                            actionTitle: "添加供应商") { ui.sheet = .newProvider }
                 Spacer()
+            } else if groups.isEmpty {
+                EmptyState(title: "没有匹配的供应商或模型",
+                           detail: "换个搜索词试试。",
+                           symbol: "magnifyingglass")
+                Spacer()
             } else {
                 // 卡片按名称排序，宽度够时自动分成 2 列、3 列……；每列独立向下堆叠。
                 ScrollView {
-                    AdaptiveColumnsLayout {
+                    AdaptiveColumnsLayout(spacing: 12) {
                         ForEach(groups) { group in
-                            supplierGroup(group)
+                            supplierGroup(group, usage: usage, brandKey: brands[group.provider])
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
                         }
                     }
@@ -243,7 +296,7 @@ struct RouteWorkspaceView: View {
                 Image(systemName: allCollapsed ? "rectangle.expand.vertical"
                                                : "rectangle.compress.vertical")
                     .foregroundStyle(Color.secondary)
-                    .frame(width: 22, height: 20)
+                    .frame(width: 24, height: 22)
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
@@ -253,7 +306,7 @@ struct RouteWorkspaceView: View {
         }
     }
 
-    private func supplierGroup(_ group: RemoteGroup) -> some View {
+    private func supplierGroup(_ group: RemoteGroup, usage: [UUID: Int], brandKey: String?) -> some View {
         let expanded = !ui.query.isEmpty || !ui.collapsedProviders.contains(group.provider)
         let pendingCredentials = group.modelRemotes.filter(\.needsCredentials).count
         return VStack(alignment: .leading, spacing: 0) {
@@ -271,19 +324,18 @@ struct RouteWorkspaceView: View {
                     + (pendingCredentials > 0 ? "，\(pendingCredentials) 个待配置凭据" : ""),
                 help: "展开或收起"
             ) {
-                HStack(spacing: 8) {
-                    providerBrandIcon(group)
-                        .frame(width: 18, height: 18)
-                    Text(group.provider).font(.subheadline.bold()).lineLimit(1)
-                    Spacer(minLength: 8)
-                    // 收起后看不到模型行里的橙色提示，所以在标题上留一个汇总标记。
-                    if pendingCredentials > 0 {
-                        Image(systemName: "exclamationmark.circle.fill")
-                            .font(.caption)
-                            .foregroundStyle(AppDesign.warning)
-                            .help("\(pendingCredentials) 个模型待配置凭据")
+                // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
+                HStack(spacing: 10) {
+                    ProviderBrandTile(brandKey: brandKey, label: group.provider, size: 28)
+                    VStack(alignment: .leading, spacing: 1) {
+                        Text(group.provider)
+                            .font(.subheadline.weight(.semibold))
+                            .lineLimit(1)
+                            .truncationMode(.tail)
+                        providerStatusLine(modelCount: group.modelRemotes.count,
+                                           pendingCredentials: pendingCredentials)
                     }
-                    Text("\(group.modelRemotes.count)").font(.caption).foregroundStyle(.secondary)
+                    Spacer(minLength: 4)
                 }
             } accessory: {
                 Menu {
@@ -299,15 +351,17 @@ struct RouteWorkspaceView: View {
             }
             .contentShape(Rectangle())
             .contextMenu { providerMenu(group) }
+            .providerHoverFill()
             if let connector = unavailableConnector(group) {
-                HStack(spacing: 6) {
-                    Image(systemName: "exclamationmark.triangle").font(.caption)
-                    Text("\(connector) 连接不可用，请在“扩展”页连接")
-                        .font(.caption)
-                }
-                .foregroundStyle(.orange)
-                .padding(.horizontal, 12)
-                .padding(.top, 6)
+                Label("\(connector) 连接不可用，请在“扩展”页连接", systemImage: "exclamationmark.triangle.fill")
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.warning)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(AppDesign.warning.opacity(0.10),
+                                in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
+                    .padding(.top, 8)
             }
             CollapsibleBody(isExpanded: expanded,
                             expandedHeight: CollapsibleMetrics.supplierBodyHeight(
@@ -318,7 +372,7 @@ struct RouteWorkspaceView: View {
                     .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
                     .padding(.top, CollapsibleMetrics.supplierSeparatorTop)
                 if group.modelRemotes.isEmpty {
-                    Text("尚未添加模型。打开右上角菜单可获取模型列表或手动添加。")
+                    Text("尚无模型。用右上角菜单获取列表或手动添加。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -327,7 +381,8 @@ struct RouteWorkspaceView: View {
                 }
                 NativeSupplierModelList(
                     items: group.modelRemotes.map {
-                        SupplierModelItem(id: $0.id, label: $0.model, needsCredentials: $0.needsCredentials)
+                        SupplierModelItem(id: $0.id, label: $0.model, needsCredentials: $0.needsCredentials,
+                                          routeCount: usage[$0.id] ?? 0)
                     },
                     provider: group.provider,
                     sortEnabled: ui.query.isEmpty,
@@ -357,6 +412,21 @@ struct RouteWorkspaceView: View {
         .ezsCardSurface()
     }
 
+    /// 标题下的状态行：模型数 + 待凭据提示（只在需要时出现，用警告色）。
+    private func providerStatusLine(modelCount: Int, pendingCredentials: Int) -> some View {
+        HStack(spacing: 6) {
+            Text(modelCount == 0 ? "尚无模型" : "\(modelCount) 个模型")
+                .foregroundStyle(.secondary)
+            if pendingCredentials > 0 {
+                Label("\(pendingCredentials) 待凭据", systemImage: "exclamationmark.circle.fill")
+                    .foregroundStyle(AppDesign.warning)
+                    .help("\(pendingCredentials) 个模型待配置凭据")
+            }
+        }
+        .font(.caption)
+        .lineLimit(1)
+    }
+
     @ViewBuilder
     private func providerMenu(_ group: RemoteGroup) -> some View {
         Button("获取模型列表…") { ui.sheet = .catalog(group.provider) }
@@ -384,28 +454,14 @@ struct RouteWorkspaceView: View {
         return store.registry.connector(for: source)?.displayName ?? source.rawValue
     }
 
-    /// 标题左侧品牌图标：命中 catalog 品牌用其离线图标，否则用中性 server.rack 保持标题对齐。
-    @ViewBuilder
-    private func providerBrandIcon(_ group: RemoteGroup) -> some View {        switch ProviderBrandResolver.resolve(group) {
-        case .known(let iconName):
-            ProviderPresetIcon(brandKey: iconName, label: group.provider)
-        case .unknown:
-            Image(systemName: "server.rack")
-                .resizable()
-                .scaledToFit()
-                .foregroundStyle(.secondary)
-        }
-    }
+    // MARK: 路由面板
 
     private var routePanel: some View {
         let modelsByID = remoteByID
+        let brands = brandKeys
         return VStack(alignment: .leading, spacing: 12) {
-            HStack(spacing: 8) {
-                Text("路由 ID").font(.headline)
-                CountBadge(count: store.config.fakes.count)
-                    .help("共 \(store.config.fakes.count) 条路由")
-                Spacer(minLength: 0)
-            }
+            panelTitle("路由 ID", count: store.config.fakes.count,
+                       help: "共 \(store.config.fakes.count) 条路由")
             ServiceSummary(store: store)
             if store.config.fakes.isEmpty {
                 EmptyState(title: "添加第一条路由",
@@ -414,18 +470,20 @@ struct RouteWorkspaceView: View {
                            actionTitle: "添加路由") { ui.sheet = .route(nil) }
                 Spacer()
             } else {
-                NativeReorderableCards(items: store.config.fakes, spacing: 14,
+                NativeReorderableCards(items: store.config.fakes, spacing: 12,
                                        move: { store.moveFakes(sources: $0, before: $1) }) { fake in
-                    routeCard(fake, modelsByID: modelsByID)
+                    routeCard(fake, modelsByID: modelsByID, brandKeys: brands)
                 }
             }
         }
         .padding(.horizontal, AppDesign.Space.section)
         .padding(.top, AppDesign.Space.section)
         .padding(.bottom, AppDesign.Space.page)
+        .background(AppDesign.canvas)
     }
 
-    private func routeCard(_ fake: FakeModel, modelsByID: [UUID: RemoteModel]) -> some View {
+    private func routeCard(_ fake: FakeModel, modelsByID: [UUID: RemoteModel],
+                           brandKeys: [String: String]) -> some View {
         let expanded = !ui.collapsedRoutes.contains(fake.id)
         return VStack(alignment: .leading, spacing: 0) {
             CollapsibleCardHeader(
@@ -438,13 +496,20 @@ struct RouteWorkspaceView: View {
                 accessibilityLabel: "路由 \(fake.fakeModelID)",
                 help: "展开或收起；拖动标题调整路由顺序"
             ) {
-                Text(fake.fakeModelID).font(.system(.headline, design: .monospaced)).lineLimit(1)
+                Text(fake.fakeModelID)
+                    .font(.system(.headline, design: .monospaced))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
             } accessory: {
                 HStack(spacing: 8) {
                     Toggle("自动切换", isOn: Binding(
                         get: { store.config.fakes.first(where: { $0.id == fake.id })?.autoFallback ?? false },
                         set: { store.setRouteTargets(fakeID: fake.id, remoteIDs: fake.orderedRemoteIDs, autoFallback: $0) }
-                    )).toggleStyle(.switch).controlSize(.small)
+                    ))
+                    .toggleStyle(.switch)
+                    .controlSize(.small)
+                    .font(.caption)
+                    .help("当前模型失败时自动切换到下一个候选")
                     Menu {
                         routeMenu(fake)
                     } label: {
@@ -458,6 +523,7 @@ struct RouteWorkspaceView: View {
             }
             .contentShape(Rectangle())
             .contextMenu { routeMenu(fake) }
+            .providerHoverFill()
             .padding(.horizontal, 14)
             .padding(.top, 10)
             CollapsibleBody(isExpanded: expanded,
@@ -466,15 +532,14 @@ struct RouteWorkspaceView: View {
                                 rowHeight: NativeRouteCandidateList.defaultRowHeight),
                             collapsedHeight: CollapsibleMetrics.routeSummaryHeight) {
                 Divider().padding(.top, CollapsibleMetrics.routeSeparatorTop).padding(.horizontal, 14)
-                RouteCandidateList(store: store, fake: fake, modelsByID: modelsByID, isInteractive: expanded)
+                RouteCandidateList(store: store, fake: fake, modelsByID: modelsByID,
+                                   brandKeys: brandKeys, isInteractive: expanded)
                     .padding(.horizontal, 14)
                     .padding(.bottom, CollapsibleMetrics.routeListBottom)
             } collapsed: {
                 TimelineView(.periodic(from: .now, by: 2)) { _ in
-                    let current = store.router.activeRemoteID(fakeID: fake.id).flatMap { modelsByID[$0] }
-                    Text(current.map { "当前 · \($0.routeLabel)" } ?? "未配置模型")
-                        .font(.caption).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+                    currentSummary(current: store.router.activeRemoteID(fakeID: fake.id).flatMap { modelsByID[$0] },
+                                   brandKeys: brandKeys)
                 }
                 .frame(height: CollapsibleMetrics.routeSummaryLine, alignment: .leading)
                 .padding(.leading, 34).padding(.trailing, 14)
@@ -485,6 +550,34 @@ struct RouteWorkspaceView: View {
         .ezsCardSurface()
     }
 
+    /// 收起后的一行摘要：当前使用的模型（品牌图标 + 模型名 + 供应商）。固定一行高，不随内容跳动。
+    private func currentSummary(current: RemoteModel?, brandKeys: [String: String]) -> some View {
+        HStack(spacing: 6) {
+            if let current {
+                let parts = splitProviderModel(current.name)
+                Text("当前")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(AppDesign.brand)
+                ProviderGlyph(brandKey: brandKeys[parts.provider], label: parts.provider, size: 14)
+                Text(current.model)
+                    .font(.caption.weight(.medium))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text(parts.provider)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                Spacer(minLength: 0)
+            } else {
+                Text("未配置模型")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 0)
+            }
+        }
+        .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
 }
 
 /// 单条路由的候选项列表：行几何、拖动发起与插入落点全部交给原生 `NSTableView`（见 `NativeRouteCandidateList`），
@@ -493,6 +586,7 @@ private struct RouteCandidateList: View {
     @ObservedObject var store: ConfigStore
     let fake: FakeModel
     let modelsByID: [UUID: RemoteModel]
+    let brandKeys: [String: String]
     /// 收起时传给表格：不参与键盘焦点循环、不暴露辅助功能元素。
     let isInteractive: Bool
 
@@ -506,13 +600,16 @@ private struct RouteCandidateList: View {
                 fakeID: fake.id,
                 isInteractive: isInteractive
             )
-            .padding(.top, 4)
+            .padding(.top, CollapsibleMetrics.routeListTop)
         }
     }
 
     private var candidateItems: [RouteCandidateItem] {
         fake.orderedRemoteIDs.map { id in
-            RouteCandidateItem(id: id, label: modelsByID[id]?.routeLabel ?? "未知模型")
+            guard let remote = modelsByID[id] else { return RouteCandidateItem(id: id, label: "未知模型") }
+            let provider = splitProviderModel(remote.name).provider
+            return RouteCandidateItem(id: id, label: remote.routeLabel, model: remote.model,
+                                      provider: provider, brandKey: brandKeys[provider])
         }
     }
 }
@@ -571,48 +668,70 @@ private struct ModelCatalogSheet: View {
                                                         existing: existingModelIDs)
     }
 
+    private var brandKey: String? {
+        ProviderBrandResolver.resolve(
+            provider: provider,
+            remotes: store.config.remotes.filter { splitProviderModel($0.name).provider == provider }
+        ).iconName
+    }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("获取模型列表 · \(provider)").font(.title2.bold())
-            Text("勾选加入本地模型库；取消勾选会删除本地已有条目；接口未返回的模型保持不变。")
-                .font(.callout).foregroundStyle(.secondary)
-            if draft.loading {
-                ProgressView("正在获取模型列表…").frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if let error = draft.error {
-                VStack(spacing: 8) {
-                    Image(systemName: "exclamationmark.triangle").font(.title)
-                    Text(error)
-                }
+        VStack(spacing: 0) {
+            ProviderSheetHeader(title: provider,
+                                subtitle: "勾选加入本地模型库，取消勾选移除；接口未返回的模型保持不变。",
+                                brandKey: brandKey)
+            content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else if draft.models.isEmpty {
-                VStack(spacing: 8) {
-                    Image(systemName: "tray").font(.title)
-                    Text("供应商未返回任何模型")
-                }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-            } else {
-                List(draft.models, id: \.self) { model in
-                    ModelSelectionToggle(model: model, selection: $draft.selected)
-                }
-                Text("已返回 \(draft.models.count) 个模型；勾选加入，取消勾选移除。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
+                .padding(.horizontal, 20)
             if let applyError = draft.applyError {
-                Text(applyError).font(.caption).foregroundStyle(.red)
+                Text(applyError)
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.danger)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 20)
+                    .padding(.top, 8)
             }
-            HStack {
+            Divider().padding(.top, 14)
+            HStack(spacing: 12) {
                 Button("重新获取") { Task { await fetch() } }.disabled(draft.loading)
+                if !draft.loading, draft.error == nil, !draft.models.isEmpty {
+                    Text("已返回 \(draft.models.count) 个 · 已勾选 \(draft.selected.count) 个")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("应用更改") { apply() }
                     .keyboardShortcut(.defaultAction)
+                    .buttonStyle(.borderedProminent)
+                    .tint(AppDesign.brand)
                     .disabled(!canApply)
             }
+            .padding(16)
         }
-        .padding(20)
-        .frame(width: 560, height: 550)
+        .frame(width: 560, height: 540)
+        .background(AppDesign.canvas)
         .task { await fetch() }
         .onChange(of: draft.selected) { _ in draft.applyError = nil }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if draft.loading {
+            ProgressView("正在获取模型列表…")
+        } else if let error = draft.error {
+            AppPageState(title: "获取失败", detail: error, symbol: "exclamationmark.triangle")
+        } else if draft.models.isEmpty {
+            AppPageState(title: "供应商未返回任何模型", detail: "检查接口设置后重新获取。", symbol: "tray")
+        } else {
+            List(draft.models, id: \.self) { model in
+                ModelSelectionToggle(model: model, selection: $draft.selected)
+            }
+            .scrollContentBackground(.hidden)
+            .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+        }
     }
 
     /// 重新获取只更新草稿视图：已展示过的 ID 沿用用户的勾选，新 ID 按当前配置初始化；不写配置。
