@@ -280,7 +280,7 @@ struct RouteWorkspaceView: View {
             ) {
                 // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
                 HStack(spacing: 10) {
-                    ProviderBrandTile(brandKey: brandKey, label: group.provider, size: 28)
+                    ProviderBrandTile(brandKey: brandKey, label: group.provider, size: 28, source: group.remotes.first)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(group.provider)
                             .font(.subheadline.weight(.semibold))
@@ -384,6 +384,12 @@ struct RouteWorkspaceView: View {
 
     @ViewBuilder
     private func providerMenu(_ group: RemoteGroup) -> some View {
+        if let site = group.homepage, let url = ProviderHomepageInput(site).url {
+            Button { NSWorkspace.shared.open(url) } label: {
+                Label("打开供应商主页", systemImage: "arrow.up.right.square")
+            }
+            Divider()
+        }
         Button("获取模型列表…") { ui.sheet = .catalog(group.provider) }
         Button("添加模型…") {
             if let first = group.remotes.first { ui.sheet = .newModel(first.id) }
@@ -522,7 +528,7 @@ struct RouteWorkspaceView: View {
                 Text("当前")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                ProviderGlyph(brandKey: brandKey, label: parts.provider, size: 14)
+                ProviderGlyph(brandKey: brandKey, label: parts.provider, size: 14, source: current)
                 Text(current.model)
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
@@ -573,7 +579,8 @@ private struct RouteCandidateList: View {
             guard let remote = modelsByID[id] else { return RouteCandidateItem(id: id, label: "未知模型") }
             let provider = splitProviderModel(remote.name).provider
             return RouteCandidateItem(id: id, label: remote.routeLabel, model: remote.model,
-                                      provider: provider, brandKey: brandKeys[provider])
+                                      provider: provider, brandKey: brandKeys[provider],
+                                      iconSource: brandKeys[provider] == nil ? ProviderSiteIcon(remote) : nil)
         }
     }
 }

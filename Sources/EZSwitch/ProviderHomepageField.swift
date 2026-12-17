@@ -132,24 +132,11 @@ struct ProviderHomepageNote: View {
 
 @MainActor
 enum ProviderHomepageCommit {
-    /// 新增供应商并保留主页。`addProvider` 不接收主页，因此在新增成功后用
-    /// `updateProvider(homepage:)` 一次性写入该供应商下全部模型（含零模型的空壳、单个与多个模型）。
-    /// 返回值只反映新增是否失败：此时供应商已存在，补写主页失败（实际只会因核心离线竞态）
-    /// 仅记日志，不再阻塞表单，否则重试会撞上“供应商名称已存在”；主页可在编辑供应商里补填。
     @discardableResult
     static func addProvider(store: ConfigStore, name: String, modelIDs: [String], apiKey: String,
                             extraHeaders: [String: String], apiEndpoints: APIEndpointSettings,
                             homepage rawHomepage: String) -> String? {
-        if let error = store.addProvider(name: name, modelIDs: modelIDs, apiKey: apiKey,
-                                         extraHeaders: extraHeaders, apiEndpoints: apiEndpoints) {
-            return error
-        }
-        guard let homepage = ProviderHomepageInput.submission(raw: rawHomepage) else { return nil }
-        let provider = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        if let error = store.updateProvider(provider, name: provider, apiEndpoints: nil, apiKey: nil,
-                                            extraHeaders: nil, homepage: homepage) {
-            Log.shared.log("provider: \(provider) 已新增，但主页未能保存 — \(error)")
-        }
-        return nil
+        store.addProvider(name: name, modelIDs: modelIDs, apiKey: apiKey,
+                          extraHeaders: extraHeaders, apiEndpoints: apiEndpoints, homepage: rawHomepage)
     }
 }

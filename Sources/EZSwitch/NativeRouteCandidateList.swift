@@ -11,6 +11,7 @@ struct RouteCandidateItem: Identifiable, Equatable {
     var model: String = ""
     var provider: String = ""
     var brandKey: String? = nil
+    var iconSource: ProviderSiteIcon?
 }
 
 // MARK: - 原生行共用的语义色与色块
@@ -572,6 +573,7 @@ final class RouteCandidateCell: NSTableCellView {
     private let rankBadge = NativeTintView()
     private let rankLabel = PassthroughTextField(labelWithString: "")
     private let grip = PassthroughImageView()
+    private var siteGlyph: NSHostingView<ProviderSiteGlyph>?
     private let brandIcon = PassthroughImageView()
     private let title = CandidateTitleField(labelWithString: "")
     private let provider = PassthroughTextField(labelWithString: "")
@@ -604,7 +606,7 @@ final class RouteCandidateCell: NSTableCellView {
         rankLabel.stringValue = "\(rank)"
         currentText.isHidden = !isActive
         // 有品牌图标时供应商名与图标重复：退成三级色；无品牌（中性图标）时它是唯一的来源信息，保持次要色。
-        let hasBrand = applyBrand(key: item.brandKey)
+        let hasBrand = applyBrand(item)
         provider.textColor = hasBrand ? .tertiaryLabelColor : .secondaryLabelColor
         removeButton.setAccessibilityLabel("从路由移除 \(item.label)")
         // 复用行可能带着上一行的悬停状态：按指针实际位置重算，避免按钮和底色假显。
@@ -662,14 +664,25 @@ final class RouteCandidateCell: NSTableCellView {
     /// 品牌图标：命中 catalog 的离线图标（单色品牌按 `labelColor` 着色），否则中性 server.rack。
     /// 返回是否显示了真实品牌图标。
     @discardableResult
-    private func applyBrand(key: String?) -> Bool {
-        if let key, let image = ProviderPresetIconStore.image(named: key) {
+    private func applyBrand(_ item: RouteCandidateItem) -> Bool {
+        if let key = item.brandKey, let image = ProviderPresetIconStore.image(named: key) {
+            siteGlyph?.isHidden = true
             brandIcon.image = image
             brandIcon.contentTintColor = ProviderPresetIconStore.isMonochrome(key) ? .labelColor : nil
             return true
         }
-        brandIcon.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
-        brandIcon.contentTintColor = .secondaryLabelColor
+        brandIcon.image = nil
+        let glyph = ProviderSiteGlyph(label: item.provider, source: item.iconSource)
+        if let siteGlyph {
+            siteGlyph.rootView = glyph
+            siteGlyph.isHidden = false
+        } else {
+            let view = NSHostingView(rootView: glyph)
+            view.frame = brandIcon.bounds
+            view.autoresizingMask = [.width, .height]
+            brandIcon.addSubview(view)
+            siteGlyph = view
+        }
         return false
     }
 

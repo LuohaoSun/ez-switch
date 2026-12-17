@@ -6,13 +6,14 @@ import SwiftUI
 
 // MARK: - 品牌图标
 
-/// 供应商品牌图标：命中 catalog 品牌用离线图标，否则退回中性 `server.rack`。
+/// 供应商品牌图标：命中 catalog 品牌用离线图标，否则显示网站图标或首字母。
 /// 基座是单层中性内嵌底 + 淡描边，不使用彩色基座；`size` 是基座边长。
 struct ProviderBrandTile: View {
     /// `ProviderBrandResolver` 解析出的品牌 key；nil 表示无法可靠识别。
     let brandKey: String?
     let label: String
     var size: CGFloat = 28
+    var source: RemoteModel?
 
     private var shape: RoundedRectangle {
         RoundedRectangle(cornerRadius: size >= 36 ? AppDesign.Radius.inset : AppDesign.Radius.row + 2,
@@ -20,7 +21,7 @@ struct ProviderBrandTile: View {
     }
 
     var body: some View {
-        ProviderGlyph(brandKey: brandKey, label: label, size: size * 0.6)
+        ProviderGlyph(brandKey: brandKey, label: label, size: size * 0.6, source: source)
             .frame(width: size, height: size)
             .background(AppDesign.inset, in: shape)
             .overlay(shape.strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
@@ -33,17 +34,14 @@ struct ProviderGlyph: View {
     let brandKey: String?
     let label: String
     var size: CGFloat = 14
+    var source: RemoteModel?
 
     var body: some View {
         Group {
             if let brandKey {
                 ProviderPresetIcon(brandKey: brandKey, label: label)
             } else {
-                Image(systemName: "server.rack")
-                    .resizable()
-                    .scaledToFit()
-                    .foregroundStyle(.secondary)
-                    .padding(size * 0.1)
+                ProviderSiteGlyph(label: label, source: source.map(ProviderSiteIcon.init))
             }
         }
         .frame(width: size, height: size)

@@ -11,6 +11,8 @@ import Combine
     private var usageObserver: AnyCancellable?
     private var fallbacks: [(Int, AutoFallbackEvent)] = []
     private var serial = 0
+    private lazy var icons = ProviderIconCache(directory: store.configURL.deletingLastPathComponent()
+        .appendingPathComponent("ProviderIcons", isDirectory: true))
 
     init(store: ConfigStore, auth: CoreAuthService, shutdown: @escaping () -> Void) {
         self.store = store
@@ -78,6 +80,11 @@ import Combine
                     "status":"ok", "version":Self.version, "apiVersion":1, "minApiVersion":1,
                     "pid":getpid(), "port":store.runningPort ?? 0, "activeRequests":ActivityStore.shared.activeCount
                 ]))
+            case ("POST", "/api/v1/provider-icon"):
+                guard let id = try? JSONDecoder().decode(UUID.self, from: req.body),
+                      let model = store.config.remotes.first(where: { $0.id == id }) else { return response(404) }
+                let result = await icons.lookup(ProviderHomepage.origins(for: model))
+                return response(200, try JSONEncoder().encode(result))
             case ("GET", "/api/v1/config"):
                 return response(200, try JSONEncoder().encode(store.coreSnapshot()))
             case ("PUT", "/api/v1/config"):
