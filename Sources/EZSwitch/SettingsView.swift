@@ -160,25 +160,37 @@ struct SettingsView: View {
             set: { if let section = $0 { nav.section = section } }
         )) {
             Section("工作区") {
-                Label("供应商与路由", systemImage: "arrow.triangle.branch").tag(SettingsSection.models)
-                Label("活动", systemImage: "waveform.path.ecg").tag(SettingsSection.activity)
+                destination(.models, "供应商与路由", "arrow.triangle.branch")
+                destination(.extensions, "扩展", "puzzlepiece.extension")
             }
-            Section("统计") {
-                Label("用量", systemImage: "chart.bar.xaxis").tag(SettingsSection.usage)
-                Label("性能", systemImage: "speedometer").tag(SettingsSection.performance)
+            Section("监控") {
+                destination(.activity, "活动", "waveform.path.ecg")
+                destination(.usage, "用量", "chart.bar.xaxis")
+                destination(.performance, "性能", "speedometer")
             }
             Section("系统") {
-                Label("扩展", systemImage: "puzzlepiece.extension").tag(SettingsSection.extensions)
-                Label("通用", systemImage: "gearshape").tag(SettingsSection.general)
+                destination(.general, "通用", "gearshape")
             }
         }
         .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 36)
         .tint(AppDesign.brand)
         .safeAreaInset(edge: .top, spacing: 0) { brandHeader }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // 只有这个小块观察 store，服务状态变化不会触发整个设置宿主刷新。
-            SettingsSidebarServiceStatus(store: store)
+            SettingsSidebarServiceStatus(store: store) { nav.section = .general }
         }
+    }
+
+    private func destination(_ section: SettingsSection, _ name: String, _ symbol: String) -> some View {
+        Label {
+            Text(name).font(.system(size: 13, weight: nav.section == section ? .semibold : .regular))
+        } icon: {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                .symbolVariant(nav.section == section ? .fill : .none)
+        }
+        .frame(minHeight: 30)
+        .tag(section)
     }
 
     /// 侧栏品牌头：真实应用图标 + 名称 + 版本，跟随原生侧栏材质，不加彩色底座或渐变。
@@ -188,13 +200,13 @@ struct SettingsView: View {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 38, height: 38)
                     .accessibilityHidden(true)
             } else {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(AppDesign.brand)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 38, height: 38)
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -306,35 +318,55 @@ private struct SettingsSidebarServiceStatus: View {
         return store.runningPort == nil ? AppDesign.warning : AppDesign.success
     }
 
-    private var detailText: String {
-        if store.serverError != nil { return "端口 \(store.config.port) 启动失败" }
-        guard let running = store.runningPort else { return "端口 \(store.config.port)" }
-        if running != store.config.port { return "运行 \(running)，保存 \(store.config.port)" }
-        return store.connectionURL
+    let openSettings: () -> Void
+    @ObservedObject private var preferences = CorePreferences.shared
+    @StateObject private var feedback = CopyFeedback()
+
+    @MainActor private final class CopyFeedback: ObservableObject {
+        @Published var copied = false
+    }
+
+    private var title: String {
+        if store.serverError != nil { return "核心异常" }
+        if store.runningPort == nil { return "等待连接" }
+        return preferences.mode == .local ? "核心运行中" : "已连接核心"
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 7) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(store.serviceTitle)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                Text(detailText)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        HStack(spacing: 2) {
+            Button(action: openSettings) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 7) {
+                        Circle().fill(statusColor).frame(width: 7, height: 7)
+                            .background(Circle().fill(statusColor.opacity(0.14)).padding(-3))
+                        Text(title).font(.system(size: 12, weight: .semibold))
+                    }
+                    if let port = store.runningPort {
+                        Text("127.0.0.1:\(String(port))")
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                            .minimumScaleFactor(0.8)
+                    }
+                }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(store.serverError ?? "打开核心设置")
+            if store.runningPort != nil {
+                Button {
+                    copyText(store.connectionURL)
+                    feedback.copied = true
+                } label: {
+                    Image(systemName: feedback.copied ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(feedback.copied ? AppDesign.success : Color.secondary)
+                        .frame(width: 24, height: 28).contentShape(Rectangle())
+                }.buttonStyle(.borderless).help("复制服务地址").accessibilityLabel("复制服务地址")
+                .task(id: feedback.copied) {
+                    guard feedback.copied else { return }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    feedback.copied = false
+                }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .help(store.serverError ?? store.connectionURL)
-        .accessibilityElement(children: .combine)
+        .padding(12)
+        .background(AppDesign.surface.opacity(0.65), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+        .padding(12)
     }
 }
 

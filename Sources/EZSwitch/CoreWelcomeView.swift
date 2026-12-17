@@ -16,7 +16,7 @@ import SwiftUI
             guard let requestedPort else { return false }
             port = requestedPort
             guard portIsAvailable else {
-                warning = "端口 \(port) 已被占用。如果这台 Mac 已在运行 EZ Switch 核心，可以直接连接。"
+                warning = "端口 \(port) 已占用。若该端口运行的是 EZ Switch，可直接连接。"
                 portText = String(port)
                 manual = true
                 return false
@@ -55,7 +55,7 @@ struct CoreWelcomeView: View {
                 .accessibilityHidden(true)
             Text(model.manual ? "连接已有核心" : "欢迎使用 EZ Switch")
                 .font(.system(size: 32, weight: .bold, design: .rounded)).padding(.top, 18)
-            Text(model.manual ? "使用这台 Mac 上另一个账户的配置和用量记录。" : "一个本地地址，随时切换你常用的 AI 模型。")
+            Text(model.manual ? "输入本机核心的端口。" : "一个地址，随时切换模型。")
                 .font(.title3).foregroundStyle(.secondary).padding(.top, 10)
             if model.manual {
                 VStack(spacing: 12) {
@@ -81,7 +81,7 @@ struct CoreWelcomeView: View {
                 model.warning = nil
                 model.manual.toggle()
             }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.top, 16)
-            Text("这台 Mac 上的账户和本机程序均可管理共享配置和用量。")
+            Text("本机所有账户和程序均可管理配置与用量。")
                 .font(.caption).foregroundStyle(.secondary).padding(.top, 32)
         }
         .frame(maxWidth: 440).padding(32)

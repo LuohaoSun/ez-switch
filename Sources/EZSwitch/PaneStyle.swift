@@ -18,35 +18,12 @@ enum PaneMetrics {
     static var symbolIndent: CGFloat { symbolWidth + symbolSpacing }
 }
 
-/// 这三页专用的三种颜色：冷灰画布、钴蓝强调、分组内的凹槽底色。
-///
-/// 分组表面、描边、阴影与语义色继续用 `AppDesign` 与 `ezsCardSurface`，这里只补
-/// `AppDesign` 没有的色值。每个色值都成对声明浅 / 深两档，页面不读 `colorScheme`。
 enum PanePalette {
-    /// 页面画布：浅色为冷灰，白色分组落在上面；深色为石墨，分组（`AppDesign.surface`）比它亮一档。
-    static let canvas: Color = paneColor(light: 0xF0F2F6, dark: 0x18191C)
-    /// 品牌钴蓝：主操作、开关、选中态、可用更新与启用的扩展图标。
-    static let cobalt: Color = paneColor(light: 0x1450C8, dark: 0x5A8AF0)
-    /// 分组内的凹槽：提示词、路径、地址胶囊与更新说明。
-    static let well: Color = paneColor(light: 0xF2F4F8, dark: 0x1C1D21)
+    static let canvas = AppDesign.canvas
+    static let cobalt = AppDesign.brand
+    static let well = AppDesign.inset
 }
 
-private func paneColor(light: UInt32, dark: UInt32) -> Color {
-    let resolved = NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        return NSColor(paneRGB: isDark ? dark : light)
-    }
-    return Color(nsColor: resolved)
-}
-
-private extension NSColor {
-    convenience init(paneRGB rgb: UInt32) {
-        self.init(srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
-                  green: CGFloat((rgb >> 8) & 0xFF) / 255,
-                  blue: CGFloat(rgb & 0xFF) / 255,
-                  alpha: 1)
-    }
-}
 
 extension View {
     /// 分组内自由内容（提示词、提示条、按钮行）的统一内边距，与 `PaneRow` 对齐。
@@ -65,7 +42,7 @@ struct PanePage<Content: View>: View {
     let subtitle: String
     private let content: Content
 
-    init(title: String, subtitle: String, @ViewBuilder content: () -> Content) {
+    init(title: String, subtitle: String = "", @ViewBuilder content: () -> Content) {
         self.title = title
         self.subtitle = subtitle
         self.content = content()

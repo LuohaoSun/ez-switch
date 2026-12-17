@@ -32,15 +32,15 @@ enum ActivityTypeScale {
 /// 钴蓝表示「进行中 / 选中 / 输入」，青绿表示「生成 / 成功 / 输出」，其余语义色只用于异常提示。
 enum ActivityTheme {
     /// 页面画布：浅色为带蓝调的冷灰，深色为近黑石墨，卡片比它亮一档。
-    static let canvas = ActivityPalette.dynamic(0xEDF0F5, 0x121316)
+    static let canvas = AppDesign.canvas
     /// 卡片内嵌块：流向图底、表头、时间线轨道、详情面板。单层底色，不再加描边。
-    static let well = ActivityPalette.dynamic(0xF3F5F9, 0x1C1D21)
+    static let well = AppDesign.inset
     /// 细分隔线与节点描边。
     static let hairline = ActivityPalette.dynamic(0xDDE2EA, 0x34363C)
     /// 悬停底色：浅色比白卡略深，深色比石墨卡片略亮。
     static let hover = ActivityPalette.dynamic(0xEFF2F7, 0x2E3035)
 
-    static let cobalt = ActivityPalette.dynamic(0x1F5BD1, 0x7CA6FF)
+    static let cobalt = AppDesign.brand
     static let teal = ActivityPalette.dynamic(0x0A817D, 0x4FD2C6)
     static let amber = ActivityPalette.dynamic(0xA96300, 0xEDB45F)
     static let rose = ActivityPalette.dynamic(0xC0413D, 0xF2766F)

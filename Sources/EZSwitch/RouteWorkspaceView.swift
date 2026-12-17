@@ -138,7 +138,7 @@ struct RouteWorkspaceView: View {
                 ui.providerToDelete = nil
             }
         } message: {
-            Text("供应商的所有模型会被删除；使用这些模型的路由将移除对应候选项。")
+            Text("该供应商的所有模型将被删除，并从相关路由中移除。")
         }
         .alert("删除路由？", isPresented: Binding(
             get: { ui.routeToDelete != nil }, set: { if !$0 { ui.routeToDelete = nil } }
@@ -156,7 +156,7 @@ struct RouteWorkspaceView: View {
     // MARK: 页面头
 
     /// 页面头 + 轻量配置摘要：供应商 / 模型 / 待凭据。
-    /// 只读现有配置，不新增状态；服务运行状态由右侧 `ServiceSummary` 单独负责，这里不重复。
+    /// 只读现有配置，不新增状态；服务运行状态由侧栏 单独负责，这里不重复。
     /// 窄窗口放不下一行时，摘要自动换到标题下方，而不是挤压标题。
     private var pageHeader: some View {
         let counts = configurationCounts
@@ -177,7 +177,7 @@ struct RouteWorkspaceView: View {
 
     private var headerTitle: some View {
         AppPageHeader(title: "供应商与路由",
-                      subtitle: "把模型拖进右侧路由，客户端只需使用路由 ID。")
+                      subtitle: "拖入模型即可添加候选项。")
     }
 
     private var configurationCounts: (providers: Int, models: Int, pendingCredentials: Int) {
@@ -253,7 +253,7 @@ struct RouteWorkspaceView: View {
             }
             if store.config.remotes.isEmpty {
                 EmptyState(title: "添加第一个供应商",
-                           detail: "先配置地址、凭据和模型，再拖到右侧路由。",
+                           detail: "填写接口地址和凭据，添加模型。",
                            symbol: "server.rack",
                            actionTitle: "添加供应商") { ui.sheet = .newProvider }
                 Spacer()
@@ -372,7 +372,7 @@ struct RouteWorkspaceView: View {
                     .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
                     .padding(.top, CollapsibleMetrics.supplierSeparatorTop)
                 if group.modelRemotes.isEmpty {
-                    Text("尚无模型。用右上角菜单获取列表或手动添加。")
+                    Text("从右上角菜单获取或添加模型。")
                         .font(.caption)
                         .foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)
@@ -462,10 +462,9 @@ struct RouteWorkspaceView: View {
         return VStack(alignment: .leading, spacing: 12) {
             panelTitle("路由 ID", count: store.config.fakes.count,
                        help: "共 \(store.config.fakes.count) 条路由")
-            ServiceSummary(store: store)
             if store.config.fakes.isEmpty {
                 EmptyState(title: "添加第一条路由",
-                           detail: "创建客户端模型 ID，然后从左侧拖入模型。",
+                           detail: "设置路由 ID，再从左侧拖入模型。",
                            symbol: "arrow.triangle.branch",
                            actionTitle: "添加路由") { ui.sheet = .route(nil) }
                 Spacer()
@@ -678,7 +677,7 @@ private struct ModelCatalogSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             ProviderSheetHeader(title: provider,
-                                subtitle: "勾选加入本地模型库，取消勾选移除；接口未返回的模型保持不变。",
+                                subtitle: "取消勾选将移除模型。列表外的模型不变。",
                                 brandKey: brandKey)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)

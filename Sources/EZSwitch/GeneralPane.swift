@@ -190,7 +190,7 @@ struct GeneralPane: View {
     }
 
     var body: some View {
-        PanePage(title: "通用", subtitle: "核心、接入工具与启动设置") {
+        PanePage(title: "通用") {
             corePanel
             harnessPanel
             startupPanel
@@ -268,7 +268,7 @@ struct GeneralPane: View {
                 )
             HStack(alignment: .center, spacing: 12) {
                 Text(core.mode == .connect
-                     ? "模型 ID 以所连核心为准，请把提示词中的 <model-id> 换成核心里已配置的模型 ID。"
+                     ? "将 <model-id> 替换为已有的路由 ID。"
                      : "将提示词交给 \(draft.harness.displayName) 完成接入。")
                     .font(.caption)
                     .foregroundStyle(.secondary)

@@ -9,11 +9,11 @@ struct ExtensionsPane: View {
     var onOpenSuppliers: (() -> Void)? = nil
 
     var body: some View {
-        PanePage(title: "扩展", subtitle: "启用和管理可选功能") {
+        PanePage(title: "扩展") {
             if BuiltinExtensions.panes.isEmpty {
                 AppPageState(
                     title: "暂无可用扩展",
-                    detail: "当前构建没有可用的扩展。",
+                    detail: "此版本未包含扩展。",
                     symbol: "puzzlepiece.extension"
                 )
             }

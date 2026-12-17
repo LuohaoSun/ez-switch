@@ -75,7 +75,7 @@ struct CoreModeEditor: View {
                     .onSubmit(onSubmit)
             }
             if draft.validPort == nil {
-                Text("请输入 1–65535 之间的整数端口。")
+                Text("端口范围为 1–65535。")
                     .font(.caption)
                     .foregroundStyle(AppDesign.danger)
                     .padding(.leading, PaneMetrics.rowInset + PaneMetrics.symbolIndent)
@@ -105,7 +105,7 @@ enum CoreSettingsCommands {
 /// 通用设置里的“核心”卡片内容，放进 `PaneGroup("核心") { … }` 使用。
 struct CoreSettingsCard: View {
     /// 卡片下方的脚注，由放置分组的页面传给 `PaneGroup(footer:)`。
-    static let accessNote = "这台 Mac 上的其他账户和本机程序可连接核心，管理配置和用量。只有托管账户能停止或重启核心。"
+    static let accessNote = "本机账户和程序可管理配置与用量。仅托管账户可停止或重启核心。"
 
     /// 接入工具使用、可复制的核心地址。
     let endpointURL: String

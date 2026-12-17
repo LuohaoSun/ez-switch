@@ -85,7 +85,7 @@ struct PerformanceView: View {
                     } else if summary.requestTTFTSamples > 0 {
                         StatusBanner(tone: .info,
                                      systemImage: "info.circle",
-                                     message: "暂无完整 TTFT 分段。仅新采集且计时完整的 HTTP 流式请求计入分段统计。")
+                                     message: "暂无计时完整的 HTTP 流式请求。")
                     }
                     requestChartCard
                     comparisonCard
@@ -498,7 +498,7 @@ struct PerformanceView: View {
     private var noHistoryState: some View {
         UsagePageState(kind: .empty,
                        title: "当前区间暂无记录",
-                       detail: "将客户端指向本机地址并转发请求，或切换时间区间查看历史数据。这里会显示请求数及流式请求的平均 TTFT、平均 TPS 和平均 TPS(含TTFT)。",
+                       detail: "发送一次请求，或选择其他时段。",
                        symbol: "speedometer")
     }
 
@@ -512,13 +512,13 @@ struct PerformanceView: View {
     /// 选中柱时点名所选时段，避免把「这一小时没样本」误读成「整个区间没样本」。
     private var noSamplesBannerText: String {
         let scope = model.performanceSelectedBucket.map { "所选时段（\($0.label())）" } ?? "当前区间"
-        return "\(scope)有转发记录，但暂无 TTFT、TPS 或 TPS(含TTFT) 样本。只有成功完成的流式请求参与性能统计。"
+        return "\(scope)暂无有效流式样本。"
     }
 
     private func errorState(_ message: String) -> some View {
         UsagePageState(kind: .error,
                        title: "性能统计不可用",
-                       detail: "\(message)\n请求转发不受影响；统计恢复后会继续记录。",
+                       detail: "\(message)\n请求仍可正常转发。",
                        symbol: "exclamationmark.triangle") {
             Button {
                 Task { await model.refresh(store: store) }
@@ -541,7 +541,7 @@ struct PerformanceView: View {
     private func warningBanner(_ message: String) -> some View {
         StatusBanner(tone: .warning,
                      systemImage: "exclamationmark.triangle.fill",
-                     message: "刷新失败：\(message)（显示上次成功的数据；转发不受影响。）")
+                     message: "刷新失败：\(message)（保留上次数据）")
     }
 }
 
@@ -626,7 +626,7 @@ struct PerformanceRequestChart: View {
 
     private var hint: String {
         model.performanceActiveBucket == nil
-            ? "悬停查看请求数，点击柱子查看该时段性能"
+            ? "点选柱形查看明细"
             : "再次点击所选柱或空白处，恢复整个区间"
     }
 }

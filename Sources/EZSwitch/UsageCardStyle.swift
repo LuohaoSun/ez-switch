@@ -41,7 +41,7 @@ enum UsageCardMetrics {
 /// 若 `AppDesign` 日后收编这几档中性色，把对应常量改成转发即可，页面无需改动。
 enum UsagePalette {
     /// 页面画布：浅色为冷灰，深色为石墨。白色 / 石墨卡片（`AppDesign.surface`）在其上高一档。
-    static let canvas: Color = usageDynamicColor(light: 0xF1F3F7, dark: 0x141519)
+    static let canvas: Color = AppDesign.canvas
     /// 钴蓝：输入序列、请求数序列。
     static let cobalt: Color = AppDesign.chartInput
     /// 品牌钴蓝：主指标数值与选中态，比序列色略深，保证大字对比度。

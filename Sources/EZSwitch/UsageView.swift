@@ -79,7 +79,7 @@ struct UsageView: View {
                 Task { await model.clearHistory(store: store) }
             }
         } message: {
-            Text("将永久删除全部本机用量记录，无法恢复。路由和供应商配置不受影响。")
+            Text("将永久删除此核心的全部用量记录。路由和供应商配置不变。")
         }
         .task(id: model.reloadKey) {
             await model.runRefreshLoop(store: store)
@@ -93,7 +93,7 @@ struct UsageView: View {
     private var header: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
-                AppPageHeader(title: pageTitle, subtitle: pageSubtitle)
+                AppPageHeader(title: pageTitle)
                 Spacer(minLength: 8)
                 headerStatus
             }
@@ -106,12 +106,6 @@ struct UsageView: View {
 
     private var pageTitle: String {
         model.section == .usage ? "用量" : "性能"
-    }
-
-    private var pageSubtitle: String {
-        model.section == .usage
-            ? "本机转发的 Token 用量与缓存命中，按所选区间汇总。"
-            : "按所选区间汇总请求数、失败率、TTFT、TPS 和 TPS(含TTFT)。"
     }
 
     /// 右侧状态：导出 / 清除进度与图表选择 chip，宽度固定，不参与标题换行。
@@ -601,14 +595,14 @@ struct UsageView: View {
     private var emptyState: some View {
         UsagePageState(kind: .empty,
                        title: "当前区间暂无记录",
-                       detail: "把客户端指向本机地址并成功转发一次请求，或切换到其他时间区间查看历史用量；这里会按天汇总 Token 用量。转发本身不受影响。",
+                       detail: "发送一次请求，或选择其他时段。",
                        symbol: "chart.bar.xaxis")
     }
 
     private func errorState(_ message: String) -> some View {
         UsagePageState(kind: .error,
                        title: "统计不可用",
-                       detail: "\(message)\n请求转发不受影响；统计恢复后会继续记录。",
+                       detail: "\(message)\n请求仍可正常转发。",
                        symbol: "exclamationmark.triangle") {
             Button {
                 Task { await model.refresh(store: store) }
@@ -631,7 +625,7 @@ struct UsageView: View {
     private func warningBanner(_ message: String) -> some View {
         StatusBanner(tone: .warning,
                      systemImage: "exclamationmark.triangle.fill",
-                     message: "刷新失败：\(message)（显示上次成功的数据；转发不受影响。）")
+                     message: "刷新失败：\(message)（保留上次数据）")
     }
 }
 
@@ -729,7 +723,7 @@ struct UsageTokenChart: View {
 
     private var hint: String {
         model.activeBucket == nil
-            ? "悬停查看数值，点击柱子查看该时段明细"
+            ? "点选柱形查看明细"
             : "再次点击所选柱或空白处，恢复整个区间"
     }
 }
