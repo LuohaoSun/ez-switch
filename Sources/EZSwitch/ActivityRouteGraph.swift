@@ -25,8 +25,8 @@ struct ActivityRouteGraph: View {
     let onToggleUpstream: (String) -> Void
     let onClear: () -> Void
 
-    /// 无进行中请求时的占位高度（空状态三段文字）。
-    private static let idleHeight: CGFloat = 132
+    /// 无进行中请求时的占位高度（空状态单行）。
+    private static let idleHeight: CGFloat = 56
 
     /// 图高度：单节点紧凑、多节点不重叠，展示数量封顶后高度不再增长。
     static func height(forNodeCount count: Int) -> CGFloat {
@@ -141,7 +141,8 @@ struct ActivityRouteGraph: View {
         return Button { onToggleRequest(row.id) } label: {
             RouteNodeFace(width: layout.sideWidth, height: ActivityRouteGraphGeometry.nodeHeight,
                           color: color, selected: selected,
-                          badge: ActivityTheme.color(for: row.tone)) {
+                          // 状态点只留给在途与异常；正常结束的节点不再挂点，降低成功噪音。
+                          badge: row.emphasis == .quiet ? nil : ActivityTheme.color(for: row.tone)) {
                 nodeLabel(title: title, accent: color.opacity(row.isActive ? 1 : 0.6)) {
                     Text(detail)
                         .font(ActivityTypeScale.nodeSubtitle).foregroundStyle(.secondary)
@@ -265,21 +266,18 @@ struct ActivityRouteGraph: View {
         return "0 条在途"
     }
 
+    /// 空闲占位：一行符号 + 一句话，不再附带常驻的说明文字。
     private var idleState: some View {
-        VStack(spacing: 7) {
+        HStack(spacing: 8) {
             Image(systemName: "arrow.triangle.branch")
-                .font(.system(size: 15, weight: .medium))
-                .foregroundStyle(ActivityTheme.cobalt)
-                .frame(width: 34, height: 34)
-                .background(ActivityTheme.cobalt.opacity(0.10), in: Circle())
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(ActivityTheme.cobalt.opacity(0.8))
                 .accessibilityHidden(true)
             Text("当前没有进行中的请求")
-                .font(ActivityTypeScale.labelMedium).foregroundStyle(.secondary)
-            Text("客户端发起请求后，这里会实时显示「请求 → EZSwitch → 上游」的流向。")
-                .font(ActivityTypeScale.cell).foregroundStyle(.tertiary).multilineTextAlignment(.center)
+                .font(ActivityTypeScale.label).foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .padding(16)
+        .padding(.vertical, 8)
     }
 
     // MARK: 辅助

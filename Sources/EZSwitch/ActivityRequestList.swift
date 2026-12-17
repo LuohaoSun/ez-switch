@@ -154,10 +154,11 @@ struct ActivityRequestRow: View {
     private var rowBackground: Color {
         if isHighlighted { return ActivityTheme.cobalt.opacity(0.07) }
         if hover.isHovered { return ActivityTheme.hover }
-        return row.phase == .failed ? ActivityTheme.rose.opacity(0.04) : Color.clear
+        return row.phase == .failed ? ActivityTheme.rose.opacity(0.05) : Color.clear
     }
 
-    /// 左缘状态轨：高亮为钴蓝，最终失败为玫瑰，进行中沿用该请求在流向图里的识别色。
+    /// 左缘状态轨：高亮为钴蓝；异常（失败 / 回退 / 停顿 / 慢请求）取各自的语义色；
+    /// 正常进行中沿用该请求在流向图里的识别色；正常结束的行没有状态轨，成功不制造噪音。
     private var stateRail: some View {
         Rectangle()
             .fill(railColor ?? Color.clear)
@@ -166,8 +167,11 @@ struct ActivityRequestRow: View {
 
     private var railColor: Color? {
         if isHighlighted { return ActivityTheme.cobalt }
-        if row.phase == .failed { return ActivityTheme.rose }
-        return row.isActive ? accent : nil
+        switch row.emphasis {
+        case .alert: return statusTone
+        case .live: return accent
+        case .quiet: return nil
+        }
     }
 
     private var statusTone: Color { ActivityTheme.color(for: row.tone) }
@@ -196,7 +200,7 @@ struct ActivityRequestRow: View {
 
             upstreamCell
 
-            statusPill
+            statusCell
                 .activityCell(.leading)
                 .help(statusHelp)
 
@@ -210,44 +214,61 @@ struct ActivityRequestRow: View {
 
             numberCell(row.durationText)
 
+            // 两列 TPS 与耗时同为次色：有效值是常态，不再给成功行单独着色，颜色留给异常。
             numberCell(row.tpsIncludingTTFTText)
                 .help("\(ActivityPerformanceHelp.tpsIncluding)\n当前：\(row.tpsIncludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TPS(含TTFT) \(row.tpsIncludingTTFTText)")
-            // 生成速度是这张表唯一的强调列：有效值用青绿，与菜单栏吞吐图的输出色一致。
-            numberCell(row.tpsExcludingTTFTText, tint: ActivityTheme.teal)
-                .help("\(ActivityPerformanceHelp.tpsExcluding)\n\(ActivityPerformanceHelp.validity)")
+            numberCell(row.tpsExcludingTTFTText)
+                .help("\(ActivityPerformanceHelp.tpsExcluding)\n当前：\(row.tpsExcludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TPS \(row.tpsExcludingTTFTText)")
         }
         .padding(.horizontal, ActivityColumns.cardInset)
-        .padding(.vertical, 9)
+        .padding(.vertical, 7)
         .contentShape(Rectangle())
         .onTapGesture {
             withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.12)) { onToggleExpand() }
         }
     }
 
-    /// 状态胶囊：语义色文字 + 11% 淡底 + 0.5pt 同色细边。宽度仍是「文字 + 左右内边距」，列宽测试口径不变。
-    private var statusPill: some View {
-        Text(row.statusText)
-            .font(ActivityTypeScale.pill)
-            .foregroundStyle(statusTone)
+    /// 状态单元：异常强调、成功降噪。三档共用同样的左右内边距，文字左缘在各行对齐，宽度口径不变：
+    /// - 异常（失败 / 回退 / 停顿 / 慢请求）：语义色胶囊（11% 淡底 + 0.5pt 同色细边）；
+    /// - 进行中的正常阶段：语义色纯文字；
+    /// - 正常结束（成功 / 取消）：次要色纯文字，没有胶囊、对勾或底色。
+    @ViewBuilder
+    private var statusCell: some View {
+        switch row.emphasis {
+        case .alert:
+            statusLabel(weight: .medium, color: statusTone)
+                .background(statusTone.opacity(0.11), in: Capsule())
+                .overlay(Capsule().strokeBorder(statusTone.opacity(0.24), lineWidth: 0.5))
+        case .live:
+            statusLabel(weight: .medium, color: statusTone)
+        case .quiet:
+            statusLabel(weight: .regular, color: Color.secondary)
+        }
+    }
+
+    private func statusLabel(weight: Font.Weight, color: Color) -> some View {
+        Text(row.displayStatusText)
+            .font(.system(size: 11, weight: weight))
+            .foregroundStyle(color)
             .lineLimit(1)
             .minimumScaleFactor(0.85)
             .padding(.horizontal, ActivityColumns.statusPillInset)
             .padding(.vertical, 2)
-            .background(statusTone.opacity(0.11), in: Capsule())
-            .overlay(Capsule().strokeBorder(statusTone.opacity(0.24), lineWidth: 0.5))
     }
 
     /// 数字单元：全部数字列同一字体（11pt 圆体、逐位等宽），强弱只靠颜色——
-    /// token 用主色，时间与性能列用次色，缺失值（「—」）再淡一档，不和有值的数字抢眼。
-    /// `tint` 只给有值的单元换色（青绿 TPS、琥珀慢 TTFT）。
+    /// token 用主色，时间与性能列用次色；无值（「—」）最淡，明确的零（「0」）用次要色，二者可分。
+    /// `tint` 只给有值的单元换色（目前只有琥珀的慢 TTFT）。
     /// 数字宁可略微越出列宽，也不折行、不被截成「148,2…」。
     private func numberCell(_ text: String, alignment: Alignment = .trailing,
                             emphasized: Bool = false, tint: Color? = nil) -> some View {
         let style: AnyShapeStyle
         if text == Self.missing {
             style = AnyShapeStyle(HierarchicalShapeStyle.tertiary)
+        } else if text == "0" {
+            style = AnyShapeStyle(HierarchicalShapeStyle.secondary)
         } else if let tint {
             style = AnyShapeStyle(tint)
         } else {
@@ -267,8 +288,8 @@ struct ActivityRequestRow: View {
     /// 但回退了几次仍然看得到（明细、复制文本里也有）。
     private var statusHelp: String {
         if let progress = row.progressHelp { return progress }
-        guard row.attemptCount > 1 else { return row.statusText }
-        return "\(row.statusText) · 第 \(row.attemptIndex)/\(row.attemptCount) 次尝试"
+        guard row.attemptCount > 1 else { return row.displayStatusText }
+        return "\(row.displayStatusText) · 第 \(row.attemptIndex)/\(row.attemptCount) 次尝试"
     }
 
     /// 上游模型列：provider 与 model 分两行，长文本尾部截断、悬停可看全称。
@@ -285,8 +306,9 @@ struct ActivityRequestRow: View {
                     .lineLimit(1).truncationMode(.middle)
             }
             if !row.hasUpstream {
+                // 无值：与「—」同一档的最淡色。
                 Text("未绑定上游")
-                    .font(ActivityTypeScale.cell).foregroundStyle(.secondary)
+                    .font(ActivityTypeScale.cell).foregroundStyle(.tertiary)
                     .lineLimit(1)
             }
         }
@@ -306,27 +328,66 @@ struct ActivityRequestRow: View {
             .overlay(Capsule().strokeBorder(ActivityTheme.hairline, lineWidth: 0.5))
     }
 
-    /// 展开详情：收进一块下沉的冷灰面板，左缘用该请求的识别色做引导线，与流向图连线同色。
+    // MARK: 展开详情
+
+    /// 详情文本按性质分成四类块，长文本各自按合适的方式折行，而不是全部堆成同样的整段：
+    /// - `headline`：首句结论，整句折行；异常请求用语义色；
+    /// - `attempts`：回退链，每次尝试单独一行（序号 + 描述），结论另起一行，不再是一条超长的「A → B → C」；
+    /// - `segments`：「A · B · C」并列短语（缓存 / 推理 / 首字 / 请求形状等），以短语为单位折行，
+    ///   窄了整段换到下一行，不会在短语中间断开；
+    /// - `note`：其余说明句，整句折行。
+    /// 数据与顺序与 `detailLines` 完全一致，只是版式不同。
+    private enum DetailBlock {
+        case headline(String)
+        case attempts(conclusion: String?)
+        case segments([String])
+        case note(String)
+    }
+
+    private var detailBlocks: [DetailBlock] {
+        var blocks: [DetailBlock] = []
+        for (index, line) in row.detailLines.enumerated() {
+            if index == 0 {
+                if let chain = row.attemptChainText, line.hasPrefix(chain) {
+                    let rest = String(line.dropFirst(chain.count))
+                        .trimmingCharacters(in: CharacterSet(charactersIn: "；; "))
+                    blocks.append(.attempts(conclusion: rest.isEmpty ? nil : rest))
+                } else {
+                    blocks.append(.headline(line))
+                }
+            } else if line.contains(" · ") {
+                blocks.append(.segments(line.components(separatedBy: " · ")))
+            } else {
+                blocks.append(.note(line))
+            }
+        }
+        return blocks
+    }
+
+    /// 展开详情：收进一块下沉的冷灰面板，左缘引导线：异常取状态语义色，其余用该请求的识别色（与流向图连线同色）。
     private var detail: some View {
         HStack(alignment: .top, spacing: 10) {
             Capsule()
-                .fill(accent.opacity(0.7))
+                .fill(row.emphasis == .alert ? statusTone.opacity(0.8) : accent.opacity(0.5))
                 .frame(width: 2)
 
-            VStack(alignment: .leading, spacing: 5) {
-                ForEach(Array(row.detailLines.enumerated()), id: \.offset) { _, line in
-                    Text(line)
-                        .font(ActivityTypeScale.label)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                ForEach(Array(detailBlocks.enumerated()), id: \.offset) { _, block in
+                    blockView(block)
                 }
                 if let timing = row.ttftBreakdown {
                     TTFTBreakdownView(timing: timing)
-                        .padding(.vertical, 6)
+                        .padding(.vertical, 4)
                 }
-                Text(row.detailFooterText)
-                    .font(ActivityTypeScale.cell).foregroundStyle(.tertiary)
-                    .padding(.top, 1)
+                ActivityFlowLayout(horizontalSpacing: 12, verticalSpacing: 2) {
+                    ForEach(Array(row.detailFooterText.components(separatedBy: " · ").enumerated()),
+                            id: \.offset) { _, part in
+                        Text(part)
+                            .font(ActivityTypeScale.cell)
+                            .foregroundStyle(.tertiary)
+                    }
+                }
+                .padding(.top, 1)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         }
@@ -334,9 +395,110 @@ struct ActivityRequestRow: View {
         .padding(.horizontal, 10)
         .background(ActivityTheme.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
         .padding(.top, 2)
-        .padding(.bottom, 10)
+        .padding(.bottom, 8)
         .padding(.leading, ActivityColumns.detailLeading)
         .padding(.trailing, ActivityColumns.cardInset)
         .textSelection(.enabled)
+    }
+
+    @ViewBuilder
+    private func blockView(_ block: DetailBlock) -> some View {
+        switch block {
+        case .headline(let text):
+            Text(text)
+                .font(ActivityTypeScale.label)
+                .foregroundStyle(row.emphasis == .alert ? statusTone : Color.secondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        case .attempts(let conclusion):
+            attemptList(conclusion: conclusion)
+        case .segments(let parts):
+            ActivityFlowLayout(horizontalSpacing: 14, verticalSpacing: 3) {
+                ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
+                    Text(part)
+                        .font(ActivityTypeScale.label)
+                        .foregroundStyle(.secondary)
+                }
+            }
+        case .note(let text):
+            Text(text)
+                .font(ActivityTypeScale.label)
+                .foregroundStyle(.secondary)
+                .lineSpacing(2)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    /// 回退链：每次尝试一行，序号列右对齐；失败的尝试序号用琥珀色，成功与进行中保持淡色。
+    private func attemptList(conclusion: String?) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            ForEach(row.attempts) { attempt in
+                HStack(alignment: .firstTextBaseline, spacing: 6) {
+                    Text("\(attempt.attempt)")
+                        .font(ActivityTypeScale.cell)
+                        .monospacedDigit()
+                        .foregroundStyle(attempt.outcome.isFailure ? ActivityTheme.amber : Color.secondary.opacity(0.7))
+                        .frame(width: 14, alignment: .trailing)
+                    Text(attempt.chainPhrase)
+                        .font(ActivityTypeScale.label)
+                        .foregroundStyle(.secondary)
+                        .lineSpacing(2)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            if let conclusion {
+                Text(conclusion)
+                    .font(ActivityTypeScale.label)
+                    .foregroundStyle(row.emphasis == .alert ? statusTone : Color.secondary)
+                    .padding(.leading, 20)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+    }
+}
+
+/// 并列短语的流式布局：一行放得下就横排，放不下就整个短语换到下一行；
+/// 单个短语本身比一行还长时，限制到整行宽度，由它自己在内部折行。
+/// 用自定义 `Layout` 而不是 `LazyVGrid`：短语宽度各不相同，网格会把它们撑成等宽列。
+private struct ActivityFlowLayout: Layout {
+    var horizontalSpacing: CGFloat = 12
+    var verticalSpacing: CGFloat = 3
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        arrange(maxWidth: proposal.width ?? .infinity, subviews: subviews).size
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let result = arrange(maxWidth: bounds.width, subviews: subviews)
+        for (subview, frame) in zip(subviews, result.frames) {
+            subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
+                          anchor: .topLeading,
+                          proposal: ProposedViewSize(width: frame.width, height: frame.height))
+        }
+    }
+
+    private func arrange(maxWidth: CGFloat, subviews: Subviews) -> (frames: [CGRect], size: CGSize) {
+        var frames: [CGRect] = []
+        var x: CGFloat = 0
+        var y: CGFloat = 0
+        var rowHeight: CGFloat = 0
+        var usedWidth: CGFloat = 0
+        for subview in subviews {
+            let natural = subview.sizeThatFits(.unspecified)
+            let width = min(natural.width, maxWidth)
+            let height = width < natural.width
+                ? subview.sizeThatFits(ProposedViewSize(width: width, height: nil)).height
+                : natural.height
+            if x > 0, x + width > maxWidth {
+                x = 0
+                y += rowHeight + verticalSpacing
+                rowHeight = 0
+            }
+            frames.append(CGRect(x: x, y: y, width: width, height: height))
+            usedWidth = max(usedWidth, x + width)
+            x += width + horizontalSpacing
+            rowHeight = max(rowHeight, height)
+        }
+        return (frames, CGSize(width: usedWidth, height: frames.isEmpty ? 0 : y + rowHeight))
     }
 }

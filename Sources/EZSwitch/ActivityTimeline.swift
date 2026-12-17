@@ -147,7 +147,8 @@ private struct ActivityTimelineLaneRow: View {
                 }.frame(width: labelWidth, alignment: .leading)
                 track(row)
                 HStack(spacing: 4) {
-                    Text(row.graphStatusText).foregroundStyle(ActivityTheme.color(for: row.tone))
+                    // 异常与进行中保留语义色，正常结束降为次要色，成功不抢眼。
+                    Text(row.graphStatusText).foregroundStyle(row.statusForeground)
                     Text(row.isStalled ? ActivityFormat.elapsed(ms: row.outputSilenceMS ?? 0) : row.durationText)
                         .monospacedDigit().foregroundStyle(.secondary).frame(width: 50, alignment: .trailing)
                 }.frame(width: statusWidth, alignment: .trailing)
@@ -179,8 +180,11 @@ private struct ActivityTimelineLaneRow: View {
 
     private func railColor(_ row: ActivityRowModel) -> Color? {
         if isHighlighted { return ActivityTheme.cobalt }
-        if row.phase == .failed { return ActivityTheme.rose }
-        return row.isActive ? accent : nil
+        switch row.emphasis {
+        case .alert: return ActivityTheme.color(for: row.tone)
+        case .live: return accent
+        case .quiet: return nil
+        }
     }
 
     /// 轨道：浅底圆角槽 + 四条等分刻度 + 分段条；最右一条刻度是「现在」，钴蓝着色。
@@ -197,8 +201,10 @@ private struct ActivityTimelineLaneRow: View {
                 let x = min(band.start * size.width, size.width - 2)
                 let width = max(2, band.end * size.width - x)
                 let rect = CGRect(x: x, y: (size.height - 10) / 2, width: width, height: 10)
+                // 失败与停顿段始终全色；已结束请求的其余段压淡，进行中的保持全色。
+                let emphasized = row.isActive || band.kind == .failed || band.kind == .stalled
                 context.fill(Path(roundedRect: rect, cornerRadius: min(3, width / 2)),
-                             with: .color(band.kind.color.opacity(row.isActive ? 1 : 0.78)))
+                             with: .color(band.kind.color.opacity(emphasized ? 1 : 0.6)))
             }
         }.frame(height: lineHeight)
     }
@@ -231,13 +237,14 @@ struct ActivityTimeline: View {
             .font(ActivityTypeScale.cell).foregroundStyle(.secondary).frame(height: 17)
             .padding(.horizontal, Self.sideInset)
             if lanes.isEmpty {
-                VStack(spacing: 6) {
+                // 空态只留一行：符号 + 一句话。
+                HStack(spacing: 8) {
                     Image(systemName: "clock")
-                        .font(.system(size: 14, weight: .medium)).foregroundStyle(.tertiary)
+                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.tertiary)
                         .accessibilityHidden(true)
                     Text("这段时间内没有匹配的请求").font(ActivityTypeScale.label).foregroundStyle(.secondary)
                 }
-                .frame(maxWidth: .infinity).frame(height: 60)
+                .frame(maxWidth: .infinity).frame(height: 44)
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {

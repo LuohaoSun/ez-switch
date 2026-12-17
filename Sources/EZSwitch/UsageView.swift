@@ -86,29 +86,67 @@ struct UsageView: View {
         }
     }
 
-    // MARK: - 顶部区间控制
+    // MARK: - 顶部标题与区间控制
 
-    /// 紧凑页头：标题 + 一句口径说明，下面紧接区间筛选，不铺大块留白。
+    /// 紧凑页头：标题与区间选择同一行（右侧依次是图表选择 chip 与日期范围）；
+    /// 宽度放不下时回落成两行：标题 + chip 一行，区间选择 + 日期范围一行。
     /// 页面标题由这里提供，避免窗口标题与内容标题两处抢层级。
     private var header: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            HStack(alignment: .firstTextBaseline, spacing: 12) {
-                AppPageHeader(title: pageTitle)
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 14) {
+                titleView
+                rangePicker
+                if model.preset == .custom {
+                    customDaysControl
+                }
                 Spacer(minLength: 8)
-                headerStatus
+                if hasHeaderStatus {
+                    headerStatus
+                }
+                rangeSummaryView
             }
-            rangeBar
+
+            VStack(alignment: .leading, spacing: 8) {
+                HStack(alignment: .center, spacing: 12) {
+                    titleView
+                    Spacer(minLength: 8)
+                    if hasHeaderStatus {
+                        headerStatus
+                    }
+                }
+                HStack(alignment: .center, spacing: 12) {
+                    rangePicker
+                    if model.preset == .custom {
+                        customDaysControl
+                    }
+                    rangeSummaryView
+                    Spacer(minLength: 0)
+                }
+            }
         }
         .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
+        .padding(.top, 12)
+        .padding(.bottom, 10)
     }
 
     private var pageTitle: String {
         model.section == .usage ? "用量" : "性能"
     }
 
-    /// 右侧状态：导出 / 清除进度与图表选择 chip，宽度固定，不参与标题换行。
+    /// 标题取共享的页面标题样式，但按内容宽度排布，让区间选择紧跟在它后面。
+    private var titleView: some View {
+        AppPageHeader(title: pageTitle)
+            .fixedSize(horizontal: true, vertical: false)
+    }
+
+    private var hasHeaderStatus: Bool {
+        model.isExporting || model.isClearing
+            || model.shownPendingBucket != nil
+            || model.shownSelectionError != nil
+            || model.shownSelectedBucket != nil
+    }
+
+    /// 状态：导出 / 清除进度与图表选择 chip，按内容宽度排布，不参与标题换行。
     private var headerStatus: some View {
         HStack(spacing: 8) {
             if model.isExporting || model.isClearing {
@@ -125,38 +163,31 @@ struct UsageView: View {
         .fixedSize()
     }
 
-    /// 区间筛选条：与页头同宽，窄窗口下由日期说明让出空间。
-    private var rangeBar: some View {
-        HStack(spacing: 12) {
-            Picker("时间区间", selection: $model.preset) {
-                ForEach(UsageRangePreset.pagePresets) { preset in
-                    Text(preset.title).tag(preset)
-                }
+    private var rangePicker: some View {
+        Picker("时间区间", selection: $model.preset) {
+            ForEach(UsageRangePreset.pagePresets) { preset in
+                Text(preset.title).tag(preset)
             }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .fixedSize()
-            .accessibilityLabel("时间区间")
-
-            if model.preset == .custom {
-                customDaysControl
-            }
-
-            HStack(spacing: 5) {
-                Image(systemName: "calendar")
-                    .font(.caption)
-                    .accessibilityHidden(true)
-                Text(rangeSummary)
-                    .monospacedDigit()
-                    .lineLimit(1)
-                    .truncationMode(.tail)
-                    .minimumScaleFactor(0.85)
-            }
-            .font(.subheadline)
-            .foregroundStyle(.secondary)
-
-            Spacer(minLength: 0)
         }
+        .pickerStyle(.segmented)
+        .labelsHidden()
+        .fixedSize()
+        .accessibilityLabel("时间区间")
+    }
+
+    /// 日期范围：单日（今天）只写一天，不重复成「12月17日 – 12月17日」。
+    private var rangeSummaryView: some View {
+        HStack(spacing: 5) {
+            Image(systemName: "calendar")
+                .font(.caption)
+                .accessibilityHidden(true)
+            Text(rangeSummary)
+                .monospacedDigit()
+                .lineLimit(1)
+        }
+        .font(.subheadline)
+        .foregroundStyle(.secondary)
+        .fixedSize()
     }
 
     /// 自定义「近 N 天」输入：与区间选择器同一行，窄窗口下由日期说明让出空间。
@@ -181,7 +212,9 @@ struct UsageView: View {
 
     private var rangeSummary: String {
         let range = model.range
-        return "\(UsageFormat.day(range.from)) – \(UsageFormat.day(range.inclusiveEnd))"
+        let start = UsageFormat.day(range.from)
+        let end = UsageFormat.day(range.inclusiveEnd)
+        return start == end ? start : "\(start) – \(end)"
     }
 
     /// 已选柱的时段指示与清除入口：选中态用品牌钴蓝着色。
@@ -277,7 +310,7 @@ struct UsageView: View {
             emptyState
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+                VStack(alignment: .leading, spacing: UsageCardMetrics.sectionSpacing) {
                     if let error = model.lastError {
                         warningBanner(error)
                     }
@@ -286,8 +319,8 @@ struct UsageView: View {
                     detailsCard
                 }
                 .padding(.horizontal, AppDesign.Space.page)
-                .padding(.top, 18)
-                .padding(.bottom, 28)
+                .padding(.top, 14)
+                .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -352,23 +385,26 @@ struct UsageView: View {
                    accent: UsagePalette.cobalt.opacity(0.45))
     }
 
-    /// 缓存命中率卡：上游没上报缓存/输入或输入为 0 时显示「—」，不用精确的 0% 冒充缺失；
-    /// 比例条只在命中率已知时绘制。
+    /// 缓存命中率卡：上游没上报缓存/输入或输入为 0 时显示「—」（无值），不用精确的 0% 冒充缺失；
+    /// 比例条只在命中率已知时绘制。说明行只在有状态要交代时出现（未上报 / 无输入 / 部分覆盖），
+    /// 常态下的「命中/输入」公式不再常驻，口径留在 tooltip。
     private var cacheRateTile: some View {
-        StatTile(title: "缓存命中率",
-                 value: UsageFormat.cacheRateText(model.cacheHitRate),
-                 caption: model.cacheRateCaption,
-                 help: model.cacheRateHelp,
-                 accent: UsagePalette.slate,
-                 meter: model.cacheHitRate,
-                 meterTint: UsagePalette.teal)
+        let caption = model.cacheRateCaption
+        return StatTile(title: "缓存命中率",
+                        value: UsageFormat.cacheRateText(model.cacheHitRate),
+                        caption: caption == "命中/输入" ? "" : caption,
+                        help: model.cacheRateHelp,
+                        accent: UsagePalette.slate,
+                        meter: model.cacheHitRate,
+                        meterTint: UsagePalette.teal)
     }
 
+    /// 无值与零值分开：上游没上报显示「—」+「未上报」；上报了且为 0 显示「0」+ 单位。
     private func metricTile(title: String, value: Int, reported: Int, attempts: Int, unit: String,
                             helpNote: String? = nil, primary: Bool = false,
                             accent: Color) -> some View {
         let missing = attempts > 0 && reported == 0
-        let base = missing ? "\(title)：本区间未上报（—）"
+        let base = missing ? "\(title)：本区间无值，上游未上报（—）"
                            : "\(title)：\(UsageFormat.exact(value)) \(unit)"
         return StatTile(title: title,
                         value: missing ? "—" : UsageFormat.compact(value),
@@ -418,7 +454,7 @@ struct UsageView: View {
                 .frame(width: 220)
                 .accessibilityLabel("按分组查看用量")
             }
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
 
             tableHeader
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -433,9 +469,9 @@ struct UsageView: View {
                     }
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, 2)
         }
-        .cardSurface()
+        .cardSurface(padding: UsageCardMetrics.cardPadding)
     }
 
     /// 表头是一条圆角浅底带，行内缩与数据行一致，列宽逐列对齐。
@@ -450,11 +486,20 @@ struct UsageView: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
         .padding(.horizontal, UsageCardMetrics.tableInset)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .background(
             AppDesign.inset,
             in: RoundedRectangle(cornerRadius: UsageCardMetrics.rowCornerRadius, style: .continuous)
         )
+    }
+
+    /// 列头文案：与总览指标同名（缓存命中 / 缓存命中率），表头、指标卡与口径说明用同一套词。
+    private func displayTitle(_ key: UsageSortKey) -> String {
+        switch key {
+        case .cached: return "缓存命中"
+        case .cacheRate: return "缓存命中率"
+        case .name, .input, .output: return key.title
+        }
     }
 
     /// 列头即排序入口：点击按该列排序，再次点击反向；当前排序列右侧显示方向箭头。
@@ -464,14 +509,14 @@ struct UsageView: View {
         return Button {
             model.toggleUsageSort(key)
         } label: {
-            SortHeaderLabel(title: key.title,
+            SortHeaderLabel(title: displayTitle(key),
                             leading: key == .name,
                             isActive: isActive,
                             ascending: model.usageSortAscending)
         }
         .buttonStyle(.plain)
         .help(headerHelp(key))
-        .accessibilityLabel("按\(key.title)列排序")
+        .accessibilityLabel("按\(displayTitle(key))列排序")
         .accessibilityValue(isActive
                             ? (model.usageSortAscending ? "已按升序排列" : "已按降序排列")
                             : "未排序")
@@ -494,7 +539,7 @@ struct UsageView: View {
         case .name:
             return "\(base)。"
         case .input, .output, .cached, .cacheRate:
-            return "\(base)；未上报/未知恒定置后。"
+            return "\(base)；无值（—）恒定置后。"
         }
     }
 
@@ -510,14 +555,14 @@ struct UsageView: View {
         case .cached:
             return "缓存命中 token，是输入的子集。"
         case .cacheRate:
-            return "缓存命中率 = 已上报缓存 ÷ 已上报输入；未上报或无输入时未知。"
+            return "缓存命中率 = 已上报缓存 ÷ 已上报输入；未上报或无输入时无值（—）。"
         }
     }
 
     private func groupRow(_ row: UsageGroupRow, maxTotal: Int) -> some View {
         let totals = row.totals
         return columnLayout {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
                     .font(.callout)
                     .lineLimit(1)
@@ -544,7 +589,7 @@ struct UsageView: View {
             numberCell(value: totals.cachedInput, reported: totals.cachedInputAttempts, attempts: totals.attempts)
             cacheRateCell(totals)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
     }
 
     /// 名称下方的比例条：钴蓝 = 输入、青绿 = 输出，长度按全表最大总量归一，行与行之间可直接比较。
@@ -566,22 +611,36 @@ struct UsageView: View {
         return totals.inputAttempts < totals.attempts || totals.outputAttempts < totals.attempts
     }
 
+    /// 无值（上游没上报，显示「—」）与零值（上报了且为 0，显示「0」）分开：
+    /// 前者最淡，后者用次要色，二者都不与有值的数字抢眼。
     private func numberCell(value: Int, reported: Int, attempts: Int) -> some View {
         let missing = attempts > 0 && reported == 0
+        let isZero = !missing && value == 0
+        let help: String
+        if missing {
+            help = "无值：上游未上报"
+        } else if isZero {
+            help = "已上报，值为 0"
+        } else {
+            help = "精确值：\(UsageFormat.exact(value))"
+        }
         return StatsNumberCell(text: missing ? "—" : UsageFormat.compact(value),
-                               help: missing ? "未上报" : "精确值：\(UsageFormat.exact(value))")
+                               help: help,
+                               isZero: isZero)
     }
 
     private func cacheRateCell(_ totals: UsageTotals) -> some View {
-        StatsNumberCell(text: UsageFormat.cacheRateText(UsageCacheRate.value(for: totals)),
-                        help: cacheRateHelp(totals))
+        let rate = UsageCacheRate.value(for: totals)
+        return StatsNumberCell(text: UsageFormat.cacheRateText(rate),
+                               help: cacheRateHelp(totals),
+                               isZero: rate == 0)
     }
 
     private func cacheRateHelp(_ totals: UsageTotals) -> String {
         if let reason = UsageCacheRate.unknownReason(for: totals) {
-            return "\(reason)，缓存率未知"
+            return "\(reason)，缓存命中率无值（—）"
         }
-        var text = "缓存率 = 已上报缓存 \(UsageFormat.exact(totals.cachedInput)) ÷ 上报了缓存的那些尝试的输入 \(UsageFormat.exact(totals.cacheReportedInput))"
+        var text = "缓存命中率 = 已上报缓存 \(UsageFormat.exact(totals.cachedInput)) ÷ 上报了缓存的那些尝试的输入 \(UsageFormat.exact(totals.cacheReportedInput))"
         if UsageCacheRate.isPartial(for: totals) {
             let skipped = totals.input - totals.cacheReportedInput
             let coverage = UsageCacheRate.coverage(for: totals).map(UsageFormat.percentCompact) ?? "—"
@@ -595,7 +654,7 @@ struct UsageView: View {
     private var emptyState: some View {
         UsagePageState(kind: .empty,
                        title: "当前区间暂无记录",
-                       detail: "发送一次请求，或选择其他时段。",
+                       detail: "",
                        symbol: "chart.bar.xaxis")
     }
 
@@ -633,8 +692,8 @@ struct UsageView: View {
 
 /// 每日 / 每小时 Token 堆叠柱状图。
 ///
-/// 钴蓝 = 输入、青绿 = 输出；图例在卡片标题行，悬停时标题下一行实时读出该时段的精确数值，
-/// 点击柱子仍是把总览与明细收敛到该时段（再次点击或点空白处回到整段）。
+/// 钴蓝 = 输入、青绿 = 输出；图例在卡片标题行，悬停时在所悬停的柱旁浮出该时段的精确数值，
+/// 点击柱子仍是把总览与明细收敛到该时段（再次点击或点空白处回到整段，提示在 tooltip 里）。
 /// 悬停与选中都只改柱的透明度，图表数据与坐标轴不变。
 struct UsageTokenChart: View {
     @ObservedObject var model: UsageViewModel
@@ -649,7 +708,6 @@ struct UsageTokenChart: View {
         StatsChartCard(title: isHourly ? "每小时 Token" : "每日 Token",
                        legend: [ChartLegendEntry(label: "输入", color: UsagePalette.cobalt),
                                 ChartLegendEntry(label: "输出", color: UsagePalette.teal)],
-                       readout: readout(in: points),
                        hint: hint) {
             chart(points)
         }
@@ -683,7 +741,8 @@ struct UsageTokenChart: View {
                         dates: isHourly ? model.chartHours : model.chartDates)
         // 固定 X 轴为当前区间，避免「近 7 天只有一天有数据」时被压成今日外观。
         .chartXScale(domain: model.range.from...model.range.to)
-        .statsChartInteraction(points: points, unit: unit, hover: hover) { date in
+        .statsChartInteraction(points: points, unit: unit, hover: hover,
+                               readout: readout(in: points)) { date in
             handleTap(date, points: points, unit: unit)
         }
     }
@@ -721,9 +780,10 @@ struct UsageTokenChart: View {
         ])
     }
 
+    /// 操作提示只放在 tooltip 里，卡片内不常驻教学文字。
     private var hint: String {
         model.activeBucket == nil
-            ? "点选柱形查看明细"
+            ? "点选柱形，将总览与明细收敛到该时段"
             : "再次点击所选柱或空白处，恢复整个区间"
     }
 }

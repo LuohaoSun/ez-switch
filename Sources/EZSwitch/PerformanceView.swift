@@ -3,12 +3,12 @@ import Charts
 
 /// 性能统计视图，嵌在「用量」页内，与用量共用时间区间筛选。
 ///
-/// 顶部五个指标（请求数、尝试失败率、平均 TTFT、平均 TPS 含 / 不含 TTFT，各带独立样本数）
+/// 顶部五个指标（请求数、失败率、平均 TTFT、平均 TPS 含 / 不含 TTFT，各带独立样本数）
 /// 在同一张卡片里用发丝线分隔，其下是 TTFT 分段条与请求数柱状图（今天按小时、其余区间按天）；
 /// 点击柱子会把指标与性能明细收敛到该时段，图表本身保留整个区间，
-/// 再次点击同一根柱或点清除按钮回到整段。悬停图表时卡片标题下一行读出该时段的请求数。
+/// 再次点击同一根柱或点清除按钮回到整段。悬停图表时在所悬停的柱旁浮出该时段的请求数。
 /// 再往下是可切换分组（路由 / 供应商 / 模型）的比较表；
-/// 全部七列都可排序，点击建连和上传占比展开该组的首输出分段。
+/// 全部七列都可排序，点击建连+上传占比展开该组的首输出分段。
 /// 点击某列按其默认方向排序，再次点击同一列反向，当前排序列显示方向箭头。
 /// 路由维度的 TTFT / 含 TTFT 的 TPS 是含自动回退的请求口径；供应商 / 模型维度是单次上游尝试口径。
 /// 失败率始终是上游尝试口径：失败尝试 / 全部尝试，取消也计入。
@@ -70,7 +70,7 @@ struct PerformanceView: View {
         } else {
             // 有转发记录就始终展示请求数与图表；无性能样本时仅以提示条说明 TTFT / TPS 为「—」。
             ScrollView {
-                VStack(alignment: .leading, spacing: AppDesign.Space.section) {
+                VStack(alignment: .leading, spacing: UsageCardMetrics.sectionSpacing) {
                     if let error = model.performanceLastError {
                         warningBanner(error)
                     }
@@ -81,18 +81,18 @@ struct PerformanceView: View {
                     if let timing = summary.requestBreakdown {
                         TTFTBreakdownView(timing: timing.mean, samples: timing.samples,
                                           available: summary.requestTTFTSamples)
-                            .cardSurface()
+                            .cardSurface(padding: UsageCardMetrics.cardPadding)
                     } else if summary.requestTTFTSamples > 0 {
                         StatusBanner(tone: .info,
                                      systemImage: "info.circle",
-                                     message: "暂无计时完整的 HTTP 流式请求。")
+                                     message: "没有计时完整的 HTTP 流式样本。")
                     }
                     requestChartCard
                     comparisonCard
                 }
                 .padding(.horizontal, AppDesign.Space.page)
-                .padding(.top, 18)
-                .padding(.bottom, 28)
+                .padding(.top, 14)
+                .padding(.bottom, 20)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }
@@ -144,11 +144,14 @@ struct PerformanceView: View {
                  accent: UsagePalette.cobalt)
     }
 
-    /// 失败率带一条比例条：失败尝试占全部尝试的比例，未知（没有尝试）时不画。
+    /// 失败率带一条比例条：失败尝试占全部尝试的比例，无值（没有尝试）时显示「—」且不画比例条；
+    /// 0 次失败是明确的零值，照常显示「0.00%」与空比例条。口径（分母是尝试数）写在说明和 tooltip 里。
     private var failureRateTile: some View {
-        StatTile(title: "尝试失败率",
+        StatTile(title: "失败率",
                  value: PerformanceFormat.failureRate(summary.failureRate),
-                 caption: "失败 \(UsageFormat.compact(summary.failedAttempts)) / \(UsageFormat.compact(summary.attempts)) 次",
+                 caption: summary.attempts > 0
+                    ? "失败 \(UsageFormat.compact(summary.failedAttempts)) / \(UsageFormat.compact(summary.attempts)) 次尝试"
+                    : "无尝试",
                  help: attemptFailureHelp,
                  accent: UsagePalette.slate,
                  meter: summary.failureRate,
@@ -188,21 +191,22 @@ struct PerformanceView: View {
         "区间内共 \(summary.attempts) 次转发尝试（含失败 / 取消 / 非流式，均计入请求数）。"
     }
 
-    /// 尝试失败率口径：分母是尝试数，不是请求数；取消也计入失败。
+    /// 失败率口径：分母是尝试数，不是请求数；取消也计入失败。
     private var attemptFailureHelp: String {
         guard summary.attempts > 0 else {
-            return "区间内没有上游尝试，因此失败率未知。"
+            return "无值：区间内没有上游尝试。"
         }
-        return "尝试失败率 = 失败尝试 ÷ 全部上游尝试。\n" +
+        return "失败率 = 失败尝试 ÷ 全部上游尝试。\n" +
         "失败 = outcome 不是 success，取消也计入（本区间取消 \(UsageFormat.exact(summary.cancelledAttempts)) 次）。\n" +
         "自动回退的每次尝试各自计入；路由前失败的请求没有写入 usage.sqlite，因此不计入。"
     }
 
+    /// 无样本时显示「—」+「无样本」，与有值但为 0 的情况分开；样本数跟在单位后面。
     private func metricTile(title: String, value: String, unit: String,
                             samples: Int, help: String, accent: Color) -> some View {
         StatTile(title: title,
                  value: value,
-                 caption: samples > 0 ? "\(unit) · 样本 \(PerformanceFormat.samples(samples))" : "暂无样本",
+                 caption: samples > 0 ? "\(unit) · 样本 \(PerformanceFormat.samples(samples))" : "无样本",
                  help: help,
                  accent: accent)
     }
@@ -261,7 +265,7 @@ struct PerformanceView: View {
                 .accessibilityLabel("按分组查看性能")
                 .help(groupingHelp)
             }
-            .padding(.bottom, 12)
+            .padding(.bottom, 10)
 
             tableHeader
             LazyVStack(alignment: .leading, spacing: 0) {
@@ -286,9 +290,9 @@ struct PerformanceView: View {
                     }
                 }
             }
-            .padding(.top, 4)
+            .padding(.top, 2)
         }
-        .cardSurface()
+        .cardSurface(padding: UsageCardMetrics.cardPadding)
     }
 
     /// 分组口径不再单独占说明行，改为分组控件的 tooltip。
@@ -312,11 +316,22 @@ struct PerformanceView: View {
         .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
         .padding(.horizontal, UsageCardMetrics.tableInset)
-        .padding(.vertical, 7)
+        .padding(.vertical, 6)
         .background(
             AppDesign.inset,
             in: RoundedRectangle(cornerRadius: UsageCardMetrics.rowCornerRadius, style: .continuous)
         )
+    }
+
+    /// 列头文案：与总览指标同名（请求数 / 失败率 / 建连+上传），表头、指标卡与口径说明用同一套词。
+    private func displayTitle(_ key: PerformanceSortKey) -> String {
+        switch key {
+        case .requests: return "请求数"
+        case .failureRate: return "失败率"
+        case .networkShare: return "建连+上传"
+        case .name, .ttftMean, .tpsIncludingTTFT, .tpsExcludingTTFT:
+            return key.columnTitle(for: model.performanceGrouping)
+        }
     }
 
     /// 列头即排序入口：点击按该列排序，再次点击反向；当前排序列右侧显示方向箭头。
@@ -325,21 +340,21 @@ struct PerformanceView: View {
         return Button {
             model.togglePerformanceSort(key)
         } label: {
-            SortHeaderLabel(title: key.columnTitle(for: model.performanceGrouping),
+            SortHeaderLabel(title: displayTitle(key),
                             leading: key == .name,
                             isActive: isActive,
                             ascending: model.performanceSortAscending)
         }
         .buttonStyle(.plain)
         .help(headerHelp(key))
-        .accessibilityLabel("按\(key.columnTitle(for: model.performanceGrouping))排序")
+        .accessibilityLabel("按\(displayTitle(key))排序")
         .accessibilityValue(isActive
                             ? (model.performanceSortAscending ? "已按升序排列" : "已按降序排列")
                             : "未排序")
     }
 
     /// 列口径 + 点击排序提示（当前方向 / 新列默认方向）合成一个 tooltip。
-    /// 「未测/未知恒定置后」只对指标列与失败率列有意义：名称总有值，请求数恒为已知值。
+    /// 「无值恒定置后」只对指标列与失败率列有意义：名称总有值，请求数恒为已知值。
     private func headerHelp(_ key: PerformanceSortKey) -> String {
         let sortHint: String
         if model.isPerformanceSortActive(key) {
@@ -356,7 +371,7 @@ struct PerformanceView: View {
         let base = "\(columnHelp(key))\n\(sortHint)"
         switch key {
         case .failureRate, .ttftMean, .networkShare, .tpsIncludingTTFT, .tpsExcludingTTFT:
-            return "\(base)；未测/未知恒定置后。"
+            return "\(base)；无值（—）恒定置后。"
         case .name, .requests:
             return "\(base)。"
         }
@@ -392,7 +407,7 @@ struct PerformanceView: View {
         let sampleCount = ttftSampleCount(s)
 
         return columnLayout {
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(row.title)
                     .font(.callout)
                     .lineLimit(1)
@@ -416,7 +431,7 @@ struct PerformanceView: View {
             valueCell(tpsExcluding, help: "\(PerformanceSortKey.tpsExcludingTTFT.columnTitle(for: model.performanceGrouping))：\(s.tpsSamples) 个 TPS 样本")
             requestsCell(s)
         }
-        .padding(.vertical, 8)
+        .padding(.vertical, 6)
     }
 
     /// 名称下方的比例条：钴蓝，长度是该组请求数 / 全表最大请求数，行与行之间可直接比较。
@@ -459,38 +474,40 @@ struct PerformanceView: View {
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityLabel("\(row.title) 建连和上传占比 \(share)，\(expanded ? "收起" : "展开") TTFT 分段")
+            .accessibilityLabel("\(row.title) 建连+上传占比 \(share)，\(expanded ? "收起" : "展开") TTFT 分段")
             .help("\(timing.samples) 个完整样本，点击\(expanded ? "收起" : "展开") TTFT 分段。\n\(TTFTBreakdownView.shareHelp)")
         } else {
-            valueCell("—", help: "该分组暂无完整 TTFT 分段。")
+            valueCell("—", help: "该分组没有计时完整的 TTFT 分段样本。")
         }
     }
 
+    /// 无值（「—」，没有样本）与零值分开：无值最淡并在 tooltip 里写明「无样本」。
     private func valueCell(_ text: String, help: String) -> some View {
         StatsNumberCell(text: text,
-                        help: text == "—" ? "未测或样本不足\n\(help)" : help)
+                        help: text == "—" ? "无值：无样本\n\(help)" : help)
     }
 
-    /// 尝试失败率：分母是该分组的上游尝试数，不是请求数；取消也计入失败。
-    /// 0% 淡一档，达到 5% 起用危险色提醒，其余保持主文字色。
+    /// 失败率：分母是该分组的上游尝试数，不是请求数；取消也计入失败。
+    /// 无值（没有尝试，「—」）最淡；0% 是明确的零值，用次要色；达到 5% 起用危险色提醒，其余保持主文字色。
     private func failureRateCell(_ s: PerformanceSummary) -> some View {
         let help = s.attempts > 0
             ? "失败 \(UsageFormat.exact(s.failedAttempts)) / \(UsageFormat.exact(s.attempts)) 次尝试，其中取消 \(UsageFormat.exact(s.cancelledAttempts)) 次。\n失败 = outcome 不是 success；自动回退的每次尝试各自计入。"
-            : "该分组没有上游尝试，失败率未知。"
+            : "无值：该分组没有上游尝试。"
         return StatsNumberCell(text: PerformanceFormat.failureRate(s.failureRate),
                                help: help,
-                               tint: failureTint(s.failureRate))
+                               tint: failureTint(s.failureRate),
+                               isZero: s.failureRate == 0)
     }
 
     private func failureTint(_ rate: Double?) -> Color? {
         guard let rate = rate, rate.isFinite else { return nil }
-        if rate >= 0.05 { return AppDesign.danger }
-        return rate == 0 ? Color.secondary : nil
+        return rate >= 0.05 ? AppDesign.danger : nil
     }
 
     private func requestsCell(_ s: PerformanceSummary) -> some View {
         StatsNumberCell(text: UsageFormat.compact(s.requests),
-                        help: "请求数：\(UsageFormat.exact(s.requests))（按 request_id 去重）\n转发尝试：\(UsageFormat.exact(s.attempts)) 次")
+                        help: "请求数：\(UsageFormat.exact(s.requests))（按 request_id 去重）\n转发尝试：\(UsageFormat.exact(s.attempts)) 次",
+                        isZero: s.requests == 0)
     }
 
     // MARK: - 空 / 错误 / 加载
@@ -498,7 +515,7 @@ struct PerformanceView: View {
     private var noHistoryState: some View {
         UsagePageState(kind: .empty,
                        title: "当前区间暂无记录",
-                       detail: "发送一次请求，或选择其他时段。",
+                       detail: "",
                        symbol: "speedometer")
     }
 
@@ -512,7 +529,7 @@ struct PerformanceView: View {
     /// 选中柱时点名所选时段，避免把「这一小时没样本」误读成「整个区间没样本」。
     private var noSamplesBannerText: String {
         let scope = model.performanceSelectedBucket.map { "所选时段（\($0.label())）" } ?? "当前区间"
-        return "\(scope)暂无有效流式样本。"
+        return "\(scope)没有有效流式样本。"
     }
 
     private func errorState(_ message: String) -> some View {
@@ -549,8 +566,8 @@ struct PerformanceView: View {
 
 /// 每日 / 每小时请求数柱状图（钴蓝单序列）。
 ///
-/// 图表粒度与用量页一致：今天按小时，其余区间按天。悬停时标题下一行读出该时段的精确请求数；
-/// 点击柱子把指标与明细收敛到该时段（再次点击或点空白处回到整段）。
+/// 图表粒度与用量页一致：今天按小时，其余区间按天。悬停时在所悬停的柱旁浮出该时段的精确请求数；
+/// 点击柱子把指标与明细收敛到该时段（再次点击或点空白处回到整段，提示在 tooltip 里）。
 /// 悬停与选中都只改柱的透明度，图表数据与坐标轴不变。
 struct PerformanceRequestChart: View {
     @ObservedObject var model: UsageViewModel
@@ -564,7 +581,6 @@ struct PerformanceRequestChart: View {
         let points = model.chartPoints
         StatsChartCard(title: isHourly ? "每小时请求数" : "每日请求数",
                        legend: [ChartLegendEntry(label: "请求数", color: UsagePalette.cobalt)],
-                       readout: readout(in: points),
                        hint: hint) {
             chart(points)
         }
@@ -587,7 +603,8 @@ struct PerformanceRequestChart: View {
         .chartXScale(domain: model.range.from...model.range.to)
         .statsChartAxes(isHourly: isHourly,
                         dates: isHourly ? model.chartHours : model.chartDates)
-        .statsChartInteraction(points: points, unit: unit, hover: hover) { date in
+        .statsChartInteraction(points: points, unit: unit, hover: hover,
+                               readout: readout(in: points)) { date in
             handleTap(date, points: points, unit: unit)
         }
     }
@@ -624,9 +641,10 @@ struct PerformanceRequestChart: View {
         ])
     }
 
+    /// 操作提示只放在 tooltip 里，卡片内不常驻教学文字。
     private var hint: String {
         model.performanceActiveBucket == nil
-            ? "点选柱形查看明细"
+            ? "点选柱形，将指标与明细收敛到该时段"
             : "再次点击所选柱或空白处，恢复整个区间"
     }
 }

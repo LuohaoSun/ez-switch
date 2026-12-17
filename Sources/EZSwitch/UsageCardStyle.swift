@@ -29,7 +29,11 @@ enum UsageCardMetrics {
     /// 明细表行与表头的水平内缩：表头底色带与悬停底色都落在这一圈内，列宽两处一致。
     static let tableInset: CGFloat = 10
     /// 总览指标块的水平内边距；折行后的横向分隔线按它内缩，与指标文字左缘对齐。
-    static let tilePadding: CGFloat = 18
+    static let tilePadding: CGFloat = 16
+    /// 页面内卡片之间的纵向间距：比全局区块间距更紧，一屏能多放一张卡。
+    static let sectionSpacing: CGFloat = 12
+    /// 卡片内边距：用量 / 性能页的卡片比全局默认更紧凑。
+    static let cardPadding: CGFloat = 14
 }
 
 // MARK: - 调色
@@ -114,12 +118,17 @@ extension View {
 
     /// 图表交互层：鼠标悬停回报所在的柱（读数用），点击回报点击处的日期（选柱用）。
     /// 点在绘图区之外时回调 `nil`，由页面决定是否清除选择。
+    ///
+    /// 悬停读数以浮动小卡片贴在所悬停的柱旁（柱在左半区时卡片在右侧，反之在左侧），
+    /// 不占用图表上方的固定行，悬停进出时图表也不会上下跳动；浮层不接收鼠标事件，不会抢走悬停。
     func statsChartInteraction(points: [UsageDay],
                                unit: Calendar.Component,
                                hover: ChartHoverState,
+                               readout: ChartReadout?,
                                onTap: @escaping (Date?) -> Void) -> some View {
         chartOverlay { proxy in
             GeometryReader { geometry in
+                let plot = geometry[proxy.plotAreaFrame]
                 Rectangle()
                     .fill(Color.clear)
                     .contentShape(Rectangle())
@@ -135,6 +144,20 @@ extension View {
                     }
                     .onTapGesture { location in
                         onTap(StatsChartHit.date(at: location, proxy: proxy, geometry: geometry))
+                    }
+                    // 用 overlay 而不是 ZStack：浮卡的对齐线偏移不会参与容器尺寸计算，
+                    // 绘图区的命中范围不会因为卡片宽度而被推移。
+                    .overlay(alignment: .topLeading) {
+                        if let readout = readout,
+                           let hovered = hover.date,
+                           let center = StatsChartHit.barCenterX(of: hovered, unit: unit, proxy: proxy, plot: plot) {
+                            let onRight = center <= plot.midX
+                            ChartHoverCard(readout: readout)
+                                .alignmentGuide(.leading) { dimensions in
+                                    onRight ? -(center + 14) : dimensions.width - (center - 14)
+                                }
+                                .alignmentGuide(.top) { _ in -(plot.minY + 4) }
+                        }
                     }
             }
         }
@@ -169,6 +192,20 @@ enum StatsChartHit {
         let date: Date? = proxy.value(atX: location.x - plot.minX)
         return date
     }
+
+    /// 某根柱（以起点日期标识）在覆盖层坐标系里的水平中心；取不到位置时返回 `nil`。
+    /// 柱宽取下一个粒度起点与本柱起点的距离，所以天 / 小时两种粒度都适用。
+    static func barCenterX(of date: Date,
+                           unit: Calendar.Component,
+                           proxy: ChartProxy,
+                           plot: CGRect,
+                           calendar: Calendar = .current) -> CGFloat? {
+        guard let start: CGFloat = proxy.position(forX: date) else { return nil }
+        let next: Date? = calendar.date(byAdding: unit, value: 1, to: date)
+        let end: CGFloat = next.flatMap { (value: Date) -> CGFloat? in proxy.position(forX: value) } ?? start
+        guard start.isFinite, end.isFinite else { return nil }
+        return plot.minX + (start + end) / 2
+    }
 }
 
 // MARK: - 图表卡片
@@ -194,43 +231,79 @@ struct ChartReadout {
     let values: [ChartReadoutValue]
 }
 
-/// 图表卡片外壳：标题 + 图例，下面一行是悬停读数（无悬停时是操作提示），再下面是图。
-/// 读数行始终占一行高度，悬停进出时图表不会上下跳动。
+/// 悬停时贴在柱旁的浮动读数卡：时段标题 + 各序列色点、名称与精确数值（右对齐）。
+/// 纯展示，不接收鼠标事件；外观与卡片表面同源（`AppDesign.surface` + 细描边 + 轻投影）。
+struct ChartHoverCard: View {
+    let readout: ChartReadout
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
+        return Grid(alignment: .leading, horizontalSpacing: 8, verticalSpacing: 3) {
+            GridRow {
+                Text(readout.heading)
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.secondary)
+                    .gridCellColumns(3)
+            }
+            ForEach(readout.values) { item in
+                GridRow {
+                    Circle().fill(item.color).frame(width: 6, height: 6)
+                    Text(item.label).foregroundStyle(.secondary)
+                    Text(item.value)
+                        .font(.system(.caption, design: .rounded).weight(.semibold))
+                        .monospacedDigit()
+                        .foregroundStyle(.primary)
+                        .gridColumnAlignment(.trailing)
+                }
+            }
+        }
+        .font(.caption)
+        .lineLimit(1)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(AppDesign.surface, in: shape)
+        .overlay(shape.strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
+        .shadow(color: Color.black.opacity(0.14), radius: 8, y: 3)
+        .fixedSize()
+        .allowsHitTesting(false)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 图表卡片外壳：标题 + 图例一行，下面直接是图。
+/// 悬停读数由图表的交互层以浮动卡片呈现（见 `statsChartInteraction`），操作提示收进 tooltip，
+/// 卡片内不再常驻读数行或教学文字，悬停进出时图表也不会上下跳动。
 struct StatsChartCard<Plot: View>: View {
     let title: String
     let legend: [ChartLegendEntry]
-    let readout: ChartReadout?
     let hint: String
     let height: CGFloat
     private let plot: Plot
 
     init(title: String,
          legend: [ChartLegendEntry],
-         readout: ChartReadout?,
          hint: String,
-         height: CGFloat = 188,
+         height: CGFloat = 164,
          @ViewBuilder plot: () -> Plot) {
         self.title = title
         self.legend = legend
-        self.readout = readout
         self.hint = hint
         self.height = height
         self.plot = plot()
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) {
-                    Text(title).font(.headline)
-                    Spacer(minLength: 8)
-                    legendRow
-                }
-                readoutRow
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                Text(title).font(.headline)
+                Spacer(minLength: 8)
+                legendRow
             }
-            plot.frame(height: height)
+            plot
+                .frame(height: height)
+                .help(hint)
         }
-        .cardSurface()
+        .cardSurface(padding: UsageCardMetrics.cardPadding)
     }
 
     private var legendRow: some View {
@@ -248,32 +321,6 @@ struct StatsChartCard<Plot: View>: View {
         }
         .fixedSize()
         .accessibilityElement(children: .combine)
-    }
-
-    private var readoutRow: some View {
-        HStack(spacing: 10) {
-            if let readout = readout {
-                Text(readout.heading)
-                    .font(.caption.weight(.medium))
-                    .foregroundStyle(.secondary)
-                ForEach(readout.values) { item in
-                    HStack(spacing: 4) {
-                        Circle().fill(item.color).frame(width: 6, height: 6)
-                        Text(item.label).foregroundStyle(.secondary)
-                        Text(item.value)
-                            .font(.system(.caption, design: .rounded).weight(.semibold))
-                            .monospacedDigit()
-                            .foregroundStyle(.primary)
-                    }
-                }
-            } else {
-                Text(hint).foregroundStyle(.tertiary)
-            }
-            Spacer(minLength: 0)
-        }
-        .font(.caption)
-        .lineLimit(1)
-        .frame(minHeight: 16, alignment: .leading)
     }
 }
 
@@ -298,16 +345,16 @@ struct StatTile: View {
     var meterTint: Color = UsagePalette.teal
 
     /// 主数值字体；同时充当所有指标数字区的高度标尺。
-    private static let primaryValueFont = Font.system(size: 30, weight: .semibold, design: .rounded)
+    private static let primaryValueFont = Font.system(size: 27, weight: .semibold, design: .rounded)
     /// 次数值字体。
-    private static let secondaryValueFont = Font.system(size: 26, weight: .semibold, design: .rounded)
+    private static let secondaryValueFont = Font.system(size: 23, weight: .semibold, design: .rounded)
     /// 数值单位（ms / s / %）：小一档、次要色，基线与数值对齐。
     private static let unitFont = Font.system(.callout, design: .rounded).weight(.medium)
     /// 行间距对主/次指标一致，否则标题与说明的基线会各差 1pt。
-    private static let lineSpacing: CGFloat = 6
+    private static let lineSpacing: CGFloat = 4
     /// 内边距对主/次指标一致，否则标题起点上下差 2pt。
     private static let horizontalPadding: CGFloat = UsageCardMetrics.tilePadding
-    private static let verticalPadding: CGFloat = 14
+    private static let verticalPadding: CGFloat = 11
 
     private var valueFont: Font {
         primary ? Self.primaryValueFont : Self.secondaryValueFont
@@ -325,7 +372,8 @@ struct StatTile: View {
             titleRow
             numberSlot
             meterSlot
-            Text(caption)
+            // 说明行恒占一行高度（空说明用空格占位），同排指标不会因为某一块没有说明而高低不齐。
+            Text(caption.isEmpty ? " " : caption)
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .lineLimit(1)
@@ -418,7 +466,7 @@ struct MetricDivider: View {
 
     var body: some View {
         if vertical {
-            Divider().padding(.vertical, 14)
+            Divider().padding(.vertical, 10)
         } else {
             Divider().padding(.horizontal, UsageCardMetrics.tilePadding)
         }
@@ -511,15 +559,20 @@ struct HoverableTableRow<Content: View>: View {
     }
 }
 
-/// 明细表的数值单元：圆角等宽数字、右对齐、tooltip 给精确值；缺失值（—）统一淡一档。
+/// 明细表的数值单元：圆角等宽数字、右对齐、tooltip 给精确值。
+///
+/// 无值与零值分两档弱化：无值（「—」）最淡，表示没有数据；明确的零（`isZero`）用次要色，
+/// 表示「有数据、结果为零」，两者一眼可分，也都不与有值的数字抢眼。
 /// `tint` 只用于需要语义强调的列（例如较高的失败率），默认主文字色。
 struct StatsNumberCell: View {
     let text: String
     let help: String
     var tint: Color? = nil
+    var isZero: Bool = false
 
     private var foreground: Color {
         if text == "—" { return UsagePalette.missing }
+        if isZero { return Color.secondary }
         return tint ?? Color.primary
     }
 
@@ -618,7 +671,7 @@ struct StatusBanner: View {
         }
         .font(.caption)
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 7)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(
             tint.opacity(0.08),
@@ -641,8 +694,8 @@ struct StatusBanner: View {
 
 // MARK: - 空 / 错误状态
 
-/// 用量 / 性能页的整页状态。
-/// 空态：白色卡片里一幅淡色的“幽灵柱状图”，传达“这里会出现图表”；错误态：警告色 10% 底的图标。
+/// 用量 / 性能页的整页状态：直接铺在画布上的紧凑一块，不再套卡片，也没有装饰插画。
+/// 空态是一枚淡色符号 + 一行标题（说明可省略）；错误态符号换成警告色。
 /// 需要就地操作（例如重试）时通过 `actions` 追加。
 enum UsagePageStateKind {
     case empty
@@ -669,44 +722,44 @@ struct UsagePageState<Actions: View>: View {
     }
 
     var body: some View {
-        VStack(spacing: 18) {
-            illustration
-            VStack(spacing: 6) {
-                Text(title)
-                    .font(.title3.weight(.semibold))
+        VStack(spacing: 8) {
+            badge
+            Text(title)
+                .font(.callout.weight(.semibold))
+            if !detail.isEmpty {
                 Text(detail)
-                    .font(.callout)
+                    .font(.caption)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 400)
+                    .frame(maxWidth: 360)
             }
             actions
         }
-        .padding(.horizontal, 36)
-        .padding(.vertical, 36)
-        .frame(maxWidth: 520)
-        .cardSurface(padding: 0)
         .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 48)
+        .padding(.top, 56)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
     }
 
+    /// 符号徽章：空态是卡片色圆底 + 细描边，错误态是警告色 10% 底。
     @ViewBuilder
-    private var illustration: some View {
+    private var badge: some View {
         switch kind {
         case .empty:
-            UsageGhostChart(symbol: symbol)
+            Image(systemName: symbol)
+                .font(.system(size: 16, weight: .regular))
+                .foregroundStyle(.secondary)
+                .frame(width: 38, height: 38)
+                .background(AppDesign.surface, in: Circle())
+                .overlay(Circle().strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
+                .accessibilityHidden(true)
         case .error:
             Image(systemName: symbol)
-                .font(.system(size: 22, weight: .regular))
+                .font(.system(size: 16, weight: .regular))
                 .foregroundStyle(AppDesign.warning)
-                .frame(width: 56, height: 56)
-                .background(
-                    AppDesign.warning.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
-                )
+                .frame(width: 38, height: 38)
+                .background(AppDesign.warning.opacity(0.10), in: Circle())
                 .accessibilityHidden(true)
         }
     }
@@ -715,38 +768,6 @@ struct UsagePageState<Actions: View>: View {
 extension UsagePageState where Actions == EmptyView {
     init(kind: UsagePageStateKind, title: String, detail: String, symbol: String) {
         self.init(kind: kind, title: title, detail: detail, symbol: symbol, actions: { EmptyView() })
-    }
-}
-
-/// 空态插画：九根淡色柱 + 基线，中央压一枚白色圆形符号徽章。纯静态，无动画。
-struct UsageGhostChart: View {
-    let symbol: String
-
-    private static let heights: [CGFloat] = [20, 34, 26, 48, 30, 58, 36, 24, 42]
-
-    var body: some View {
-        HStack(alignment: .bottom, spacing: 7) {
-            ForEach(0..<Self.heights.count, id: \.self) { index in
-                RoundedRectangle(cornerRadius: 3, style: .continuous)
-                    .fill(index % 3 == 1 ? UsagePalette.teal.opacity(0.22) : UsagePalette.cobalt.opacity(0.20))
-                    .frame(width: 14, height: Self.heights[index])
-            }
-        }
-        .frame(height: 64, alignment: .bottom)
-        .overlay(alignment: .bottom) {
-            Rectangle()
-                .fill(UsagePalette.gridLine)
-                .frame(height: 1)
-        }
-        .overlay {
-            Image(systemName: symbol)
-                .font(.system(size: 17, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 40, height: 40)
-                .background(AppDesign.surface, in: Circle())
-                .overlay(Circle().strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
-        }
-        .accessibilityHidden(true)
     }
 }
 
@@ -823,7 +844,7 @@ extension TableRowLayout {
                                             spacing: 12)
 
     /// 为建连和上传占比留出一列，保持原有的最小总宽度。
-    static let performanceDetail = TableRowLayout(minWidths: [120, 62, 78, 80, 100, 112, 46],
+    static let performanceDetail = TableRowLayout(minWidths: [120, 62, 78, 80, 100, 112, 54],
                                                   weights: [3, 1, 1, 1, 1, 1, 0.75],
                                                   spacing: 9)
 }
