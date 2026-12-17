@@ -1,6 +1,10 @@
 import SwiftUI
 
 /// 总览、分组与单次尝试共用一套阶段名称、顺序和占比。
+///
+/// 视觉：一条按阶段着色的分段圆角条（段间 2pt 间隙，宽度严格按耗时占比），
+/// 下面是每个阶段的色块图例、耗时与占 TTFT 的百分比。
+/// 色板沿用钴蓝（建连、上传）与青绿（等待首响应、等待有效输出），准备与调度用石板灰，前序等待用警告色。
 struct TTFTBreakdownView: View {
     let timing: TTFTBreakdown
     var samples: Int? = nil
@@ -23,67 +27,134 @@ struct TTFTBreakdownView: View {
                                help: "从路由开始到本次尝试开始，含前序尝试与自动回退。"))
         }
         parts.append(contentsOf: [
-            Stage(title: "准备与调度", ms: timing.preparationMS, color: .secondary,
+            Stage(title: "准备与调度", ms: timing.preparationMS, color: UsagePalette.slate,
                   help: "发出请求前除建连以外的时间，包括组装请求和等待连接可用。"),
-            Stage(title: "建连", ms: timing.connectionMS, color: AppDesign.chartInput.opacity(0.55),
+            Stage(title: "建连", ms: timing.connectionMS, color: UsagePalette.cobalt.opacity(0.55),
                   help: "DNS 解析和新建连接（含 TLS）的耗时。复用已有连接时为 0。"),
-            Stage(title: "上传", ms: timing.uploadMS, color: AppDesign.chartInput,
+            Stage(title: "上传", ms: timing.uploadMS, color: UsagePalette.cobalt,
                   help: "URLSession 开始发送请求到发送结束，包括请求头和请求体。"),
-            Stage(title: "等首响应", ms: timing.responseWaitMS, color: AppDesign.chartOutput,
+            Stage(title: "等首响应", ms: timing.responseWaitMS, color: UsagePalette.teal,
                   help: "发完请求到收到首字节，包括网络往返和上游处理。"),
-            Stage(title: "等有效输出", ms: timing.firstOutputMS, color: AppDesign.chartOutput.opacity(0.55),
+            Stage(title: "等有效输出", ms: timing.firstOutputMS, color: UsagePalette.teal.opacity(0.55),
                   help: "收到首字节到首段有效正文、推理或工具参数。心跳和空事件不算输出。")
         ])
         return parts
     }
 
+    /// 占比分母：总耗时非正（理论上不会出现）时退化为 1，避免除零产生非有限宽度。
+    private var total: Double {
+        timing.totalMS.isFinite && timing.totalMS > 0 ? timing.totalMS : 1
+    }
+
     var body: some View {
         let parts = stages
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .firstTextBaseline, spacing: 8) {
-                Text("TTFT 分段").font(.headline)
-                Text((samples == nil ? "" : "平均 ") + PerformanceFormat.milliseconds(timing.totalMS))
-                    .font(.callout).monospacedDigit()
-                if let samples, let available {
-                    Text("完整样本 \(UsageFormat.exact(samples)) / \(UsageFormat.exact(available))")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .help("分段均值和占比仅使用计时完整的样本。分母为本范围内全部有效 TTFT 样本。")
-                }
-                Spacer(minLength: 4)
-                HStack(alignment: .firstTextBaseline, spacing: 5) {
-                    Text("建连 + 上传").font(.callout).foregroundStyle(.secondary)
-                    Text(PerformanceFormat.networkShare(timing.networkShare))
-                        .font(.system(.headline, design: .rounded)).monospacedDigit()
-                        .foregroundStyle(AppDesign.brand)
-                }
-                .help(Self.shareHelp)
+        VStack(alignment: .leading, spacing: 12) {
+            heading
+            segmentBar(parts)
+            legend(parts)
+        }
+    }
+
+    // MARK: - 标题行
+
+    private var heading: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Text("TTFT 分段").font(.headline)
+            Text((samples == nil ? "" : "平均 ") + PerformanceFormat.milliseconds(timing.totalMS))
+                .font(.system(.callout, design: .rounded).weight(.semibold))
+                .monospacedDigit()
+                .lineLimit(1)
+            if let samples, let available {
+                Text("完整样本 \(UsageFormat.exact(samples)) / \(UsageFormat.exact(available))")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .help("分段均值和占比仅使用计时完整的样本。分母为本范围内全部有效 TTFT 样本。")
             }
-            GeometryReader { geometry in
-                HStack(spacing: 0) {
-                    ForEach(parts) { part in
-                        Rectangle().fill(part.color)
-                            .frame(width: geometry.size.width * part.ms / timing.totalMS)
-                    }
-                }
-                .clipShape(Capsule())
+            Spacer(minLength: 4)
+            HStack(alignment: .firstTextBaseline, spacing: 5) {
+                Text("建连 + 上传")
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+                Text(PerformanceFormat.networkShare(timing.networkShare))
+                    .font(.system(.headline, design: .rounded))
+                    .monospacedDigit()
+                    .foregroundStyle(AppDesign.brand)
             }
-            .frame(height: 8)
-            .accessibilityHidden(true)
-            HStack(alignment: .top, spacing: 8) {
-                ForEach(parts) { part in
-                    VStack(alignment: .leading, spacing: 4) {
-                        HStack(spacing: 5) {
-                            Circle().fill(part.color).frame(width: 7, height: 7)
-                            Text(part.title).font(.caption).foregroundStyle(.secondary)
-                        }
-                        Text(part.ms > 0 && part.ms < 1 ? "<1 ms" : PerformanceFormat.milliseconds(part.ms))
-                            .font(.system(.body, design: .rounded)).monospacedDigit()
-                    }
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .accessibilityElement(children: .combine)
-                    .help(part.help)
+            .lineLimit(1)
+            .help(Self.shareHelp)
+        }
+    }
+
+    // MARK: - 分段条
+
+    /// 耗时为 0 的阶段不占宽度（图例里仍列出）；其余阶段按耗时占比分配扣除间隙后的宽度。
+    private func segmentBar(_ parts: [Stage]) -> some View {
+        let visible = parts.filter { $0.ms > 0 }
+        let total = self.total
+        return GeometryReader { geometry in
+            let gap: CGFloat = 2
+            let usable = max(0, geometry.size.width - gap * CGFloat(max(visible.count - 1, 0)))
+            HStack(spacing: gap) {
+                ForEach(visible) { part in
+                    RoundedRectangle(cornerRadius: 3, style: .continuous)
+                        .fill(part.color)
+                        .frame(width: usable * CGFloat(part.ms / total))
                 }
             }
         }
+        .frame(height: 10)
+        .background(
+            RoundedRectangle(cornerRadius: 3, style: .continuous).fill(UsagePalette.track)
+        )
+        .accessibilityHidden(true)
+    }
+
+    // MARK: - 图例
+
+    /// 自适应列：宽度够就排成一行，窄了自动折成两行；每格是色块 + 阶段名，下面是耗时与占比。
+    private func legend(_ parts: [Stage]) -> some View {
+        LazyVGrid(
+            columns: [GridItem(.adaptive(minimum: 92, maximum: 220), spacing: 12, alignment: .topLeading)],
+            alignment: .leading,
+            spacing: 10
+        ) {
+            ForEach(parts) { part in
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(spacing: 5) {
+                        RoundedRectangle(cornerRadius: 2, style: .continuous)
+                            .fill(part.color)
+                            .frame(width: 8, height: 8)
+                        Text(part.title)
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                            .lineLimit(1)
+                    }
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(part.ms > 0 && part.ms < 1 ? "<1 ms" : PerformanceFormat.milliseconds(part.ms))
+                            .font(.system(.callout, design: .rounded).weight(.medium))
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                        Text(shareText(part.ms))
+                            .font(.caption2)
+                            .monospacedDigit()
+                            .foregroundStyle(.tertiary)
+                            .lineLimit(1)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+                .help(part.help)
+            }
+        }
+    }
+
+    /// 阶段占 TTFT 的百分比：不足 1% 写「<1%」，其余取整。
+    private func shareText(_ ms: Double) -> String {
+        let fraction = ms / total
+        guard fraction.isFinite, fraction > 0 else { return "0%" }
+        if fraction < 0.01 { return "<1%" }
+        return String(format: "%.0f%%", fraction * 100)
     }
 }
