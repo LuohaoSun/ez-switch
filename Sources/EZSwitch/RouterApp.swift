@@ -58,7 +58,7 @@ final class AppWindowCoordinator {
         }
 
         // 隔离预览探针只挂在设置窗口；活动/日志窗口不参与预览尺寸调整。
-        let rootView = CorePanel { SettingsView(store: store, nav: settingsNav) }
+        let rootView = CorePanel { [settingsNav] in SettingsView(store: store, nav: settingsNav) }
             .background(PreviewAppearanceProbe().frame(width: 0, height: 0))
         let hosting = NSHostingController(rootView: rootView)
         let window = NSWindow(contentViewController: hosting)
