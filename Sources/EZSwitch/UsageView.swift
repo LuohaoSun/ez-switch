@@ -3,6 +3,9 @@ import AppKit
 import Charts
 
 /// 用量统计页。数据全部来自本机 UsageStore；不做费用估算，标签统一是 Token 与缓存命中。
+///
+/// 视觉：冷灰（深色为石墨）画布 + 白色（深色石墨）卡片；总览是一张卡片里用发丝线分隔的四个指标，
+/// 钴蓝 = 输入、青绿 = 输出，图表、图例、比例条与指标色点共用这两条数据色。
 struct UsageView: View {
     let store: UsageStore
 
@@ -11,6 +14,9 @@ struct UsageView: View {
     /// 列宽规格：与性能明细共用 `TableRowLayout.statsDetail`；
     /// 名称列权重最高、四个数值列等宽，表头与数据行逐列严格对齐。
     private let columnLayout = TableRowLayout.statsDetail
+
+    /// 总览指标块的最小宽度：四个同排，放不下时由 `ViewThatFits` 回落成 2×2。
+    private static let tileMinWidth: CGFloat = 140
 
     /// `initialSection` 由侧栏入口决定：用量入口传 .usage，性能入口传 .performance。
     /// 在 init 里写入 ViewModel，配合调用方的稳定视图身份，不依赖 onAppear 重置。
@@ -30,6 +36,7 @@ struct UsageView: View {
                     Text(model.actionError ?? "")
                 }
         }
+        .background(UsagePalette.canvas)
         .toolbar {
             // 主操作保持单个按钮；CSV 与清除放进「更多」，确认弹窗与禁用条件不变。
             ToolbarItem(placement: .primaryAction) {
@@ -84,7 +91,7 @@ struct UsageView: View {
     /// 紧凑页头：标题 + 一句口径说明，下面紧接区间筛选，不铺大块留白。
     /// 页面标题由这里提供，避免窗口标题与内容标题两处抢层级。
     private var header: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline, spacing: 12) {
                 AppPageHeader(title: pageTitle, subtitle: pageSubtitle)
                 Spacer(minLength: 8)
@@ -94,7 +101,7 @@ struct UsageView: View {
         }
         .padding(.horizontal, AppDesign.Space.page)
         .padding(.top, 14)
-        .padding(.bottom, 10)
+        .padding(.bottom, 12)
     }
 
     private var pageTitle: String {
@@ -126,7 +133,7 @@ struct UsageView: View {
 
     /// 区间筛选条：与页头同宽，窄窗口下由日期说明让出空间。
     private var rangeBar: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             Picker("时间区间", selection: $model.preset) {
                 ForEach(UsageRangePreset.pagePresets) { preset in
                     Text(preset.title).tag(preset)
@@ -141,12 +148,18 @@ struct UsageView: View {
                 customDaysControl
             }
 
-            Text(rangeSummary)
-                .font(.subheadline)
-                .foregroundStyle(.secondary)
-                .lineLimit(1)
-                .truncationMode(.tail)
-                .minimumScaleFactor(0.85)
+            HStack(spacing: 5) {
+                Image(systemName: "calendar")
+                    .font(.caption)
+                    .accessibilityHidden(true)
+                Text(rangeSummary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .minimumScaleFactor(0.85)
+            }
+            .font(.subheadline)
+            .foregroundStyle(.secondary)
 
             Spacer(minLength: 0)
         }
@@ -177,23 +190,19 @@ struct UsageView: View {
         return "\(UsageFormat.day(range.from)) – \(UsageFormat.day(range.inclusiveEnd))"
     }
 
-    /// 已选柱的时段指示与清除入口。
+    /// 已选柱的时段指示与清除入口：选中态用品牌钴蓝着色。
     private func selectionIndicator(_ bucket: UsageChartSelection) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "chart.bar.fill")
             Text("已选 \(bucket.label())")
+                .monospacedDigit()
             Button { model.clearShownSelection() } label: {
                 Image(systemName: "xmark.circle.fill")
             }
             .buttonStyle(.plain)
             .accessibilityLabel("清除所选时段")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(AppDesign.inset, in: Capsule())
-        .overlay(Capsule().strokeBorder(AppDesign.border, lineWidth: 1))
+        .statusChip(tint: UsagePalette.cobaltStrong)
         .accessibilityElement(children: .contain)
     }
 
@@ -203,12 +212,7 @@ struct UsageView: View {
             ProgressView().controlSize(.mini)
             Text("正在加载 \(bucket.label())…")
         }
-        .font(.caption)
-        .foregroundStyle(.secondary)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(AppDesign.inset, in: Capsule())
-        .overlay(Capsule().strokeBorder(AppDesign.border, lineWidth: 1))
+        .statusChip(tint: Color.secondary)
         .accessibilityElement(children: .combine)
     }
 
@@ -218,12 +222,7 @@ struct UsageView: View {
             Image(systemName: "exclamationmark.triangle")
             Text("所选时段加载失败")
         }
-        .font(.caption)
-        .foregroundStyle(AppDesign.warning)
-        .padding(.horizontal, 8)
-        .padding(.vertical, 4)
-        .background(AppDesign.warning.opacity(0.10), in: Capsule())
-        .overlay(Capsule().strokeBorder(AppDesign.warning.opacity(0.22), lineWidth: 1))
+        .statusChip(tint: AppDesign.warning)
         .help(message)
         .accessibilityElement(children: .combine)
     }
@@ -284,7 +283,7 @@ struct UsageView: View {
             emptyState
         } else {
             ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
+                VStack(alignment: .leading, spacing: AppDesign.Space.section) {
                     if let error = model.lastError {
                         warningBanner(error)
                     }
@@ -292,7 +291,7 @@ struct UsageView: View {
                     chartCard
                     detailsCard
                 }
-                .padding(.horizontal, 24)
+                .padding(.horizontal, AppDesign.Space.page)
                 .padding(.top, 18)
                 .padding(.bottom, 28)
                 .frame(maxWidth: .infinity, alignment: .leading)
@@ -305,28 +304,34 @@ struct UsageView: View {
     /// 卡片与明细都跟随图表选择；取数期间保持上一个 scope 的结构与数据，
     /// 由标题旁的 chip 标明当前状态。
     ///
-    /// 主指标（输入）用品牌色放大；四个指标在常规宽度同排，
-    /// 窄到放不下时回落成 2×2，避免数值被压到截断。
+    /// 一张卡片、四个指标，指标之间只有发丝分隔线；主指标（输入）用品牌钴蓝放大。
+    /// 常规宽度同排，窄到放不下时回落成 2×2，避免数值被压到截断。
     private var overviewCard: some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 10) {
-                inputTile.frame(minWidth: 150)
-                outputTile.frame(minWidth: 150)
-                cachedTile.frame(minWidth: 150)
-                cacheRateTile.frame(minWidth: 150)
+            HStack(spacing: 0) {
+                inputTile.frame(minWidth: Self.tileMinWidth)
+                MetricDivider()
+                outputTile.frame(minWidth: Self.tileMinWidth)
+                MetricDivider()
+                cachedTile.frame(minWidth: Self.tileMinWidth)
+                MetricDivider()
+                cacheRateTile.frame(minWidth: Self.tileMinWidth)
             }
-            VStack(spacing: 10) {
-                HStack(spacing: 10) {
+            VStack(spacing: 0) {
+                HStack(spacing: 0) {
                     inputTile
+                    MetricDivider()
                     outputTile
                 }
-                HStack(spacing: 10) {
+                MetricDivider(vertical: false)
+                HStack(spacing: 0) {
                     cachedTile
+                    MetricDivider()
                     cacheRateTile
                 }
             }
         }
-        .cardSurface()
+        .cardSurface(padding: 0)
     }
 
     private var overviewTotals: UsageTotals { model.scopedTotals }
@@ -335,31 +340,39 @@ struct UsageView: View {
         metricTile(title: "输入", value: overviewTotals.input,
                    reported: overviewTotals.inputAttempts,
                    attempts: overviewTotals.attempts, unit: "Tokens",
-                   helpNote: coverageSummary, primary: true)
+                   helpNote: coverageSummary, primary: true,
+                   accent: UsagePalette.cobalt)
     }
 
     private var outputTile: some View {
         metricTile(title: "输出", value: overviewTotals.output,
                    reported: overviewTotals.outputAttempts,
-                   attempts: overviewTotals.attempts, unit: "Tokens")
+                   attempts: overviewTotals.attempts, unit: "Tokens",
+                   accent: UsagePalette.teal)
     }
 
     private var cachedTile: some View {
         metricTile(title: "缓存命中", value: overviewTotals.cachedInput,
                    reported: overviewTotals.cachedInputAttempts,
-                   attempts: overviewTotals.attempts, unit: "Tokens", helpNote: "输入的子集")
+                   attempts: overviewTotals.attempts, unit: "Tokens", helpNote: "输入的子集",
+                   accent: UsagePalette.cobalt.opacity(0.45))
     }
 
-    /// 缓存命中率卡：上游没上报缓存/输入或输入为 0 时显示「—」，不用精确的 0% 冒充缺失。
+    /// 缓存命中率卡：上游没上报缓存/输入或输入为 0 时显示「—」，不用精确的 0% 冒充缺失；
+    /// 比例条只在命中率已知时绘制。
     private var cacheRateTile: some View {
         StatTile(title: "缓存命中率",
                  value: UsageFormat.cacheRateText(model.cacheHitRate),
                  caption: model.cacheRateCaption,
-                 help: model.cacheRateHelp)
+                 help: model.cacheRateHelp,
+                 accent: UsagePalette.slate,
+                 meter: model.cacheHitRate,
+                 meterTint: UsagePalette.teal)
     }
 
     private func metricTile(title: String, value: Int, reported: Int, attempts: Int, unit: String,
-                            helpNote: String? = nil, primary: Bool = false) -> some View {
+                            helpNote: String? = nil, primary: Bool = false,
+                            accent: Color) -> some View {
         let missing = attempts > 0 && reported == 0
         let base = missing ? "\(title)：本区间未上报（—）"
                            : "\(title)：\(UsageFormat.exact(value)) \(unit)"
@@ -367,7 +380,8 @@ struct UsageView: View {
                         value: missing ? "—" : UsageFormat.compact(value),
                         caption: missing ? "未上报" : unit,
                         help: [base, helpNote].compactMap { $0 }.joined(separator: "\n"),
-                        primary: primary)
+                        primary: primary,
+                        accent: accent)
     }
 
     /// 上游尝试用量的覆盖情况；仅在存在尝试时有意义，作为输入指标卡的 tooltip 补充。
@@ -384,65 +398,22 @@ struct UsageView: View {
 
     // MARK: - 图表
 
-    /// 图表粒度：今天按小时，其余区间按天。
-    private var isHourlyChart: Bool { model.chartUnit == .hour }
-
-    /// X 轴单位：今天用小时，其余用天。
-    private var chartUnit: Calendar.Component { model.chartUnit }
-
     private var chartCard: some View {
-        Chart(model.chartPoints) { point in
-            BarMark(
-                x: .value(isHourlyChart ? "时间" : "日期", point.date, unit: chartUnit),
-                y: .value("输入", point.input)
-            )
-            .foregroundStyle(by: .value("类型", "输入"))
-            .cornerRadius(4)
-            .opacity(model.activeBucket == nil || model.activeBucket?.date == point.date ? 1 : 0.35)
-
-            BarMark(
-                x: .value(isHourlyChart ? "时间" : "日期", point.date, unit: chartUnit),
-                y: .value("输出", point.output)
-            )
-            .foregroundStyle(by: .value("类型", "输出"))
-            .cornerRadius(4)
-            .opacity(model.activeBucket == nil || model.activeBucket?.date == point.date ? 1 : 0.35)
-        }
-        .chartForegroundStyleScale(["输入": AppDesign.chartInput, "输出": AppDesign.chartOutput])
-        .chartLegend(position: .top, alignment: .trailing)
-        .statsChartAxes(isHourly: isHourlyChart,
-                        dates: isHourlyChart ? model.chartHours : model.chartDates)
-        // 固定 X 轴为当前区间，避免「近 7 天只有一天有数据」时被压成今日外观。
-        .chartXScale(domain: model.range.from...model.range.to)
-        .chartOverlay { proxy in
-            GeometryReader { geometry in
-                Rectangle().fill(Color.clear).contentShape(Rectangle())
-                    .onTapGesture { location in
-                        let plot = geometry[proxy.plotAreaFrame]
-                        guard plot.contains(location),
-                              let date: Date = proxy.value(atX: location.x - plot.minX) else {
-                            model.clearSelection()
-                            return
-                        }
-                        model.toggleSelection(at: date, points: model.chartPoints, unit: chartUnit) { from, to, grouping in
-                            try await store.snapshot(from: from, to: to, grouping: grouping)
-                        }
-                    }
-            }
-        }
-        .statsChartCard(title: isHourlyChart ? "每小时 Token" : "每日 Token")
+        UsageTokenChart(model: model, store: store)
     }
 
     // MARK: - 明细
 
     private var detailsCard: some View {
         let groups = model.sortedUsageGroups
+        let maxTotal = groups.map { $0.totals.total }.max() ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
                     Text("使用明细").font(.headline)
                     CountBadge(count: groups.count)
                 }
+                Spacer(minLength: 8)
                 Picker("分组", selection: $model.grouping) {
                     ForEach(UsageGrouping.allCases) { grouping in
                         Text(grouping.title).tag(grouping)
@@ -452,27 +423,28 @@ struct UsageView: View {
                 .labelsHidden()
                 .frame(width: 220)
                 .accessibilityLabel("按分组查看用量")
-
-                Spacer(minLength: 8)
             }
-            .padding(.bottom, 10)
+            .padding(.bottom, 12)
 
             tableHeader
-            Divider()
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(groups) { row in
-                    HoverableTableRow {
-                        groupRow(row)
+                    HoverableTableRow(horizontalPadding: UsageCardMetrics.tableInset) {
+                        groupRow(row, maxTotal: maxTotal)
                     }
                     if row.id != groups.last?.id {
-                        Divider().opacity(0.65)
+                        Divider()
+                            .opacity(0.5)
+                            .padding(.horizontal, UsageCardMetrics.tableInset)
                     }
                 }
             }
+            .padding(.top, 4)
         }
         .cardSurface()
     }
 
+    /// 表头是一条圆角浅底带，行内缩与数据行一致，列宽逐列对齐。
     private var tableHeader: some View {
         columnLayout {
             headerCell(.name)
@@ -481,9 +453,14 @@ struct UsageView: View {
             headerCell(.cached)
             headerCell(.cacheRate)
         }
-        .font(.caption)
+        .font(.caption.weight(.medium))
         .foregroundStyle(.secondary)
-        .padding(.bottom, 6)
+        .padding(.horizontal, UsageCardMetrics.tableInset)
+        .padding(.vertical, 7)
+        .background(
+            AppDesign.inset,
+            in: RoundedRectangle(cornerRadius: UsageCardMetrics.rowCornerRadius, style: .continuous)
+        )
     }
 
     /// 列头即排序入口：点击按该列排序，再次点击反向；当前排序列右侧显示方向箭头。
@@ -543,10 +520,10 @@ struct UsageView: View {
         }
     }
 
-    private func groupRow(_ row: UsageGroupRow) -> some View {
+    private func groupRow(_ row: UsageGroupRow, maxTotal: Int) -> some View {
         let totals = row.totals
         return columnLayout {
-            VStack(alignment: .leading, spacing: 2) {
+            VStack(alignment: .leading, spacing: 3) {
                 Text(row.title)
                     .font(.callout)
                     .lineLimit(1)
@@ -563,6 +540,7 @@ struct UsageView: View {
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
+                shareBar(totals, maxTotal: maxTotal)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .help(row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)")
@@ -572,7 +550,21 @@ struct UsageView: View {
             numberCell(value: totals.cachedInput, reported: totals.cachedInputAttempts, attempts: totals.attempts)
             cacheRateCell(totals)
         }
-        .padding(.vertical, 7)
+        .padding(.vertical, 8)
+    }
+
+    /// 名称下方的比例条：钴蓝 = 输入、青绿 = 输出，长度按全表最大总量归一，行与行之间可直接比较。
+    @ViewBuilder
+    private func shareBar(_ totals: UsageTotals, maxTotal: Int) -> some View {
+        if maxTotal > 0 {
+            let scale = Double(maxTotal)
+            ShareBar(segments: [
+                ShareBar.Segment(fraction: Double(max(totals.input, 0)) / scale, color: UsagePalette.cobalt),
+                ShareBar.Segment(fraction: Double(max(totals.output, 0)) / scale, color: UsagePalette.teal)
+            ])
+            .frame(maxWidth: 140)
+            .padding(.top, 2)
+        }
     }
 
     private func isPartial(_ totals: UsageTotals) -> Bool {
@@ -582,19 +574,13 @@ struct UsageView: View {
 
     private func numberCell(value: Int, reported: Int, attempts: Int) -> some View {
         let missing = attempts > 0 && reported == 0
-        return Text(missing ? "—" : UsageFormat.compact(value))
-            .font(.system(.callout, design: .rounded))
-            .monospacedDigit()
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .help(missing ? "未上报" : "精确值：\(UsageFormat.exact(value))")
+        return StatsNumberCell(text: missing ? "—" : UsageFormat.compact(value),
+                               help: missing ? "未上报" : "精确值：\(UsageFormat.exact(value))")
     }
 
     private func cacheRateCell(_ totals: UsageTotals) -> some View {
-        Text(UsageFormat.cacheRateText(UsageCacheRate.value(for: totals)))
-            .font(.system(.callout, design: .rounded))
-            .monospacedDigit()
-            .frame(maxWidth: .infinity, alignment: .trailing)
-            .help(cacheRateHelp(totals))
+        StatsNumberCell(text: UsageFormat.cacheRateText(UsageCacheRate.value(for: totals)),
+                        help: cacheRateHelp(totals))
     }
 
     private func cacheRateHelp(_ totals: UsageTotals) -> String {
@@ -613,26 +599,23 @@ struct UsageView: View {
     // MARK: - 空 / 错误 / 加载
 
     private var emptyState: some View {
-        VStack(spacing: 0) {
-            AppPageState(title: "当前区间暂无记录",
-                         detail: "把客户端指向本机地址并成功转发一次请求，或切换到其他时间区间查看历史用量；这里会按天汇总 Token 用量。转发本身不受影响。",
-                         symbol: "chart.bar.xaxis")
-            Spacer(minLength: 0)
-        }
+        UsagePageState(kind: .empty,
+                       title: "当前区间暂无记录",
+                       detail: "把客户端指向本机地址并成功转发一次请求，或切换到其他时间区间查看历史用量；这里会按天汇总 Token 用量。转发本身不受影响。",
+                       symbol: "chart.bar.xaxis")
     }
 
     private func errorState(_ message: String) -> some View {
-        VStack(spacing: 16) {
-            AppPageState(title: "统计不可用",
-                         detail: "\(message)\n请求转发不受影响；统计恢复后会继续记录。",
-                         symbol: "exclamationmark.triangle")
+        UsagePageState(kind: .error,
+                       title: "统计不可用",
+                       detail: "\(message)\n请求转发不受影响；统计恢复后会继续记录。",
+                       symbol: "exclamationmark.triangle") {
             Button {
                 Task { await model.refresh(store: store) }
             } label: {
                 Label("重试", systemImage: "arrow.clockwise")
             }
         }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
     }
 
     private var loadingState: some View {
@@ -649,5 +632,104 @@ struct UsageView: View {
         StatusBanner(tone: .warning,
                      systemImage: "exclamationmark.triangle.fill",
                      message: "刷新失败：\(message)（显示上次成功的数据；转发不受影响。）")
+    }
+}
+
+// MARK: - Token 图表
+
+/// 每日 / 每小时 Token 堆叠柱状图。
+///
+/// 钴蓝 = 输入、青绿 = 输出；图例在卡片标题行，悬停时标题下一行实时读出该时段的精确数值，
+/// 点击柱子仍是把总览与明细收敛到该时段（再次点击或点空白处回到整段）。
+/// 悬停与选中都只改柱的透明度，图表数据与坐标轴不变。
+struct UsageTokenChart: View {
+    @ObservedObject var model: UsageViewModel
+    let store: UsageStore
+
+    @StateObject private var hover = ChartHoverState()
+
+    private var isHourly: Bool { model.chartUnit == .hour }
+
+    var body: some View {
+        let points = model.chartPoints
+        StatsChartCard(title: isHourly ? "每小时 Token" : "每日 Token",
+                       legend: [ChartLegendEntry(label: "输入", color: UsagePalette.cobalt),
+                                ChartLegendEntry(label: "输出", color: UsagePalette.teal)],
+                       readout: readout(in: points),
+                       hint: hint) {
+            chart(points)
+        }
+    }
+
+    private func chart(_ points: [UsageDay]) -> some View {
+        let unit = model.chartUnit
+        let xLabel = isHourly ? "时间" : "日期"
+        return Chart(points) { point in
+            BarMark(
+                x: .value(xLabel, point.date, unit: unit),
+                y: .value("输入", point.input),
+                width: .ratio(0.62)
+            )
+            .foregroundStyle(by: .value("类型", "输入"))
+            .cornerRadius(3)
+            .opacity(barOpacity(point.date))
+
+            BarMark(
+                x: .value(xLabel, point.date, unit: unit),
+                y: .value("输出", point.output),
+                width: .ratio(0.62)
+            )
+            .foregroundStyle(by: .value("类型", "输出"))
+            .cornerRadius(3)
+            .opacity(barOpacity(point.date))
+        }
+        .chartForegroundStyleScale(["输入": UsagePalette.cobalt, "输出": UsagePalette.teal])
+        .chartLegend(.hidden)
+        .statsChartAxes(isHourly: isHourly,
+                        dates: isHourly ? model.chartHours : model.chartDates)
+        // 固定 X 轴为当前区间，避免「近 7 天只有一天有数据」时被压成今日外观。
+        .chartXScale(domain: model.range.from...model.range.to)
+        .statsChartInteraction(points: points, unit: unit, hover: hover) { date in
+            handleTap(date, points: points, unit: unit)
+        }
+    }
+
+    /// 选中的柱最亮；悬停的柱次之；其余按是否存在选中 / 悬停压暗。
+    private func barOpacity(_ date: Date) -> Double {
+        if let active = model.activeBucket {
+            if active.date == date { return 1 }
+            return hover.date == date ? 0.62 : 0.32
+        }
+        if let hovered = hover.date {
+            return hovered == date ? 1 : 0.55
+        }
+        return 1
+    }
+
+    private func handleTap(_ date: Date?, points: [UsageDay], unit: Calendar.Component) {
+        guard let date = date else {
+            model.clearSelection()
+            return
+        }
+        let store = self.store
+        model.toggleSelection(at: date, points: points, unit: unit) { from, to, grouping in
+            try await store.snapshot(from: from, to: to, grouping: grouping)
+        }
+    }
+
+    private func readout(in points: [UsageDay]) -> ChartReadout? {
+        guard let date = hover.date,
+              let point = points.first(where: { $0.date == date }) else { return nil }
+        let heading = isHourly ? UsageFormat.bucketHour(point.date) : UsageFormat.day(point.date)
+        return ChartReadout(heading: heading, values: [
+            ChartReadoutValue(label: "输入", value: UsageFormat.exact(point.input), color: UsagePalette.cobalt),
+            ChartReadoutValue(label: "输出", value: UsageFormat.exact(point.output), color: UsagePalette.teal)
+        ])
+    }
+
+    private var hint: String {
+        model.activeBucket == nil
+            ? "悬停查看数值，点击柱子查看该时段明细"
+            : "再次点击所选柱或空白处，恢复整个区间"
     }
 }
