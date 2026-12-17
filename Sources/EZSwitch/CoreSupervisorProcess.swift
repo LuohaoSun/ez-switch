@@ -69,7 +69,7 @@ struct LibprocInspector: CoreProcessInspecting {
         var buffer = [CChar](repeating: 0, count: Int(MAXPATHLEN) * 4)
         let length = proc_pidpath(pid, &buffer, UInt32(buffer.count))
         guard length > 0 else { return nil }
-        return String(cString: buffer)
+        return String(decoding: buffer.prefix(Int(length)).map { UInt8(bitPattern: $0) }, as: UTF8.self)
     }
 }
 
@@ -83,8 +83,12 @@ extension CoreProcessIdentity {
 enum CoreProcessLauncher {
     /// 以新会话（setsid）启动，不继承除 0/1/2 之外的任何文件描述符：
     /// 前端退出、终端关闭、Ctrl-C 都不会波及 Core。stdin=/dev/null，stdout/stderr 追加到日志文件。
-    /// 环境变量原样继承自当前进程；信号处置恢复默认（避免继承前端的 SIGPIPE 忽略等设置）。
-    static func spawn(executable: URL, logURL: URL) throws -> Int32 {
+    /// 环境变量**整体**取自 `environment`（默认 = 当前进程环境，即原样继承），不与当前环境合并；
+    /// 信号处置恢复默认（避免继承前端的 SIGPIPE 忽略等设置）。
+    static func spawn(executable: URL, logURL: URL,
+                      environment: [String: String] = ProcessInfo.processInfo.environment) throws -> Int32 {
+        // 先校验再碰任何系统资源：环境变量不合法时不会启动进程。
+        let entries = try encodeEnvironment(environment)
         var attributes: posix_spawnattr_t?
         guard posix_spawnattr_init(&attributes) == 0 else { throw spawnError("posix_spawnattr_init", errno) }
         defer { posix_spawnattr_destroy(&attributes) }
@@ -109,8 +113,7 @@ enum CoreProcessLauncher {
         posix_spawn_file_actions_adddup2(&actions, 1, 2)
 
         let argv: [UnsafeMutablePointer<CChar>?] = [strdup(executable.path), nil]
-        let envp: [UnsafeMutablePointer<CChar>?] =
-            ProcessInfo.processInfo.environment.map { strdup("\($0.key)=\($0.value)") } + [nil]
+        let envp: [UnsafeMutablePointer<CChar>?] = entries.map { strdup($0) } + [nil]
         defer {
             argv.forEach { free($0) }
             envp.forEach { free($0) }
@@ -120,6 +123,20 @@ enum CoreProcessLauncher {
         let result = posix_spawn(&pid, executable.path, &actions, &attributes, argv, envp)
         guard result == 0 else { throw spawnError("posix_spawn", result) }
         return pid
+    }
+
+    /// 变量名不能为空或含 `=`，名称与值都不能含 NUL（否则 `strdup` 会截断/注入出别的变量）。
+    /// 按名称排序，结果稳定。错误信息只带变量名，不带值（值里可能有密钥）。
+    static func encodeEnvironment(_ environment: [String: String]) throws -> [String] {
+        try environment.keys.sorted().map { key in
+            let value = environment[key] ?? ""
+            guard !key.isEmpty, !key.utf8.contains(UInt8(ascii: "=")),
+                  !key.utf8.contains(0), !value.utf8.contains(0) else {
+                throw CoreSupervisorError.invalidLaunchEnvironment(
+                    "变量名不能为空或含 \"=\"，名称和值都不能含 NUL：\(key.debugDescription)")
+            }
+            return "\(key)=\(value)"
+        }
     }
 
     private static func spawnError(_ what: String, _ code: Int32) -> CoreSupervisorError {

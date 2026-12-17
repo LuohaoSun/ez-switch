@@ -25,6 +25,16 @@ struct SecurityCoreCodeVerifier: CoreCodeVerifying {
                 throw CoreSupervisorError.signatureRejected("宿主 App 没有 Team ID（ad-hoc/未签名），无法按同一签名者校验")
             }
             try check(code, requirementText: CoreSigningPolicy.requirementText(teamID: team, identifier: identifier))
+        case .bundledOnly:
+            guard kind == .bundled else {
+                throw CoreSupervisorError.signatureRejected("bundledOnly 策略只信任随 App 内置的核心")
+            }
+            // 没有 requirement：ad hoc 没有可比对的身份。这里只要求签名存在且完整
+            // （未签名 → errSecCSUnsigned；任何一页被改动 → 页哈希不符），所有架构都要通过。
+            try check(code, requirementText: nil)
+            guard Self.signerInfo(of: code).cdHash != nil else {
+                throw CoreSupervisorError.signatureRejected("代码签名中没有 CDHash")
+            }
         case .developmentUnsignedBundled:
             #if DEBUG
             guard kind == .bundled else {
@@ -37,11 +47,14 @@ struct SecurityCoreCodeVerifier: CoreCodeVerifying {
         return Self.signerInfo(of: code)
     }
 
-    private func check(_ code: SecStaticCode, requirementText: String) throws {
+    /// `requirementText == nil`：只校验签名完整性，不比对签名者。
+    private func check(_ code: SecStaticCode, requirementText: String?) throws {
         var requirement: SecRequirement?
-        guard SecRequirementCreateWithString(requirementText as CFString, SecCSFlags(), &requirement) == errSecSuccess,
-              let requirement else {
-            throw CoreSupervisorError.signatureRejected("签名要求（requirement）语法无效")
+        if let requirementText {
+            guard SecRequirementCreateWithString(requirementText as CFString, SecCSFlags(), &requirement) == errSecSuccess,
+                  requirement != nil else {
+                throw CoreSupervisorError.signatureRejected("签名要求（requirement）语法无效")
+            }
         }
         var errors: Unmanaged<CFError>?
         let flags = SecCSFlags(rawValue: UInt32(kSecCSCheckAllArchitectures | kSecCSStrictValidate))
