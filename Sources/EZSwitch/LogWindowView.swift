@@ -25,37 +25,44 @@ enum ActivityTypeScale {
     static let microSymbol = Font.system(size: 9, weight: .semibold)
 }
 
-/// 活动页（含菜单栏吞吐面板）专属配色：冷灰画布、白色 / 石墨卡片、钴蓝与青绿两个强调色。
+/// 活动页（含菜单栏吞吐面板）配色：表面、描边与状态色全部取 `AppDesign` 令牌，这里不声明十六进制。
 ///
-/// 卡片表面仍由共享的 `CardSurfaceModifier` 提供（浅色纯白、深色石墨）；这里只补活动页自己的
-/// 画布、嵌入块、状态色与分隔线。所有颜色都成对声明浅 / 深值，页面不读 `colorScheme`。
-/// 钴蓝表示「进行中 / 选中 / 输入」，青绿表示「生成 / 成功 / 输出」，其余语义色只用于异常提示。
+/// 状态语义与用量 / 性能页一致：
+/// - `brand`：进行中、选中；
+/// - `success`：生成中、成功；
+/// - `warning`：等待首字、自动切换、慢请求、输出停顿；
+/// - `danger`：最终失败；
+/// - `neutral`：空闲、已取消、正常结束的文字。
+/// 输入 / 输出序列用 `AppDesign.chartInput` / `chartOutput`。
 enum ActivityTheme {
-    /// 页面画布：浅色为带蓝调的冷灰，深色为近黑石墨，卡片比它亮一档。
+    /// 页面画布，卡片（`AppDesign.surface`）比它亮一档。
     static let canvas = AppDesign.canvas
     /// 卡片内嵌块：流向图底、表头、时间线轨道、详情面板。单层底色，不再加描边。
     static let well = AppDesign.inset
-    /// 细分隔线与节点描边。
-    static let hairline = ActivityPalette.dynamic(0xDDE2EA, 0x34363C)
-    /// 悬停底色：浅色比白卡略深，深色比石墨卡片略亮。
-    static let hover = ActivityPalette.dynamic(0xEFF2F7, 0x2E3035)
+    /// 细分隔线与节点描边：与卡片描边同一令牌。
+    static let hairline = AppDesign.cardBorder
+    /// 悬停底色：与明细表行悬停（`HoverableTableRow`）同一令牌与透明度。
+    static let hover = AppDesign.hover.opacity(0.55)
 
-    static let cobalt = AppDesign.brand
-    static let teal = ActivityPalette.dynamic(0x0A817D, 0x4FD2C6)
-    static let amber = ActivityPalette.dynamic(0xA96300, 0xEDB45F)
-    static let rose = ActivityPalette.dynamic(0xC0413D, 0xF2766F)
-    static let violet = ActivityPalette.dynamic(0x7452C4, 0xB7A0F5)
-    static let slate = ActivityPalette.dynamic(0x6A7381, 0x9BA3B0)
+    static let brand = AppDesign.brand
+    static let success = AppDesign.success
+    static let warning = AppDesign.warning
+    static let danger = AppDesign.danger
+    static let neutral = Color.secondary
 
-    /// 行 / 节点状态色：与 `ActivityTone` 一一对应，替换模型里偏灰的旧色板。
+    /// 旧名，仅供扩展目录里的吞吐面板沿用；等价于 `success`。
+    static let teal = success
+
+    /// 行 / 节点状态色：与 `ActivityTone` 一一对应。
+    /// 输出停顿与自动切换、慢请求同属「需要留意但未失败」，统一取 `warning`，靠状态文字与图例区分。
     static func color(for tone: ActivityTone) -> Color {
         switch tone {
-        case .neutral: return slate
-        case .ok: return teal
-        case .warn: return amber
-        case .fail: return rose
-        case .active: return cobalt
-        case .stalled: return violet
+        case .neutral: return neutral
+        case .ok: return success
+        case .warn: return warning
+        case .fail: return danger
+        case .active: return brand
+        case .stalled: return warning
         }
     }
 }
@@ -65,7 +72,7 @@ enum ActivityTheme {
 /// 表格、时间线、流向图共用这一套判定，所以「哪些请求值得看一眼」在三处一致：
 /// - `quiet`：已正常结束（成功 / 取消）。纯次要色文字，没有胶囊、状态轨和状态点。
 /// - `live`：进行中的正常阶段（等待响应 / 接收 / 生成）。语义色文字，不加胶囊。
-/// - `alert`：失败、回退、输出停顿，或进行中却已等待过久（慢请求）。语义色胶囊 + 状态轨。
+/// - `alert`：失败、自动切换、输出停顿，或进行中却已等待过久（慢请求）。语义色胶囊 + 状态轨。
 enum ActivityEmphasis {
     case quiet, live, alert
 }
@@ -90,12 +97,11 @@ extension ActivityRowModel {
 }
 
 extension ActivityFilter {
-    /// 异常类筛选在有命中时着色（失败玫瑰、回退 / 慢请求琥珀、停顿紫）；其余保持中性。
+    /// 异常类筛选在有命中时着色（失败 `danger`，自动切换 / 慢请求 / 停顿 `warning`）；其余保持中性。
     var alertColor: Color? {
         switch self {
-        case .failed: return ActivityTheme.rose
-        case .fallback, .slow: return ActivityTheme.amber
-        case .stalled: return ActivityTheme.violet
+        case .failed: return ActivityTheme.danger
+        case .fallback, .slow, .stalled: return ActivityTheme.warning
         case .all, .active: return nil
         }
     }
@@ -124,7 +130,7 @@ private struct ActivityStatusChip: View {
     }
 }
 
-/// 快速筛选：选中为钴蓝淡底，悬停只给一层极淡底色，不改变尺寸。
+/// 快速筛选：选中为 `brand` 淡底，悬停只给一层极淡底色，不改变尺寸。
 /// 异常类筛选有命中时，计数着语义色（一眼看出哪里出了问题）；计数为 0 的筛选整体淡一档。
 private struct ActivityFilterChip: View {
     let filter: ActivityFilter
@@ -137,7 +143,7 @@ private struct ActivityFilterChip: View {
 
     private var countColor: Color {
         if let alert = filter.alertColor, count > 0 { return alert }
-        if isSelected { return ActivityTheme.cobalt }
+        if isSelected { return ActivityTheme.brand }
         return Color.secondary.opacity(count == 0 ? 0.5 : 0.85)
     }
 
@@ -149,7 +155,7 @@ private struct ActivityFilterChip: View {
             }
             .font(ActivityTypeScale.labelMedium)
             .padding(.horizontal, 8).padding(.vertical, 4)
-            .foregroundStyle(isSelected ? ActivityTheme.cobalt : Color.secondary)
+            .foregroundStyle(isSelected ? ActivityTheme.brand : Color.secondary)
             .background(background, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
             .contentShape(Rectangle())
         }
@@ -162,7 +168,7 @@ private struct ActivityFilterChip: View {
     }
 
     private var background: Color {
-        if isSelected { return ActivityTheme.cobalt.opacity(0.12) }
+        if isSelected { return ActivityTheme.brand.opacity(0.12) }
         return hover.isHovered ? ActivityTheme.hover : Color.clear
     }
 }
@@ -207,7 +213,7 @@ struct LogWindowView: View {
         .background(ActivityTheme.canvas)
         // 活动页也作为独立小窗口显示，保留自己的标题；设置窗口内由 SettingsView 提供窗口标题。
         .navigationTitle("活动")
-        .searchable(text: $model.query, prompt: "搜索路由、上游模型或 #ID")
+        .searchable(text: $model.query, prompt: "搜索路由 ID、上游模型或 #ID")
         .background(WindowActivator().frame(width: 0, height: 0))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
@@ -275,7 +281,7 @@ struct LogWindowView: View {
     /// 图表状态行：视图切换 + 进行中概况在左，时间范围与折叠在右，放得下就同一行；
     /// 窄了回落成两行：控件一行，概况一行。
     /// 概况里只有「进行中 / 已暂停」是胶囊；等待首字与生成中是正常阶段，只用一行次要色文字，
-    /// 只有出现输出停顿才升级成紫色胶囊——异常强调，正常降噪。
+    /// 只有出现输出停顿才升级成 `warning` 胶囊——异常强调，正常降噪。
     private var statusLine: some View {
         let active = model.activeRows
         let stalled = active.filter(\.isStalled).count
@@ -314,7 +320,7 @@ struct LogWindowView: View {
                 Text("等待首字 \(waiting) · 生成中 \(generating)")
                     .font(ActivityTypeScale.cell)
                     .foregroundStyle(.secondary)
-                if stalled > 0 { ActivityStatusChip(text: "停顿 \(stalled)", color: ActivityTheme.violet) }
+                if stalled > 0 { ActivityStatusChip(text: "停顿 \(stalled)", color: ActivityTheme.warning) }
             }
         }
         .fixedSize()
@@ -350,10 +356,10 @@ struct LogWindowView: View {
         return model.activeCount > 0 ? "dot.radiowaves.left.and.right" : "checkmark.circle"
     }
 
-    /// 暂停为琥珀，有在途请求为钴蓝，空闲为中性灰：空闲时不再用强调色抢眼。
+    /// 暂停为 `warning`，有在途请求为 `brand`，空闲为中性色：空闲时不再用强调色抢眼。
     private var statusColor: Color {
-        if model.paused { return ActivityTheme.amber }
-        return model.activeCount > 0 ? ActivityTheme.cobalt : ActivityTheme.slate
+        if model.paused { return ActivityTheme.warning }
+        return model.activeCount > 0 ? ActivityTheme.brand : ActivityTheme.neutral
     }
 
     private var listHeader: some View {
@@ -376,7 +382,7 @@ struct LogWindowView: View {
                 Button("取消高亮") { model.clearSelection() }
                     .buttonStyle(.plain)
                     .font(ActivityTypeScale.label)
-                    .foregroundStyle(ActivityTheme.cobalt)
+                    .foregroundStyle(ActivityTheme.brand)
             }
         }
     }

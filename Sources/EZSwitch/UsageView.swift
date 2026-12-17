@@ -4,8 +4,8 @@ import Charts
 
 /// 用量统计页。数据全部来自本机 UsageStore；不做费用估算，标签统一是 Token 与缓存命中。
 ///
-/// 视觉：冷灰（深色为石墨）画布 + 白色（深色石墨）卡片；总览是一张卡片里用发丝线分隔的四个指标，
-/// 钴蓝 = 输入、青绿 = 输出，图表、图例、比例条与指标色点共用这两条数据色。
+/// 视觉：`AppDesign.canvas` 画布 + `AppDesign.surface` 卡片；总览是一张卡片里用发丝线分隔的四个指标，
+/// `chartInput` = 输入、`chartOutput` = 输出，图表、图例、比例条与指标色点共用这两条数据色。
 struct UsageView: View {
     let store: UsageStore
 
@@ -36,7 +36,7 @@ struct UsageView: View {
                     Text(model.actionError ?? "")
                 }
         }
-        .background(UsagePalette.canvas)
+        .background(AppDesign.canvas)
         .toolbar {
             // 主操作保持单个按钮；CSV 与清除放进「更多」，确认弹窗与禁用条件不变。
             ToolbarItem(placement: .primaryAction) {
@@ -217,7 +217,7 @@ struct UsageView: View {
         return start == end ? start : "\(start) – \(end)"
     }
 
-    /// 已选柱的时段指示与清除入口：选中态用品牌钴蓝着色。
+    /// 已选柱的时段指示与清除入口：选中态用 `AppDesign.brand` 着色。
     private func selectionIndicator(_ bucket: UsageChartSelection) -> some View {
         HStack(spacing: 6) {
             Image(systemName: "chart.bar.fill")
@@ -229,7 +229,7 @@ struct UsageView: View {
             .buttonStyle(.plain)
             .accessibilityLabel("清除所选时段")
         }
-        .statusChip(tint: UsagePalette.cobaltStrong)
+        .statusChip(tint: AppDesign.brand)
         .accessibilityElement(children: .contain)
     }
 
@@ -331,7 +331,7 @@ struct UsageView: View {
     /// 卡片与明细都跟随图表选择；取数期间保持上一个 scope 的结构与数据，
     /// 由标题旁的 chip 标明当前状态。
     ///
-    /// 一张卡片、四个指标，指标之间只有发丝分隔线；主指标（输入）用品牌钴蓝放大。
+    /// 一张卡片、四个指标，指标之间只有发丝分隔线；主指标（输入）用 `AppDesign.brand` 放大。
     /// 常规宽度同排，窄到放不下时回落成 2×2，避免数值被压到截断。
     private var overviewCard: some View {
         ViewThatFits(in: .horizontal) {
@@ -368,21 +368,21 @@ struct UsageView: View {
                    reported: overviewTotals.inputAttempts,
                    attempts: overviewTotals.attempts, unit: "Tokens",
                    helpNote: coverageSummary, primary: true,
-                   accent: UsagePalette.cobalt)
+                   accent: AppDesign.chartInput)
     }
 
     private var outputTile: some View {
         metricTile(title: "输出", value: overviewTotals.output,
                    reported: overviewTotals.outputAttempts,
                    attempts: overviewTotals.attempts, unit: "Tokens",
-                   accent: UsagePalette.teal)
+                   accent: AppDesign.chartOutput)
     }
 
     private var cachedTile: some View {
         metricTile(title: "缓存命中", value: overviewTotals.cachedInput,
                    reported: overviewTotals.cachedInputAttempts,
                    attempts: overviewTotals.attempts, unit: "Tokens", helpNote: "输入的子集",
-                   accent: UsagePalette.cobalt.opacity(0.45))
+                   accent: AppDesign.chartInput.opacity(0.45))
     }
 
     /// 缓存命中率卡：上游没上报缓存/输入或输入为 0 时显示「—」（无值），不用精确的 0% 冒充缺失；
@@ -396,7 +396,7 @@ struct UsageView: View {
                         help: model.cacheRateHelp,
                         accent: UsagePalette.slate,
                         meter: model.cacheHitRate,
-                        meterTint: UsagePalette.teal)
+                        meterTint: AppDesign.chartOutput)
     }
 
     /// 无值与零值分开：上游没上报显示「—」+「未上报」；上报了且为 0 显示「0」+ 单位。
@@ -547,7 +547,7 @@ struct UsageView: View {
     private func columnHelp(_ key: UsageSortKey) -> String {
         switch key {
         case .name:
-            return "名称：当前分组（路由/供应商/模型）的显示名。"
+            return "名称：当前分组（路由 ID / 供应商 / 模型）的显示名。"
         case .input:
             return "输入 token 总量（含缓存命中）。"
         case .output:
@@ -592,14 +592,14 @@ struct UsageView: View {
         .padding(.vertical, 6)
     }
 
-    /// 名称下方的比例条：钴蓝 = 输入、青绿 = 输出，长度按全表最大总量归一，行与行之间可直接比较。
+    /// 名称下方的比例条：`chartInput` = 输入、`chartOutput` = 输出，长度按全表最大总量归一，行与行之间可直接比较。
     @ViewBuilder
     private func shareBar(_ totals: UsageTotals, maxTotal: Int) -> some View {
         if maxTotal > 0 {
             let scale = Double(maxTotal)
             ShareBar(segments: [
-                ShareBar.Segment(fraction: Double(max(totals.input, 0)) / scale, color: UsagePalette.cobalt),
-                ShareBar.Segment(fraction: Double(max(totals.output, 0)) / scale, color: UsagePalette.teal)
+                ShareBar.Segment(fraction: Double(max(totals.input, 0)) / scale, color: AppDesign.chartInput),
+                ShareBar.Segment(fraction: Double(max(totals.output, 0)) / scale, color: AppDesign.chartOutput)
             ])
             .frame(maxWidth: 140)
             .padding(.top, 2)
@@ -654,7 +654,7 @@ struct UsageView: View {
     private var emptyState: some View {
         UsagePageState(kind: .empty,
                        title: "当前区间暂无记录",
-                       detail: "",
+                       detail: "所选时间区间内没有用量记录。",
                        symbol: "chart.bar.xaxis")
     }
 
@@ -692,7 +692,7 @@ struct UsageView: View {
 
 /// 每日 / 每小时 Token 堆叠柱状图。
 ///
-/// 钴蓝 = 输入、青绿 = 输出；图例在卡片标题行，悬停时在所悬停的柱旁浮出该时段的精确数值，
+/// `chartInput` = 输入、`chartOutput` = 输出；图例在卡片标题行，悬停时在所悬停的柱旁浮出该时段的精确数值，
 /// 点击柱子仍是把总览与明细收敛到该时段（再次点击或点空白处回到整段，提示在 tooltip 里）。
 /// 悬停与选中都只改柱的透明度，图表数据与坐标轴不变。
 struct UsageTokenChart: View {
@@ -706,8 +706,8 @@ struct UsageTokenChart: View {
     var body: some View {
         let points = model.chartPoints
         StatsChartCard(title: isHourly ? "每小时 Token" : "每日 Token",
-                       legend: [ChartLegendEntry(label: "输入", color: UsagePalette.cobalt),
-                                ChartLegendEntry(label: "输出", color: UsagePalette.teal)],
+                       legend: [ChartLegendEntry(label: "输入", color: AppDesign.chartInput),
+                                ChartLegendEntry(label: "输出", color: AppDesign.chartOutput)],
                        hint: hint) {
             chart(points)
         }
@@ -735,7 +735,7 @@ struct UsageTokenChart: View {
             .cornerRadius(3)
             .opacity(barOpacity(point.date))
         }
-        .chartForegroundStyleScale(["输入": UsagePalette.cobalt, "输出": UsagePalette.teal])
+        .chartForegroundStyleScale(["输入": AppDesign.chartInput, "输出": AppDesign.chartOutput])
         .chartLegend(.hidden)
         .statsChartAxes(isHourly: isHourly,
                         dates: isHourly ? model.chartHours : model.chartDates)
@@ -775,8 +775,8 @@ struct UsageTokenChart: View {
               let point = points.first(where: { $0.date == date }) else { return nil }
         let heading = isHourly ? UsageFormat.bucketHour(point.date) : UsageFormat.day(point.date)
         return ChartReadout(heading: heading, values: [
-            ChartReadoutValue(label: "输入", value: UsageFormat.exact(point.input), color: UsagePalette.cobalt),
-            ChartReadoutValue(label: "输出", value: UsageFormat.exact(point.output), color: UsagePalette.teal)
+            ChartReadoutValue(label: "输入", value: UsageFormat.exact(point.input), color: AppDesign.chartInput),
+            ChartReadoutValue(label: "输出", value: UsageFormat.exact(point.output), color: AppDesign.chartOutput)
         ])
     }
 

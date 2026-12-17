@@ -38,41 +38,20 @@ enum UsageCardMetrics {
 
 // MARK: - 调色
 
-/// 用量 / 性能页专属色板：冷灰画布 + 钴蓝 / 青绿两条数据色。
+/// 用量 / 性能页的中性色。
 ///
-/// 钴蓝（输入、请求数、主指标）与青绿（输出、TPS）直接取 `AppDesign` 的图表令牌，
-/// 这里只补页面画布与图表发丝线等中性色；全部为浅 / 深成对的动态色。
-/// 若 `AppDesign` 日后收编这几档中性色，把对应常量改成转发即可，页面无需改动。
+/// 数据色与状态色一律直接取 `AppDesign`：输入 / 请求数 / 路由取 `chartInput`，输出 / 吞吐取 `chartOutput`，
+/// 主指标与选中态取 `brand`，成败取 `success` / `warning` / `danger`。
+/// 这里只剩没有语义的中性色，也全部转发 `AppDesign` 令牌或系统语义色，页面不再声明十六进制。
 enum UsagePalette {
-    /// 页面画布：浅色为冷灰，深色为石墨。白色 / 石墨卡片（`AppDesign.surface`）在其上高一档。
-    static let canvas: Color = AppDesign.canvas
-    /// 钴蓝：输入序列、请求数序列。
-    static let cobalt: Color = AppDesign.chartInput
-    /// 品牌钴蓝：主指标数值与选中态，比序列色略深，保证大字对比度。
-    static let cobaltStrong: Color = AppDesign.brand
-    /// 青绿：输出序列、吞吐类指标。
-    static let teal: Color = AppDesign.chartOutput
-    /// 石板灰：中性阶段与不带序列含义的指标标记。
-    static let slate: Color = usageDynamicColor(light: 0x8791A3, dark: 0x7E889A)
-    /// 图表网格 / 基线：比卡片描边更淡的发丝线。
-    static let gridLine: Color = usageDynamicColor(light: 0xE7EAF0, dark: 0x2E3138)
-    /// 比例条与进度条的底轨。
-    static let track: Color = usageDynamicColor(light: 0xE9ECF2, dark: 0x33363D)
+    /// 中性阶段与不带序列含义的指标标记：系统次要色，随外观切换。
+    static let slate: Color = Color.secondary
+    /// 图表网格 / 基线：卡片描边同色的 0.5pt 发丝线。
+    static let gridLine: Color = AppDesign.cardBorder
+    /// 比例条与进度条的底轨：取悬停底色，在卡片与内嵌块上都清晰可辨。
+    static let track: Color = AppDesign.hover
     /// 缺失值（—）的数字色：比次要文字再淡一档，空态一眼可辨又不抢眼。
     static let missing: Color = Color.secondary.opacity(0.55)
-}
-
-/// 0xRRGGBB → 随系统外观解析的 sRGB 动态色（与 `AppDesign` 内部实现同口径）。
-private func usageDynamicColor(light: UInt32, dark: UInt32) -> Color {
-    let resolved = NSColor(name: nil) { appearance in
-        let isDark = appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
-        let rgb = isDark ? dark : light
-        return NSColor(srgbRed: CGFloat((rgb >> 16) & 0xFF) / 255,
-                       green: CGFloat((rgb >> 8) & 0xFF) / 255,
-                       blue: CGFloat(rgb & 0xFF) / 255,
-                       alpha: 1)
-    }
-    return Color(nsColor: resolved)
 }
 
 // MARK: - 卡片 / 图表修饰
@@ -163,7 +142,7 @@ extension View {
         }
     }
 
-    /// 页头状态胶囊：着色 10% 底 + 0.5pt 同色描边。选中态传品牌钴蓝，加载传中性色，失败传警告色。
+    /// 页头状态胶囊：着色 10% 底 + 0.5pt 同色描边。选中态传 `AppDesign.brand`，加载传中性色，失败传 `AppDesign.warning`。
     func statusChip(tint: Color) -> some View {
         self
             .font(.caption.weight(.medium))
@@ -342,7 +321,7 @@ struct StatTile: View {
     var accent: Color? = nil
     /// 0...1 的比例条（缓存命中率、失败率）；nil 时只占位不画。
     var meter: Double? = nil
-    var meterTint: Color = UsagePalette.teal
+    var meterTint: Color = AppDesign.chartOutput
 
     /// 主数值字体；同时充当所有指标数字区的高度标尺。
     private static let primaryValueFont = Font.system(size: 27, weight: .semibold, design: .rounded)
@@ -364,7 +343,7 @@ struct StatTile: View {
 
     private var valueColor: Color {
         if isMissing { return UsagePalette.missing }
-        return primary ? UsagePalette.cobaltStrong : Color.primary
+        return primary ? AppDesign.brand : Color.primary
     }
 
     var body: some View {
@@ -694,12 +673,20 @@ struct StatusBanner: View {
 
 // MARK: - 空 / 错误状态
 
-/// 用量 / 性能页的整页状态：直接铺在画布上的紧凑一块，不再套卡片，也没有装饰插画。
-/// 空态是一枚淡色符号 + 一行标题（说明可省略）；错误态符号换成警告色。
-/// 需要就地操作（例如重试）时通过 `actions` 追加。
+/// 用量 / 性能页的整页状态：复用共享的 `AppPageState`（符号基座、字型与留白），
+/// 只负责两件事：把 `kind` 翻译成 `tone`（空态是 `.secondary`，错误态是 `AppDesign.danger`），
+/// 以及在需要就地操作（例如重试）时把 `actions` 接在说明下面。
 enum UsagePageStateKind {
     case empty
     case error
+
+    /// 空态保持中性，错误态用危险色；与活动页、设置页的错误色同一令牌。
+    var tone: Color {
+        switch self {
+        case .empty: return Color.secondary
+        case .error: return AppDesign.danger
+        }
+    }
 }
 
 struct UsagePageState<Actions: View>: View {
@@ -708,6 +695,9 @@ struct UsagePageState<Actions: View>: View {
     let detail: String
     let symbol: String
     private let actions: Actions
+
+    /// `AppPageState` 自带 44pt 的纵向留白；有操作时把底部留白收回一截，让按钮贴近说明文字。
+    private static var actionPullUp: CGFloat { 30 }
 
     init(kind: UsagePageStateKind,
          title: String,
@@ -721,47 +711,17 @@ struct UsagePageState<Actions: View>: View {
         self.actions = actions()
     }
 
+    private var hasActions: Bool { Actions.self != EmptyView.self }
+
     var body: some View {
-        VStack(spacing: 8) {
-            badge
-            Text(title)
-                .font(.callout.weight(.semibold))
-            if !detail.isEmpty {
-                Text(detail)
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .frame(maxWidth: 360)
-            }
+        VStack(spacing: 0) {
+            AppPageState(title: title, detail: detail, symbol: symbol, tone: kind.tone)
+                .padding(.bottom, hasActions ? -Self.actionPullUp : 0)
             actions
         }
         .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 56)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
         .accessibilityElement(children: .contain)
-    }
-
-    /// 符号徽章：空态是卡片色圆底 + 细描边，错误态是警告色 10% 底。
-    @ViewBuilder
-    private var badge: some View {
-        switch kind {
-        case .empty:
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 38, height: 38)
-                .background(AppDesign.surface, in: Circle())
-                .overlay(Circle().strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
-                .accessibilityHidden(true)
-        case .error:
-            Image(systemName: symbol)
-                .font(.system(size: 16, weight: .regular))
-                .foregroundStyle(AppDesign.warning)
-                .frame(width: 38, height: 38)
-                .background(AppDesign.warning.opacity(0.10), in: Circle())
-                .accessibilityHidden(true)
-        }
     }
 }
 

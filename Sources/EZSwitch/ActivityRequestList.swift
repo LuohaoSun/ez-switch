@@ -71,10 +71,10 @@ enum ActivityColumns {
 
 /// 性能列的 help / accessibility 口径说明（表头与数据行共用，避免两处口径漂移）。
 enum ActivityPerformanceHelp {
-    static let ttft = "从准备本次上游请求到收到首个有效输出，包含建连、上传、上游等待和首段传输。此前的回退等待单独统计。"
+    static let ttft = "从准备本次上游请求到收到首个有效输出，包含建连、上传、上游等待和首段传输。此前的自动切换等待单独统计。"
     static let tpsExcluding = "TPS = 输出 Token 数 ÷ 生成时长（秒）。从首个有效输出计时到流结束，上游集中返回时数值可能偏高。"
     static let tpsIncluding = "TPS(含TTFT) = 输出 Token 数 ÷（TTFT + 生成时长），时间均以秒计。"
-    static let validity = "仅成功完成的流式尝试显示最终值；已回退、进行中、非流式、失败或数据不足显示 —。"
+    static let validity = "仅成功完成的流式尝试显示最终值；已切换、进行中、非流式、失败或数据不足显示 —。"
 }
 
 private extension View {
@@ -91,7 +91,7 @@ struct ActivityListHeader: View {
             Color.clear.frame(height: 1)
             Text("时间").lineLimit(1).activityCell(.leading)
             Text("API 类型").lineLimit(1).activityCell(.leading)
-            Text("路由").lineLimit(1).activityCell(.leading)
+            Text("路由 ID").lineLimit(1).activityCell(.leading)
             Text("上游模型").lineLimit(1).activityCell(.leading)
             Text("状态").lineLimit(1).activityCell(.leading)
             Text("输入").lineLimit(1).activityCell(.trailing)
@@ -152,9 +152,9 @@ struct ActivityRequestRow: View {
 
     /// 图上高亮优先；其次悬停给一层极淡的底，最后是最终失败行的淡玫瑰底。都不改变行高。
     private var rowBackground: Color {
-        if isHighlighted { return ActivityTheme.cobalt.opacity(0.07) }
+        if isHighlighted { return ActivityTheme.brand.opacity(0.07) }
         if hover.isHovered { return ActivityTheme.hover }
-        return row.phase == .failed ? ActivityTheme.rose.opacity(0.05) : Color.clear
+        return row.phase == .failed ? ActivityTheme.danger.opacity(0.05) : Color.clear
     }
 
     /// 左缘状态轨：高亮为钴蓝；异常（失败 / 回退 / 停顿 / 慢请求）取各自的语义色；
@@ -166,7 +166,7 @@ struct ActivityRequestRow: View {
     }
 
     private var railColor: Color? {
-        if isHighlighted { return ActivityTheme.cobalt }
+        if isHighlighted { return ActivityTheme.brand }
         switch row.emphasis {
         case .alert: return statusTone
         case .live: return accent
@@ -208,7 +208,7 @@ struct ActivityRequestRow: View {
             numberCell(ActivityFormat.tokenCell(row.tokens.output), emphasized: true)
 
             // 首字等待达到慢请求阈值的行，TTFT 数字转琥珀；其余保持次色。
-            numberCell(row.ttftText, tint: ActivityFilter.slow.includes(row) ? ActivityTheme.amber : nil)
+            numberCell(row.ttftText, tint: ActivityFilter.slow.includes(row) ? ActivityTheme.warning : nil)
                 .help("\(ActivityPerformanceHelp.ttft)\n当前：\(row.ttftText)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TTFT（首字等待） \(row.ttftText)")
 
@@ -437,7 +437,7 @@ struct ActivityRequestRow: View {
                     Text("\(attempt.attempt)")
                         .font(ActivityTypeScale.cell)
                         .monospacedDigit()
-                        .foregroundStyle(attempt.outcome.isFailure ? ActivityTheme.amber : Color.secondary.opacity(0.7))
+                        .foregroundStyle(attempt.outcome.isFailure ? ActivityTheme.warning : Color.secondary.opacity(0.7))
                         .frame(width: 14, alignment: .trailing)
                     Text(attempt.chainPhrase)
                         .font(ActivityTypeScale.label)

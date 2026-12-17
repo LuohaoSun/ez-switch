@@ -4,7 +4,8 @@ import SwiftUI
 ///
 /// 视觉：一条按阶段着色的分段圆角条（段间 2pt 间隙，宽度严格按耗时占比），
 /// 下面是每个阶段的色块图例、耗时与占 TTFT 的百分比。
-/// 色板沿用钴蓝（建连、上传）与青绿（等待首响应、等待有效输出），准备与调度用石板灰，前序等待用警告色。
+/// 色板取 `AppDesign` 令牌：`chartInput`（建连、上传）与 `chartOutput`（等待首响应、等待有效输出），
+/// 准备与调度用中性色，前序等待用 `warning`。
 struct TTFTBreakdownView: View {
     let timing: TTFTBreakdown
     var samples: Int? = nil
@@ -24,18 +25,18 @@ struct TTFTBreakdownView: View {
         var parts: [Stage] = []
         if timing.priorWaitMS > 0 {
             parts.append(Stage(title: "前序等待", ms: timing.priorWaitMS, color: AppDesign.warning,
-                               help: "从路由开始到本次尝试开始，含前序尝试与自动回退。"))
+                               help: "从路由开始到本次尝试开始，含前序尝试与自动切换。"))
         }
         parts.append(contentsOf: [
             Stage(title: "准备与调度", ms: timing.preparationMS, color: UsagePalette.slate,
                   help: "发出请求前除建连以外的时间，包括组装请求和等待连接可用。"),
-            Stage(title: "建连", ms: timing.connectionMS, color: UsagePalette.cobalt.opacity(0.55),
+            Stage(title: "建连", ms: timing.connectionMS, color: AppDesign.chartInput.opacity(0.55),
                   help: "DNS 解析和新建连接（含 TLS）的耗时。复用已有连接时为 0。"),
-            Stage(title: "上传", ms: timing.uploadMS, color: UsagePalette.cobalt,
+            Stage(title: "上传", ms: timing.uploadMS, color: AppDesign.chartInput,
                   help: "URLSession 开始发送请求到发送结束，包括请求头和请求体。"),
-            Stage(title: "等首响应", ms: timing.responseWaitMS, color: UsagePalette.teal,
+            Stage(title: "等首响应", ms: timing.responseWaitMS, color: AppDesign.chartOutput,
                   help: "发完请求到收到首字节，包括网络往返和上游处理。"),
-            Stage(title: "等有效输出", ms: timing.firstOutputMS, color: UsagePalette.teal.opacity(0.55),
+            Stage(title: "等有效输出", ms: timing.firstOutputMS, color: AppDesign.chartOutput.opacity(0.55),
                   help: "收到首字节到首段有效正文、推理或工具参数。心跳和空事件不算输出。")
         ])
         return parts
