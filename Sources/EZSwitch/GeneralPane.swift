@@ -167,12 +167,8 @@ struct GeneralPane: View {
 
     private var appVersion: String { CoreVersionText.app() }
 
-    /// 连接已有核心时以核心端口为准；本机托管沿用 1.x 本地服务地址。
-    private var endpointURL: String {
-        CoreSettingsPolicy.endpointURL(mode: core.mode, corePort: core.port, localURL: store.connectionURL)
-    }
+    private var endpointURL: String { "http://127.0.0.1:\(core.port)" }
 
-    /// 连接已有核心时模型 ID 以所连核心为准，不读取本地供应商配置。
     private var promptModelIDs: [String] {
         core.mode == .connect ? [] : compatibleFakes.map(\.fakeModelID)
     }
@@ -199,8 +195,7 @@ struct GeneralPane: View {
                 CoreSettingsCard(
                     endpointURL: endpointURL,
                     appVersion: appVersion,
-                    legacyPort: store.config.port,
-                    onLocalPortSaved: { store.setPort($0) }
+                    legacyPort: store.config.port
                 )
                 if core.mode == .local, let error = store.serverError {
                     Text(error).font(.callout).foregroundStyle(AppDesign.danger).textSelection(.enabled)

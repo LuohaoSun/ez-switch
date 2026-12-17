@@ -1,18 +1,11 @@
 import Combine
 import Foundation
 
-// EZ Switch 2.0 前端 ↔ 核心的连接会话（无 UI，供设置卡片 / 等待页观察）。
+// 前端 ↔ 核心的连接会话（无 UI）：按模式与端口连接，周期刷新 health / version，订阅 SSE，断线后指数退避重连。
 //
-// 职责：按所选模式与端口建立连接；周期性刷新 `GET /api/v1/health`、`/api/v1/version`；订阅 SSE；
-// 断线后进入 `.disconnected` 并按指数退避自动重连；暴露 `connected / busy / message / version /
-// activeCount` 给既有界面（`CoreSettingsCard`、`CoreWaitingView`）。
-//
-// 模式边界：
-// - `local`：由注入的 `CoreProcessControlling`（生产为 `CoreSupervisor` 适配器）启动 / 重启 / 停止 / 更新核心。
-// - `connect`：**从不**启动核心——不调用 `ensureRunning`，也不会实例化进程管理器；离开 `local` 时只 `detach()`。
-//
-// REST 与 SSE 都走同一个 `CoreTransport`，因此共享同一个 `CoreAuthManager`；
-// 每次（重）连接都会重新读取凭据，核心重装 / 重新配对后会自动恢复。
+// - `local`：由注入的 `CoreProcessControlling` 启动 / 重启 / 停止 / 更新核心。控制器按端口创建；
+//   换端口或换模式时，先用绑定旧端口的旧控制器停掉自己托管的进程，成功后才切换并按新端口重建。
+// - `connect`：从不创建控制器，也从不启动核心。
 
 // MARK: - 健康 / 版本
 
@@ -223,14 +216,13 @@ struct CoreSessionConfiguration: Sendable {
     var minimumCoreAPIVersion = CoreAPI.minimumCoreVersion
 }
 
-/// 本机核心的进程控制缝。`local` 模式才会被调用；`connect` 模式下连实例都不会被创建。
+/// 本机核心的进程控制缝，只在 `local` 模式使用。一个实例只对应创建它时的端口。
 @MainActor
 protocol CoreProcessControlling: AnyObject {
     /// 核心已在运行且健康则接管，否则启动。
     func ensureRunning() async throws
     func restart() async throws
     func stop() async throws
-    /// 更新核心，返回给用户的结果说明。
     func update() async throws -> String
     /// 前端不再管理核心（核心继续运行）。
     func detach()
@@ -242,20 +234,19 @@ protocol CoreProcessControlling: AnyObject {
 final class CoreSession: ObservableObject {
     static let shared = CoreSession()
 
-    // 既有界面直接使用的状态。
     @Published private(set) var connected = false
     @Published private(set) var busy = false
     @Published private(set) var message = ""
-    /// 最近一次观察到的核心版本；换目标时清空。
     @Published private(set) var version = ""
     @Published private(set) var activeCount = 0
 
-    // 扩展状态。
     @Published private(set) var state: CoreConnectionState = .idle
     @Published private(set) var health: CoreHealth?
     @Published private(set) var compatibility: CoreAPICompatibility?
     @Published private(set) var mode: CoreMode?
     @Published private(set) var port: Int?
+    /// 最近一次失败是否因为缺少认证凭据（而不是核心不存在）。
+    @Published private(set) var credentialsMissing = false
     /// 每次成功（重新）连接递增；异步结果据此丢弃过期连接的数据。
     @Published private(set) var connectionEpoch = 0
 
@@ -266,8 +257,9 @@ final class CoreSession: ObservableObject {
     private let random: @Sendable () -> Double
     private var observers: [(token: UUID, handler: @MainActor (CoreSessionEvent) -> Void)] = []
 
-    private var controllerFactory: (@MainActor () -> CoreProcessControlling?)?
+    private var controllerFactory: (@MainActor (Int) -> CoreProcessControlling?)?
     private var controller: CoreProcessControlling?
+    private var controllerPort: Int?
     private var runner: Task<Void, Never>?
     private var generation = 0
     private var controlInFlight = false
@@ -304,18 +296,90 @@ final class CoreSession: ObservableObject {
         for observer in observers { observer.handler(event) }
     }
 
-    /// 注册本机核心管理器的工厂。仅在 `local` 模式首次需要时调用一次；`connect` 模式永不调用。
-    func installProcessController(_ factory: @escaping @MainActor () -> CoreProcessControlling?) {
+    /// 注册本机核心管理器的工厂，参数是控制器要绑定的端口。仅 `local` 模式调用；换端口后会用新端口重新调用。
+    func installProcessController(_ factory: @escaping @MainActor (Int) -> CoreProcessControlling?) {
         controllerFactory = factory
         controller = nil
+        controllerPort = nil
+    }
+
+    func installProcessController(_ factory: @escaping @MainActor () -> CoreProcessControlling?) {
+        installProcessController { (_: Int) -> CoreProcessControlling? in factory() }
     }
 
     // MARK: 界面动作
 
-    /// 选择连接目标并（重新）开始连接。相同目标且已在运行时是空操作。不持久化任何偏好。
+    private enum SwitchStart {
+        case rejected
+        case done
+        case pending(Task<Bool, Never>)
+    }
+
+    /// 选择连接目标并（重新）开始连接，不持久化偏好。相同目标且已在运行时是空操作。
+    /// 离开本机托管的旧端口 / 模式时会先停掉旧进程，因此可能异步完成；需要结果请用 `switchTarget`。
     func select(mode: CoreMode, port: Int) {
-        guard CorePort.isValid(port), !controlInFlight else { return }
-        if runner != nil, self.mode == mode, self.port == port { return }
+        _ = beginSwitch(mode: mode, port: port)
+    }
+
+    /// 切换连接目标。返回 `true` 表示目标已切换（含空操作）；返回 `false` 表示被拒绝或旧的托管核心没能停掉，
+    /// 此时模式与端口保持不变并恢复原连接，调用方不应写入偏好。
+    @discardableResult
+    func switchTarget(mode: CoreMode, port: Int) async -> Bool {
+        switch beginSwitch(mode: mode, port: port) {
+        case .rejected: return false
+        case .done: return true
+        case .pending(let task): return await task.value
+        }
+    }
+
+    private func beginSwitch(mode: CoreMode, port: Int) -> SwitchStart {
+        guard CorePort.isValid(port), !controlInFlight else { return .rejected }
+        if runner != nil, self.mode == mode, self.port == port { return .done }
+        guard let old = controllerToRetire(forMode: mode, port: port) else {
+            commitTarget(mode: mode, port: port)
+            return .done
+        }
+        cancelLoop()
+        controlInFlight = true
+        busy = true
+        message = "正在停止本机托管的旧核心…"
+        let gen = generation
+        return .pending(Task { [weak self] in
+            guard let self else { return false }
+            return await self.retire(old, thenSwitchTo: mode, port: port, generation: gen)
+        })
+    }
+
+    /// 目标改变且当前是本机托管时，返回绑定当前端口的控制器；否则无需停任何进程。
+    private func controllerToRetire(forMode mode: CoreMode, port: Int) -> CoreProcessControlling? {
+        guard self.mode == .local, let current = self.port, self.mode != mode || current != port else { return nil }
+        return hostedController(port: current)
+    }
+
+    private func retire(_ old: CoreProcessControlling, thenSwitchTo mode: CoreMode, port: Int,
+                        generation gen: Int) async -> Bool {
+        do {
+            try await old.stop()
+        } catch {
+            guard gen == generation else { return false }
+            let reason = Self.describe(error)
+            Log.shared.log("core session: switch aborted, stop failed — \(reason)")
+            controlInFlight = false
+            busy = false
+            notice = "未切换，旧核心没能停止：\(reason)"
+            message = notice ?? ""
+            startLoop(userInitiated: false, preamble: nil)
+            return false
+        }
+        guard gen == generation else { return false }
+        controlInFlight = false
+        controller = nil
+        controllerPort = nil
+        commitTarget(mode: mode, port: port)
+        return true
+    }
+
+    private func commitTarget(mode: CoreMode, port: Int) {
         let previousMode = self.mode
         let targetChanged = previousMode != mode || self.port != port
         cancelLoop()
@@ -368,17 +432,23 @@ final class CoreSession: ObservableObject {
     // MARK: 控制动作
 
     private func localController() -> CoreProcessControlling? {
-        guard mode == .local, !controlInFlight else { return nil }
-        guard let controller = resolveController() else {
+        guard mode == .local, let port, !controlInFlight else { return nil }
+        guard let controller = hostedController(port: port) else {
             message = "本机核心管理器未就绪，无法执行该操作"
             return nil
         }
         return controller
     }
 
-    private func resolveController() -> CoreProcessControlling? {
-        if controller == nil { controller = controllerFactory?() }
-        return controller
+    /// 绑定 `port` 的控制器；已有的控制器只在端口一致时复用，否则按该端口重新创建。
+    private func hostedController(port: Int) -> CoreProcessControlling? {
+        if let controller, controllerPort == port { return controller }
+        guard let created = controllerFactory?(port) else { return nil }
+        let stale = controller
+        controller = created
+        controllerPort = port
+        if let stale, stale !== created { stale.detach() }
+        return created
     }
 
     private func runControl(resume: Bool, _ operation: @escaping @MainActor () async throws -> String?) {
@@ -495,7 +565,7 @@ final class CoreSession: ObservableObject {
     // MARK: 建立连接
 
     private func establish(mode: CoreMode, port: Int, generation gen: Int) async throws -> CoreHealth {
-        if mode == .local, let controller = resolveController() {
+        if mode == .local, let controller = hostedController(port: port) {
             try await controller.ensureRunning()
         }
         guard isCurrent(gen) else { throw CancellationError() }
@@ -547,6 +617,7 @@ final class CoreSession: ObservableObject {
 
     private func markConnected(_ health: CoreHealth) {
         connected = true
+        credentialsMissing = false
         busy = false
         state = .connected
         message = notice ?? ""
@@ -557,9 +628,10 @@ final class CoreSession: ObservableObject {
 
     private func markFailure(_ error: Error, retryIn delay: TimeInterval) {
         var reason = Self.describe(error)
-        if mode == .local, resolveController() == nil {
+        if mode == .local, let port, hostedController(port: port) == nil {
             reason += "（本机核心管理器未就绪，不会自动启动核心）"
         }
+        credentialsMissing = Self.isMissingCredential(error)
         let wasConnected = connected
         connected = false
         busy = false
@@ -640,11 +712,17 @@ final class CoreSession: ObservableObject {
         health = nil
         compatibility = nil
         versionInfo = nil
+        credentialsMissing = false
         message = ""
     }
 
     nonisolated static func describe(_ error: Error) -> String {
         if let localized = error as? LocalizedError, let text = localized.errorDescription { return text }
         return "未知错误（\(type(of: error))）"
+    }
+
+    private static func isMissingCredential(_ error: Error) -> Bool {
+        guard let error = error as? CoreCredentialError, case .missing = error else { return false }
+        return true
     }
 }

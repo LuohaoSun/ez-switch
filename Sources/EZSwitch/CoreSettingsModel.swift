@@ -69,7 +69,7 @@ enum CoreSettingsPolicy {
         action == .apply || actions(for: mode).contains(action)
     }
 
-    /// 只有 1.x 的本机服务配置（端口）需要在本机托管时同步；连接已有时绝不写本地配置。
+    /// 连接已有时绝不写本地配置；设置页也不再写旧 store 的端口。
     static func syncsLocalConfig(mode: CoreMode) -> Bool {
         mode == .local
     }
@@ -112,7 +112,7 @@ enum CoreSettingsPolicy {
     static func confirmationMessage(for action: CoreSettingsAction, activeCount: Int) -> String {
         let prefix = "当前有 \(activeCount) 个请求正在进行。"
         switch action {
-        case .apply: return prefix + "切换模式或端口会断开当前核心，这些请求可能中断。"
+        case .apply: return prefix + "切换模式或端口会断开当前核心（本机托管的核心会先被停止），这些请求会中断。"
         case .retry: return prefix + "重新连接会短暂断开，这些请求可能中断。"
         case .restart: return prefix + "重启核心会中断这些请求。"
         case .update: return prefix + "更新会重启核心，这些请求会被中断。"
@@ -163,13 +163,11 @@ struct CoreStatusPresentation: Equatable {
 // MARK: - 首次检测其他核心
 
 enum CoreFirstRunStage: Equatable {
-    /// 已显式选择过模式，不再引导。
     case notNeeded
-    /// 正在用“只连接”方式检测默认端口上是否已有核心。
     case probing
-    /// 检测到已有核心。
     case found(version: String)
-    /// 没有发现其他核心。
+    /// 缺少认证凭据，无法判断端口上有没有核心；必须让用户明确选择。
+    case credentialsMissing
     case notFound
 }
 
@@ -179,12 +177,13 @@ enum CoreFirstRunGuide {
         probeStarted: Bool,
         connected: Bool,
         busy: Bool,
-        version: String
+        version: String,
+        credentialsMissing: Bool = false
     ) -> CoreFirstRunStage {
         if hasChosenMode { return .notNeeded }
         if connected { return .found(version: CoreVersionText.core(version)) }
         if !probeStarted || busy { return .probing }
-        return .notFound
+        return credentialsMissing ? .credentialsMissing : .notFound
     }
 }
 
