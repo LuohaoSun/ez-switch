@@ -338,7 +338,7 @@ struct PanelMenuButton: View {
     private var panelTitle: Text {
         // 正常运行只显示圆点；未运行 / 未连接 / 失败直接写出状态文字。
         var indicator = AttributedString(running && !failed ? "•" : status)
-        indicator.foregroundColor = failed ? .red : running ? .green : .secondary
+        indicator.foregroundColor = failed ? AppDesign.danger : running ? AppDesign.success : Color.secondary
         return Text("EZ Switch 面板…  ") + Text(indicator)
     }
 
@@ -431,7 +431,7 @@ struct MenuView: View {
             store.config.remotes.first { $0.id == id }
         }
         if candidates.isEmpty {
-            Text("暂无模型，请在面板中拖入")
+            Text("尚未添加模型")
         } else {
             ForEach(candidates) { remote in
                 Toggle(isOn: Binding(

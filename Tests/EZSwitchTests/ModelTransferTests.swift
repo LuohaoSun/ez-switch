@@ -885,7 +885,7 @@ struct NativeSupplierModelTableTests {
         #expect(s.coordinator.numberOfRows(in: s.table) == 3)
         #expect(s.coordinator.displayedIDs == s.alpha.map(\.id))
         // 右键菜单只对真实行提供：重命名 / 删除两项（重命名能力保留）。
-        #expect(s.coordinator.contextMenu(row: 0)?.items.map(\.title) == ["重命名", "删除"])
+        #expect(s.coordinator.contextMenu(row: 0)?.items.map(\.title) == ["重命名", "删除…"])
         #expect(s.coordinator.contextMenu(row: 3) == nil)
     }
 
@@ -1119,7 +1119,7 @@ struct NativeSupplierInteractionTests {
     @Test func contextMenuOffersRenameAndDeleteWiredToCallbacks() throws {
         let s = try makeSetup()
         let menu = try #require(s.coordinator.contextMenu(row: 1))
-        #expect(menu.items.map(\.title) == ["重命名", "删除"])
+        #expect(menu.items.map(\.title) == ["重命名", "删除…"])
         // “重命名”改为就地编辑（不再直接写配置、也不弹面板）。
         s.coordinator.renameMenuItemClicked(menu.items[0])
         #expect(s.coordinator.editingID == s.alpha[1].id)
@@ -1294,7 +1294,7 @@ struct NativeSupplierInteractionTests {
                                                     modifierFlags: [], timestamp: 0, windowNumber: 0,
                                                     context: nil, eventNumber: 0, clickCount: 1, pressure: 1))
         let menu = try #require(s.table.menu(for: event))
-        #expect(menu.items.map(\.title) == ["重命名", "删除"])
+        #expect(menu.items.map(\.title) == ["重命名", "删除…"])
         #expect(s.table.selectedRow == 1)
         #expect(s.coordinator.selectedID == s.alpha[1].id)
         // 命中表格下方空白（无行）不弹菜单，选中不变。

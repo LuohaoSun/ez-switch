@@ -35,9 +35,9 @@ struct ActivityThroughputChart: View, Equatable {
     private let readingValueWidth: CGFloat = 66
     private let axisLabelWidth: CGFloat = 26
 
-    /// 输入用钴蓝、输出用青绿，与活动页的状态色同一组；图例、读数、曲线、轴标签共用。
-    private var inputColor: Color { ActivityTheme.cobalt }
-    private var outputColor: Color { ActivityTheme.teal }
+    /// 输入与输出分别使用全局图表数据色；图例、读数、曲线、轴标签共用。
+    private var inputColor: Color { AppDesign.chartInput }
+    private var outputColor: Color { AppDesign.chartOutput }
 
     var body: some View {
         let scale = ActivityRateScale(samples)

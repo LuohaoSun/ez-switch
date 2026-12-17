@@ -555,7 +555,7 @@ struct NativeSupplierModelList: NSViewRepresentable {
             let rename = NSMenuItem(title: "重命名", action: #selector(renameMenuItemClicked(_:)), keyEquivalent: "")
             rename.target = self
             rename.representedObject = id
-            let delete = NSMenuItem(title: "删除", action: #selector(deleteMenuItemClicked(_:)), keyEquivalent: "")
+            let delete = NSMenuItem(title: "删除…", action: #selector(deleteMenuItemClicked(_:)), keyEquivalent: "")
             delete.target = self
             delete.representedObject = id
             let menu = NSMenu()

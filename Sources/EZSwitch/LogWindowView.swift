@@ -45,14 +45,10 @@ enum ActivityTheme {
     static let hover = AppDesign.hover.opacity(0.55)
 
     static let brand = AppDesign.brand
-    static let cobalt = AppDesign.chartInput
     static let success = AppDesign.success
     static let warning = AppDesign.warning
     static let danger = AppDesign.danger
     static let neutral = Color.secondary
-
-    /// 旧名，仅供扩展目录里的吞吐面板沿用；等价于 `success`。
-    static let teal = success
 
     /// 行 / 节点状态色：与 `ActivityTone` 一一对应。
     /// 输出停顿与自动切换、慢请求同属「需要留意但未失败」，统一取 `warning`，靠状态文字与图例区分。
@@ -438,18 +434,10 @@ struct LogWindowView: View {
 
     /// 空态只留一行：符号 + 一句话，不再附说明。
     private var emptyState: some View {
-        HStack(spacing: 8) {
-            Image(systemName: isSearching ? "magnifyingglass" : "tray")
-                .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.tertiary)
-                .accessibilityHidden(true)
-            Text(isSearching ? "没有匹配的请求" : "暂无请求记录")
-                .font(ActivityTypeScale.labelMedium)
-                .foregroundStyle(.secondary)
-        }
-        .frame(maxWidth: .infinity)
-        .padding(.vertical, 22)
-        .padding(.horizontal, 20)
+        AppInlineEmptyState(title: isSearching ? "没有匹配的请求" : "暂无请求记录",
+                            symbol: isSearching ? "magnifyingglass" : "tray")
+            .frame(minHeight: 59)
+            .padding(.horizontal, 20)
     }
 
     private var isSearching: Bool {

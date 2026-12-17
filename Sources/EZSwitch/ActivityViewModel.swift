@@ -728,9 +728,9 @@ final class ActivityViewModel: ObservableObject {
         let active = overflow.filter { $0.isActive }.count
         let resident = overflow.count - active
         switch (active, resident) {
-        case (let a, 0): return "另有 \(a) 条在途请求未在图中展示。"
+        case (let a, 0): return "另有 \(a) 个请求正在进行，未在图中展示。"
         case (0, let r): return "另有 \(r) 条刚结束的请求未在图中展示。"
-        default: return "另有 \(active + resident) 条请求未在图中展示（\(active) 在途，\(resident) 刚结束）。"
+        default: return "另有 \(active + resident) 条请求未在图中展示（\(active) 个进行中，\(resident) 条刚结束）。"
         }
     }
 

@@ -156,6 +156,19 @@ enum RouteCopy {
     }
 }
 
+enum ModelDeleteCopy {
+    static let title = "删除供应商模型？"
+
+    static func message(provider: String, model: String, affectedRouteCount: Int) -> String {
+        let identity = "\(provider) · \(model)"
+        guard affectedRouteCount > 0 else {
+            return "该模型当前未被任何路由使用。"
+        }
+        let routes = affectedRouteCount == 1 ? "1 条路由" : "\(affectedRouteCount) 条路由"
+        return "删除“\(identity)”后，它会从 \(routes) 的候选列表中移除；没有其他候选模型的路由将不再可用。"
+    }
+}
+
 // MARK: - 悬停
 
 /// 单个悬停区域的状态。每个区域各持一份（`StateObject`），悬停变化只重绘该区域。

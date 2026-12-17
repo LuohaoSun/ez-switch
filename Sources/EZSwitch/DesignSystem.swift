@@ -201,3 +201,23 @@ struct AppPageState: View {
         .accessibilityElement(children: .combine)
     }
 }
+
+/// 紧凑列表 / 时间线内的空状态：同一图标、字体和对齐方式，避免每个页面各自拼装。
+struct AppInlineEmptyState: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .accessibilityElement(children: .combine)
+    }
+}

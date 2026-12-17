@@ -773,7 +773,7 @@ struct ActivityViewModelTests {
             row(shortID: "R\($0)", startedAt: base.addingTimeInterval(Double($0)), phase: .receiving)
         }
         model.ingest(rows: actives, activeCount: 8, generatedAt: base)
-        #expect(model.graphOverflowText == "另有 2 条在途请求未在图中展示。")
+        #expect(model.graphOverflowText == "另有 2 个请求正在进行，未在图中展示。")
 
         // 7 在途 + 2 刚结束：展示 6 在途，溢出 1 在途 + 2 刚结束 → 混合措辞。
         let mixed = (0..<7).map {
@@ -783,7 +783,7 @@ struct ActivityViewModelTests {
                 endedAt: base, phase: .failed)
         }
         model.ingest(rows: mixed, activeCount: 7, generatedAt: base)
-        #expect(model.graphOverflowText == "另有 3 条请求未在图中展示（1 在途，2 刚结束）。")
+        #expect(model.graphOverflowText == "另有 3 条请求未在图中展示（1 个进行中，2 条刚结束）。")
     }
 
     @Test("暂停期间驻留节点冻结，不因时间推进消失")

@@ -35,6 +35,7 @@ private final class WorkspaceDraft: ObservableObject {
     @Published var sheet: WorkspaceSheet?
     @Published var providerToDelete: String?
     @Published var routeToDelete: UUID?
+    @Published var remoteToDelete: UUID?
     /// 跨所有供应商卡片共享的单个选中模型；任一时刻最多一张卡片显示选中。
     @Published var selectedModelID: UUID?
 
@@ -123,7 +124,7 @@ struct RouteWorkspaceView: View {
             set: { if !$0 { store.configSaveError = nil } }
         )) {
             Button("重试保存") { store.save() }
-            Button("关闭", role: .cancel) { store.configSaveError = nil }
+            Button("好", role: .cancel) { store.configSaveError = nil }
         } message: {
             Text(store.configSaveError ?? "")
         }
@@ -237,6 +238,20 @@ struct RouteWorkspaceView: View {
         .padding(.top, AppDesign.Space.section)
         .padding(.bottom, AppDesign.Space.page)
         .background(AppDesign.canvas)
+        .alert(Text(ModelDeleteCopy.title), isPresented: Binding(
+            get: { ui.remoteToDelete != nil }, set: { if !$0 { ui.remoteToDelete = nil } }
+        )) {
+            Button("取消", role: .cancel) { ui.remoteToDelete = nil }
+            Button("删除", role: .destructive) {
+                if let id = ui.remoteToDelete {
+                    store.removeRemote(id: id)
+                    if ui.selectedModelID == id { ui.selectedModelID = nil }
+                }
+                ui.remoteToDelete = nil
+            }
+        } message: {
+            Text(verbatim: modelDeleteMessage)
+        }
     }
 
     /// 一键收起/展开当前列出的全部供应商：供应商多时先收起，一屏看清全部名称再展开需要的那张。
@@ -347,8 +362,7 @@ struct RouteWorkspaceView: View {
                     store: store,
                     onRename: { store.updateModel(id: $0, model: $1) },
                     onDelete: { id in
-                        store.removeRemote(id: id)
-                        if ui.selectedModelID == id { ui.selectedModelID = nil }
+                        ui.remoteToDelete = id
                     },
                     selectedModelID: selectedModelID,
                     onSelectionChange: { ui.selectedModelID = $0 },
@@ -545,13 +559,21 @@ struct RouteWorkspaceView: View {
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
             } else {
-                Text("未配置模型")
+                Text("尚未添加模型")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)
             }
         }
         .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var modelDeleteMessage: String {
+        guard let id = ui.remoteToDelete,
+              let remote = store.config.remotes.first(where: { $0.id == id }) else { return "" }
+        let affected = store.config.fakes.filter { $0.orderedRemoteIDs.contains(id) }.count
+        return ModelDeleteCopy.message(provider: splitProviderModel(remote.name).provider,
+                                       model: remote.model, affectedRouteCount: affected)
     }
 }
 
@@ -696,7 +718,8 @@ private struct ModelCatalogSheet: View {
         if draft.loading {
             ProgressView(ProviderCatalogCopy.fetching)
         } else if let error = draft.error {
-            AppPageState(title: "获取失败", detail: error, symbol: "exclamationmark.triangle")
+            AppPageState(title: "获取失败", detail: error, symbol: "exclamationmark.triangle",
+                         tone: AppDesign.danger)
         } else if draft.models.isEmpty {
             AppPageState(title: "供应商未返回任何模型", detail: "检查接口设置后重新获取。", symbol: "tray")
         } else {

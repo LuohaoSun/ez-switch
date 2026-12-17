@@ -141,6 +141,17 @@ struct ProviderIconConsistencyTests {
         #expect(RouteCopy.deleteMessage(routeID: "  ") == RouteCopy.deleteMessage(routeID: nil))
     }
 
+    @Test func deletingProviderModelExplainsRouteImpact() {
+        #expect(ModelDeleteCopy.title == "删除供应商模型？")
+        let affected = ModelDeleteCopy.message(provider: "Acme", model: "chat-v2", affectedRouteCount: 2)
+        #expect(affected.contains("Acme · chat-v2"))
+        #expect(affected.contains("2 条路由"))
+        #expect(affected.contains("没有其他候选模型的路由将不再可用"))
+
+        let unused = ModelDeleteCopy.message(provider: "Acme", model: "chat-v2", affectedRouteCount: 0)
+        #expect(unused == "该模型当前未被任何路由使用。")
+    }
+
     // MARK: helpers
 
     private func remote(_ provider: String, _ model: String, chat: String) -> RemoteModel {

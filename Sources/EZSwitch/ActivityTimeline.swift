@@ -238,14 +238,7 @@ struct ActivityTimeline: View {
             .font(ActivityTypeScale.cell).foregroundStyle(.secondary).frame(height: 17)
             .padding(.horizontal, Self.sideInset)
             if lanes.isEmpty {
-                // 空态只留一行：符号 + 一句话。
-                HStack(spacing: 8) {
-                    Image(systemName: "clock")
-                        .font(.system(size: 13, weight: .medium)).foregroundStyle(.tertiary)
-                        .accessibilityHidden(true)
-                    Text("这段时间内没有匹配的请求").font(ActivityTypeScale.label).foregroundStyle(.secondary)
-                }
-                .frame(maxWidth: .infinity).frame(height: 44)
+                AppInlineEmptyState(title: "这段时间内没有匹配的请求", symbol: "clock")
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0) {

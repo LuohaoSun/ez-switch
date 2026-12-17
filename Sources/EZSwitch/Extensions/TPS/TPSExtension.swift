@@ -199,7 +199,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     private func refreshLabel() {
         guard let mirror, let button = item?.button else { return }
         let output = mirror.rolling.map { TPSFormat.compact($0.output) } ?? "—"
-        let label = "并发 \(mirror.concurrent) 个请求\n近 60 秒输出约 \(output) TPM"
+        let label = "进行中 \(mirror.concurrent) 个请求\n近 60 秒输出约 \(output) TPM"
         guard button.toolTip != label else { return }
         let view = button.subviews.compactMap { $0 as? TPSLabel }.first
         view?.image = Self.indicator(concurrent: mirror.concurrent, output: output)
@@ -302,13 +302,13 @@ private struct TPSPane: View {
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
-                      summary: "菜单栏显示并发数与输出 TPM，点击查看趋势、活动和今日用量。",
+                      summary: "菜单栏显示进行中请求数与输出 TPM，点击查看趋势、活动和今日用量。",
                       isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
                 Image(nsImage: TPSExtension.indicator(concurrent: 3, output: "8.3k"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                Text("上行为并发请求数，下行为近 60 秒输出 TPM。\n数字每 2 秒刷新，曲线按自然分钟汇总。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
+                Text("上行为进行中请求数，下行为近 60 秒输出 TPM。\n数字每 2 秒刷新，曲线按自然分钟汇总。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -402,7 +402,7 @@ struct TPSPopover: View {
             .accessibilityHidden(true)
     }
 
-    /// 并发数用定宽等宽数字：0…99 之间变化不改变行内布局；有并发时数字转青绿，空闲退回次色。
+    /// 进行中请求数用定宽等宽数字：0…99 之间变化不改变行内布局；有请求时数字用品牌色，空闲退回次色。
     private var activityRow: some View {
         Button { openSection(.activity) } label: {
             TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
@@ -411,10 +411,10 @@ struct TPSPopover: View {
                     Text("活动")
                     Spacer(minLength: 8)
                     HStack(spacing: 4) {
-                        Text("并发").foregroundStyle(.secondary)
+                        Text("进行中").foregroundStyle(.secondary)
                         Text("\(mirror.concurrent)")
                             .fontWeight(.semibold).monospacedDigit()
-                            .foregroundStyle(mirror.concurrent > 0 ? ActivityTheme.teal : Color.secondary)
+                            .foregroundStyle(mirror.concurrent > 0 ? AppDesign.brand : Color.secondary)
                             .frame(minWidth: 18, alignment: .trailing)
                     }
                     chevron
@@ -424,7 +424,7 @@ struct TPSPopover: View {
         }
         .buttonStyle(.plain)
         .help("打开活动页面，查看请求时间线")
-        .accessibilityLabel("打开活动，当前并发 \(mirror.concurrent) 个请求")
+        .accessibilityLabel("打开活动，当前进行中 \(mirror.concurrent) 个请求")
     }
 
     private var usageValue: String {

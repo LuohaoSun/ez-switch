@@ -263,7 +263,9 @@ struct CoreSettingsCard: View {
             titleVisibility: .visible
         ) {
             if let action = pendingAction {
-                Button(action.title, role: .destructive) { perform(action) }
+                Button(action.title, role: CoreSettingsPolicy.isDestructive(action) ? .destructive : nil) {
+                    perform(action)
+                }
                 Button("取消", role: .cancel) {}
             }
         } message: {

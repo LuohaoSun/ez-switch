@@ -236,7 +236,7 @@ struct ActivityRouteGraph: View {
                                   lineWidth: selection == nil ? 1 : 1.6)
             )
             .overlay(alignment: .topTrailing) {
-                RouteStatusDot(color: activeCount > 0 ? ActivityTheme.success : ActivityTheme.neutral)
+                RouteStatusDot(color: activeCount > 0 ? ActivityTheme.brand : ActivityTheme.neutral)
             }
             .contentShape(RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius,
                                            style: .continuous))
@@ -260,10 +260,10 @@ struct ActivityRouteGraph: View {
     /// 中间节点文案：在途数只算进行中；有刚结束驻留节点时补充说明，避免把驻留终态误报为进行中。
     private var routerSubtitle: String {
         let residents = residentShownCount
-        if activeCount > 0 && residents > 0 { return "\(activeCount) 条在途 · \(residents) 条刚结束" }
-        if activeCount > 0 { return "\(activeCount) 条在途" }
+        if activeCount > 0 && residents > 0 { return "\(activeCount) 个请求进行中 · \(residents) 条刚结束" }
+        if activeCount > 0 { return "\(activeCount) 个请求进行中" }
         if residents > 0 { return "\(residents) 条刚结束" }
-        return "0 条在途"
+        return "0 个请求进行中"
     }
 
     /// 空闲占位：一行符号 + 一句话，不再附带常驻的说明文字。
