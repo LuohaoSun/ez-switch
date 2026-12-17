@@ -8,10 +8,12 @@ import Dispatch
 // - 每次请求恰好一次终结（写入方负责，RouterServer 用 defer 兜底）。
 // - `elapsedMS` 用单调时钟实测；`Date` 字段仅用于展示/排序。
 // - `reset()` 用于测试隔离。
+// - 核心独占：只有核心进程写入并持有 `ActivityStore.shared`。前端不得直接读它，
+//   统一读 `CoreLive` 镜像（见 ActivityCoreLive.swift）；跨进程传输用 `CoreLiveSnapshot`。
 
 /// 一次请求的活动状态。`receiving` 表示已开始收到并转发上游响应体，
 /// **不代表首字内容已到**（SSE 心跳 / 仅含 role 的帧也算）。
-enum ActivityStatus: String, Sendable, Equatable {
+enum ActivityStatus: String, Codable, Sendable, Equatable {
     case inFlight
     case receiving
     case succeeded
@@ -20,7 +22,7 @@ enum ActivityStatus: String, Sendable, Equatable {
 }
 
 /// 单次上游尝试的结局。
-enum ActivityAttemptOutcome: String, Sendable, Equatable {
+enum ActivityAttemptOutcome: String, Codable, Sendable, Equatable {
     case pending
     case success
     /// 上游非 2xx（含可重试状态码）。
@@ -47,7 +49,35 @@ enum ActivityFallbackReason: Sendable, Equatable {
     }
 }
 
-struct ActivityAttempt: Sendable, Equatable, Identifiable {
+/// 线格式固定为 `{"kind":"httpStatus","status":429}` / `{"kind":"connectionFailure"}`，
+/// 不依赖编译器为带关联值枚举合成的 `_0` 结构，便于核心与前端跨进程/跨版本传输。
+extension ActivityFallbackReason: Codable {
+    private enum CodingKeys: String, CodingKey { case kind, status }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        switch try container.decode(String.self, forKey: .kind) {
+        case "httpStatus": self = .httpStatus(try container.decode(Int.self, forKey: .status))
+        case "connectionFailure": self = .connectionFailure
+        default:
+            throw DecodingError.dataCorruptedError(forKey: .kind, in: container,
+                                                   debugDescription: "unknown fallback reason kind")
+        }
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.container(keyedBy: CodingKeys.self)
+        switch self {
+        case .httpStatus(let status):
+            try container.encode("httpStatus", forKey: .kind)
+            try container.encode(status, forKey: .status)
+        case .connectionFailure:
+            try container.encode("connectionFailure", forKey: .kind)
+        }
+    }
+}
+
+struct ActivityAttempt: Codable, Sendable, Equatable, Identifiable {
     /// 1-based attempt 序号（同一次请求内唯一）。
     var id: Int
     var remoteID: String
@@ -74,7 +104,7 @@ struct ActivityAttempt: Sendable, Equatable, Identifiable {
     var lastOutputMS: Int? = nil
 }
 
-struct ActivityFallback: Sendable, Equatable, Identifiable {
+struct ActivityFallback: Codable, Sendable, Equatable, Identifiable {
     /// 1-based 事件序号（同一次请求内唯一）。
     var id: Int
     var from: String
@@ -83,7 +113,7 @@ struct ActivityFallback: Sendable, Equatable, Identifiable {
     var at: Date
 }
 
-struct ActivityRequest: Sendable, Equatable, Identifiable {
+struct ActivityRequest: Codable, Sendable, Equatable, Identifiable {
     /// 与 `UsageRecord.requestID` 同源。
     var id: UUID
     /// 客户端请求的 fake model id。
@@ -118,12 +148,19 @@ struct ActivityRequest: Sendable, Equatable, Identifiable {
 }
 
 /// 一次 `snapshot()` 的结果：在途请求在前，其后是已完成请求，各自内部按最新优先。
-struct ActivitySnapshot: Sendable, Equatable {
+struct ActivitySnapshot: Codable, Sendable, Equatable {
     var generatedAt: Date
     var activeCount: Int
     var capacity: Int
     var evictedCount: Int
     var requests: [ActivityRequest]
+
+    /// 前端尚未收到核心快照时的占位。
+    static func empty(capacity: Int = ActivityStore.defaultCapacity,
+                      generatedAt: Date = Date()) -> ActivitySnapshot {
+        ActivitySnapshot(generatedAt: generatedAt, activeCount: 0, capacity: capacity,
+                         evictedCount: 0, requests: [])
+    }
 }
 
 struct ActivityRequestStart: Sendable {

@@ -3,6 +3,7 @@ import Combine
 import SwiftUI
 
 extension ExtensionSettings {
+    /// 旧版把显示开关存在共享配置里。现仅用于首次启动时迁移到每账户偏好，核心采样不再看它。
     var tpsEnabled: Bool {
         get { extensionValue(for: "tps")?.objectValue?["enabled"] == .bool(true) }
         set {
@@ -11,6 +12,43 @@ extension ExtensionSettings {
             fields["enabled"] = .bool(newValue)
             setExtensionValue(.object(fields), for: "tps")
         }
+    }
+}
+
+/// 菜单栏 Token 监控「是否显示」：每个 macOS 账户各自的 UserDefaults 偏好，不进共享配置。
+/// 它只控制前端界面；核心的采样始终开启。
+@MainActor
+final class TPSDisplayPreference: ObservableObject {
+    static let shared = TPSDisplayPreference()
+    static let defaultsKey = "EZSwitch.tps.menuBarVisible"
+
+    @Published private(set) var isShown: Bool
+    private let defaults: UserDefaults
+    private var external: AnyCancellable?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        isShown = defaults.bool(forKey: Self.defaultsKey)
+        // 同账户下其他进程或 `defaults write` 的修改也同步到界面。
+        external = NotificationCenter.default
+            .publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .sink { [weak self] _ in self?.reload() }
+    }
+
+    func setShown(_ shown: Bool) {
+        defaults.set(shown, forKey: Self.defaultsKey)
+        reload()
+    }
+
+    /// 偏好从未写过时，沿用旧配置里的开关一次；已有偏好（含显式关闭）不被覆盖。
+    func migrateLegacy(_ legacyEnabled: Bool) {
+        guard legacyEnabled, defaults.object(forKey: Self.defaultsKey) == nil else { return }
+        setShown(true)
+    }
+
+    private func reload() {
+        let value = defaults.bool(forKey: Self.defaultsKey)
+        if isShown != value { isShown = value }
     }
 }
 
@@ -31,94 +69,84 @@ enum TPSFormat {
     }
 }
 
+/// 前端读到的吞吐镜像：来自核心快照，本身不采样。界面只在值变化时刷新。
 @MainActor
-final class TPSMonitor: ObservableObject {
-    let meter: ActivityThroughput
+final class TPSMirror: ObservableObject {
     @Published private(set) var samples: [ActivityThroughput.Sample] = []
     @Published private(set) var rolling: UsageStore.SecondTotals?
     @Published private(set) var concurrent = 0
     @Published private(set) var historyError = false
-    private var restoring = false
+    /// 已收到带吞吐数据的核心帧。
+    @Published private(set) var isConnected = false
+    /// 任一读数变化后发出，用于刷新菜单栏标签。
+    let changes = PassthroughSubject<Void, Never>()
 
-    init(meter: ActivityThroughput = ActivityThroughput()) { self.meter = meter }
+    private var observer: AnyCancellable?
 
-    func updateConcurrency(from activity: ActivityStore = .shared) {
-        let value = activity.activeCount
-        if concurrent != value { concurrent = value }
+    init(source: CoreLiveMirror = .shared) {
+        apply(source.throughput)
+        observer = NotificationCenter.default
+            .publisher(for: CoreLive.mirrorDidChangeNotification, object: source)
+            .sink { [weak self] _ in self?.apply(source.throughput) }
     }
 
-    func restore(from store: UsageStore, now: Date = Date(), ready: @escaping @MainActor () -> Void) {
-        guard !restoring, samples.isEmpty else { return }
-        restoring = true
-        store.loadRecentMinutes(endingAt: now) { [weak self] result in
-            Task { @MainActor in
-                guard let self else { return }
-                switch result {
-                case .success(let history): self.meter.seed(history)
-                case .failure: self.historyError = true
-                }
-                self.restoring = false
-                self.tick(at: now)
-                ready()
-            }
-        }
-    }
-
-    func tick(at now: Date) {
-        guard !restoring else { return }
-        let value = meter.rolling(endingAt: Int(now.timeIntervalSince1970))
-        if rolling != value { rolling = value }
-        refresh(at: ActivityThroughput.minute(at: now))
-    }
-
-    func refresh(at minute: Int) {
-        guard !restoring, samples.last?.minute != minute - 1 else { return }
-        samples = meter.snapshot(at: minute)
+    func apply(_ live: CoreLiveThroughput?) {
+        let connected = live != nil
+        let concurrent = live?.concurrent ?? 0
+        let historyError = live?.historyError ?? false
+        let rolling = live?.rolling.map { UsageStore.SecondTotals(input: $0.input, output: $0.output) }
+        let samples = live?.samples.map {
+            ActivityThroughput.Sample(minute: $0.minute, input: $0.input, output: $0.output)
+        } ?? []
+        var changed = false
+        if isConnected != connected { isConnected = connected; changed = true }
+        if self.concurrent != concurrent { self.concurrent = concurrent; changed = true }
+        if self.historyError != historyError { self.historyError = historyError; changed = true }
+        if self.rolling != rolling { self.rolling = rolling; changed = true }
+        if self.samples != samples { self.samples = samples; changed = true }
+        if changed { changes.send() }
     }
 }
 
 @MainActor
 final class TPSExtension: NSObject, NSPopoverDelegate {
     static let shared = TPSExtension()
-    static let pane = ExtensionPaneEntry(id: "tps") { store, _ in AnyView(TPSPane(store: store)) }
+    static let pane = ExtensionPaneEntry(id: "tps") { _, _ in AnyView(TPSPane(preference: .shared)) }
 
-    private var settings: AnyCancellable?
-    private var activityChanges: AnyCancellable?
+    private var visibility: AnyCancellable?
+    private var mirrorChanges: AnyCancellable?
     private var item: NSStatusItem?
-    private var monitor: TPSMonitor?
+    private var mirror: TPSMirror?
     private var usage: MenuUsageSummary?
-    private var timer: Timer?
     private let popover = NSPopover()
     private var closedAt: TimeInterval = 0
 
+    /// 前端入口：只按当前账户的显示偏好创建/移除菜单栏项，读核心镜像，不做任何采样。
     func start(in store: ConfigStore) {
-        settings = store.$config.map { $0.extensions.tpsEnabled }.removeDuplicates().sink { [weak self, weak store] in
+        let preference = TPSDisplayPreference.shared
+        preference.migrateLegacy(store.config.extensions.tpsEnabled)
+        visibility = preference.$isShown.removeDuplicates().sink { [weak self, weak store] in
             guard let store else { return }
-            self?.setEnabled($0, store: store.usageStore)
+            self?.setShown($0, usage: store.usageStore)
         }
     }
 
-    private func setEnabled(_ enabled: Bool, store: UsageStore) {
-        guard enabled != (item != nil) else { return }
-        guard enabled else {
-            activityChanges = nil
-            timer?.invalidate()
-            timer = nil
+    private func setShown(_ shown: Bool, usage store: UsageStore) {
+        guard shown != (item != nil) else { return }
+        guard shown else {
+            mirrorChanges = nil
             popover.close()
             popover.contentViewController = nil
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
-            ActivityThroughput.current = nil
-            monitor = nil
+            mirror = nil
             usage = nil
             return
         }
-        let monitor = TPSMonitor()
-        self.monitor = monitor
+        let mirror = TPSMirror()
+        self.mirror = mirror
         usage = MenuUsageSummary(store: store)
         usage?.invalidate()
-        monitor.restore(from: store) { [weak self] in self?.update() }
-        ActivityThroughput.current = monitor.meter
         let item = NSStatusBar.system.statusItem(withLength: Self.indicatorSize.width + 1)
         self.item = item
         item.autosaveName = "EZSwitch.Throughput"
@@ -134,36 +162,17 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
-        activityChanges = NotificationCenter.default.publisher(for: ActivityStore.didChangeNotification, object: ActivityStore.shared)
-            .map { _ in ActivityStore.shared.activeCount }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshLabel() }
-        update()
-    }
-
-    private func update() {
-        guard let monitor else { return }
-        let now = Date()
-        monitor.tick(at: now)
+        mirrorChanges = mirror.changes.sink { [weak self] in self?.refreshLabel() }
         refreshLabel()
-        timer?.invalidate()
-        let next = Date(timeIntervalSince1970: (floor(now.timeIntervalSince1970 / 2) + 1) * 2 + 0.1)
-        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.update() }
-        }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func refreshLabel() {
-        guard let monitor, let button = item?.button else { return }
-        monitor.updateConcurrency()
-        let output = monitor.rolling.map { TPSFormat.compact($0.output) } ?? "—"
-        let label = "当前并发 \(monitor.concurrent) 个请求\n最近 60 秒输出约 \(output) TPM"
+        guard let mirror, let button = item?.button else { return }
+        let output = mirror.rolling.map { TPSFormat.compact($0.output) } ?? "—"
+        let label = "当前并发 \(mirror.concurrent) 个请求\n最近 60 秒输出约 \(output) TPM"
         guard button.toolTip != label else { return }
         let view = button.subviews.compactMap { $0 as? TPSLabel }.first
-        view?.image = Self.indicator(concurrent: monitor.concurrent, output: output)
+        view?.image = Self.indicator(concurrent: mirror.concurrent, output: output)
         button.toolTip = label
         button.setAccessibilityLabel(label)
     }
@@ -226,10 +235,9 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     @objc private func toggle(_ button: NSStatusBarButton) {
         if popover.isShown { popover.performClose(nil); return }
         if let event = NSApp.currentEvent, event.type == .leftMouseDown, event.timestamp <= closedAt { return }
-        guard let monitor, let usage else { return }
-        update()
+        guard let mirror, let usage else { return }
         usage.invalidate()
-        let root = TPSPopover(monitor: monitor, usage: usage) { [weak self] section in
+        let root = TPSPopover(mirror: mirror, usage: usage) { [weak self] section in
             self?.popover.performClose(nil)
             AppWindowCoordinator.shared.showSettings(store: .shared, section: section)
         }
@@ -259,32 +267,25 @@ private final class TPSLabel: NSImageView {
 }
 
 private struct TPSPane: View {
-    @ObservedObject var store: ConfigStore
+    @ObservedObject var preference: TPSDisplayPreference
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
                       summary: "菜单栏显示并发请求数和输出 TPM，点击查看趋势、活动和今日用量。",
-                      isEnabled: Binding(get: { store.config.extensions.tpsEnabled }, set: { enabled in
-                          store.updateExtensions { $0.tpsEnabled = enabled }
-                      })) {
+                      isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
                 Image(nsImage: TPSExtension.indicator(concurrent: 3, output: "8.3k"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                if let node = store.config.extensions.extensionValue(for: "tps"), node.objectValue == nil {
-                    Text("Token 监控配置格式异常，请检查 extensions.tps。")
-                        .foregroundStyle(AppDesign.warning)
-                } else {
-                    Text("上行显示正在处理的请求数，下行显示最近 60 秒的输出量。\n输出 TPM 每 2 秒刷新，曲线按自然分钟汇总。")
+                Text("上行显示正在处理的请求数，下行显示最近 60 秒的输出量。\n输出 TPM 每 2 秒刷新，曲线按自然分钟汇总。\n此开关只影响当前 macOS 账户的菜单栏显示，关闭后后台仍持续采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
             }
         }
     }
 }
 
 struct TPSPopover: View {
-    @ObservedObject var monitor: TPSMonitor
+    @ObservedObject var mirror: TPSMirror
     @ObservedObject var usage: MenuUsageSummary
     let openSection: (SettingsSection) -> Void
 
@@ -293,24 +294,24 @@ struct TPSPopover: View {
             HStack(spacing: 7) {
                 Image(systemName: "chart.xyaxis.line").foregroundStyle(AppDesign.brand)
                 Text("Token 监控").font(.headline)
-                Text(monitor.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
+                Text(mirror.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
                 Spacer()
                 Button { openSection(.activity) } label: {
                     HoverableTableRow(horizontalPadding: 8, verticalPadding: 6) {
                         HStack(spacing: 6) {
                             Image(systemName: "waveform.path.ecg").foregroundStyle(AppDesign.brand)
                             Text("活动").fontWeight(.medium)
-                            Text("并发 \(monitor.concurrent)").monospacedDigit().foregroundStyle(.secondary)
+                            Text("并发 \(mirror.concurrent)").monospacedDigit().foregroundStyle(.secondary)
                             Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
                         }.font(.callout)
                     }
                 }
                 .buttonStyle(.plain).help("打开活动页面，查看请求时间线")
-                .accessibilityLabel("打开活动，当前并发 \(monitor.concurrent) 个请求")
+                .accessibilityLabel("打开活动，当前并发 \(mirror.concurrent) 个请求")
             }
             .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
             Divider()
-            ActivityThroughputChart(samples: monitor.samples, rolling: monitor.rolling).padding(14)
+            ActivityThroughputChart(samples: mirror.samples, rolling: mirror.rolling).padding(14)
             Divider()
             Button { openSection(.usage) } label: {
                 HoverableTableRow(horizontalPadding: 8, verticalPadding: 8) {
