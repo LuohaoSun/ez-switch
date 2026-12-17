@@ -46,7 +46,25 @@ struct StatusMenuClickTests {
             menu.update()
             let item = try #require(menu.items.first)
             #expect(item.attributedTitle?.string == (failed ? "EZ Switch 面板…  启动失败" : "EZ Switch 面板…  •"))
-            #expect(item.toolTip == (failed ? "启动失败" : "服务运行中"))
+            #expect(item.toolTip == (failed ? "启动失败" : "运行中"))
+        }
+    }
+
+    @MainActor @Test func panelFollowsCoreModeWording() throws {
+        guard #available(macOS 15, *) else { return }
+        _ = NSApplication.shared
+        let cases: [(CoreMode, Bool, String)] = [
+            (.local, true, "EZ Switch 面板…  •"),
+            (.local, false, "EZ Switch 面板…  未运行"),
+            (.connect, true, "EZ Switch 面板…  •"),
+            (.connect, false, "EZ Switch 面板…  未连接"),
+        ]
+        for (mode, running, title) in cases {
+            let menu = NSHostingMenu(rootView: PanelMenuButton(running: running, failed: false, mode: mode) {})
+            menu.update()
+            let item = try #require(menu.items.first)
+            #expect(item.attributedTitle?.string == title)
+            #expect(item.toolTip == MenuPresentation.statusText(failed: false, running: running, mode: mode))
         }
     }
 
@@ -97,8 +115,23 @@ struct StatusMenuClickTests {
         #expect(MenuPresentation.statusSymbol(failed: false, running: false, updateAvailable: true) == "network.slash")
         #expect(MenuPresentation.statusSymbol(failed: false, running: true, updateAvailable: true) == "arrow.down.circle")
         #expect(MenuPresentation.statusSymbol(failed: false, running: true, updateAvailable: false) == "arrow.triangle.branch")
-        #expect(MenuPresentation.statusText(failed: false, running: true) == "服务运行中")
-        #expect(MenuPresentation.statusText(failed: false, running: false) == "服务未运行")
+        #expect(MenuPresentation.statusText(failed: false, running: true) == "运行中")
+        #expect(MenuPresentation.statusText(failed: false, running: false) == "未运行")
         #expect(MenuPresentation.statusText(failed: true, running: true) == "启动失败")
+    }
+
+    @Test func statusTextUsesLocalRunningAndConnectConnected() {
+        #expect(MenuPresentation.statusText(failed: false, running: true, mode: .local) == "运行中")
+        #expect(MenuPresentation.statusText(failed: false, running: false, mode: .local) == "未运行")
+        #expect(MenuPresentation.statusText(failed: false, running: true, mode: .connect) == "已连接")
+        #expect(MenuPresentation.statusText(failed: false, running: false, mode: .connect) == "未连接")
+        // 异常在两种模式下都是同一个独立用语，不与正常的未运行 / 未连接混淆。
+        for mode in CoreMode.allCases {
+            #expect(MenuPresentation.statusText(failed: true, running: false, mode: mode) == "启动失败")
+        }
+        #expect(MenuPresentation.accessibilityLabel(failed: false, running: true, updateVersion: nil, mode: .connect)
+                .hasSuffix("，已连接"))
+        #expect(MenuPresentation.accessibilityLabel(failed: false, running: true, updateVersion: "2.1.0", mode: .local)
+                .hasSuffix("，运行中，新版本 2.1.0 可用"))
     }
 }

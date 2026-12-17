@@ -22,6 +22,8 @@ enum PanePalette {
     static let canvas = AppDesign.canvas
     static let cobalt = AppDesign.brand
     static let well = AppDesign.inset
+    /// 设置行首图标：中性灰，不与品牌色的主操作 / 选中态抢注意力。
+    static let icon = Color.secondary
 }
 
 
@@ -138,7 +140,7 @@ struct PaneRow<Trailing: View>: View {
             if let symbol {
                 Image(systemName: symbol)
                     .font(.system(size: 15, weight: .regular))
-                    .foregroundStyle(PanePalette.cobalt)
+                    .foregroundStyle(PanePalette.icon)
                     .frame(width: PaneMetrics.symbolWidth)
                     .accessibilityHidden(true)
             }

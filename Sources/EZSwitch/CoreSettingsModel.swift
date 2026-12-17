@@ -16,7 +16,7 @@ extension CoreMode {
         case .local:
             return "由 EZ Switch 在本机启动并管理核心，可重启、停止和更新。"
         case .connect:
-            return "只连接已在运行的核心：不会自动启动，也不会创建本地供应商配置；断开后只能重新连接。"
+            return "只连接已在运行的核心：不会自动启动，也不会创建本地供应商配置；断开后会自动重连，也可手动重新连接。"
         }
     }
 }
@@ -62,6 +62,11 @@ enum CoreSettingsPolicy {
         case .local: return [.restart, .update, .stop]
         case .connect: return [.retry]
         }
+    }
+
+    /// 停止核心会让所有客户端不可用：界面用红色标出并放在操作行最右，与重启 / 更新分开。
+    static func isDestructive(_ action: CoreSettingsAction) -> Bool {
+        action == .stop
     }
 
     /// `apply` 始终允许（它本身就是切换模式）；其余操作必须在当前模式的操作集合内。
@@ -131,18 +136,30 @@ enum CoreSettingsPolicy {
 
 // MARK: - 状态展示
 
+/// 核心状态的统一用语：本机托管正常为“运行中”，连接已有正常为“已连接”；
+/// 正常停止（“未运行” / “未连接”）与异常（“连接失败”，附原因）分开表达，不混用。
 struct CoreStatusPresentation: Equatable {
     enum Tone: Equatable {
         case connected
         case working
+        /// 正常的未运行 / 未连接（例如用户停止了核心），不是故障。
         case offline
+        /// 连接或启动出错，`detail` 带原因。
+        case failed
     }
 
     let tone: Tone
     let title: String
     let detail: String?
 
-    static func make(mode: CoreMode, connected: Bool, busy: Bool, message: String) -> CoreStatusPresentation {
+    /// 会话处于“未连接且正在退避重连”才算异常；`idle`（已停止、已关闭）不是。
+    static func failed(in state: CoreConnectionState) -> Bool {
+        if case .disconnected = state { return true }
+        return false
+    }
+
+    static func make(mode: CoreMode, connected: Bool, busy: Bool, message: String,
+                     failed: Bool = false) -> CoreStatusPresentation {
         let trimmed = message.trimmingCharacters(in: .whitespacesAndNewlines)
         let detail = trimmed.isEmpty ? nil : trimmed
         if busy {
@@ -150,11 +167,14 @@ struct CoreStatusPresentation: Equatable {
             return CoreStatusPresentation(tone: .working, title: title, detail: detail)
         }
         if connected {
-            return CoreStatusPresentation(tone: .connected, title: "核心已连接", detail: detail)
+            return CoreStatusPresentation(tone: .connected, title: mode == .local ? "运行中" : "已连接", detail: detail)
+        }
+        if failed {
+            return CoreStatusPresentation(tone: .failed, title: "连接失败", detail: detail)
         }
         return CoreStatusPresentation(
             tone: .offline,
-            title: mode == .local ? "核心未运行" : "未连接到核心",
+            title: mode == .local ? "未运行" : "未连接",
             detail: detail
         )
     }

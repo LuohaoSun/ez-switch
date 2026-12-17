@@ -47,16 +47,22 @@ final class MainStatusItem: NSObject {
         button.action = #selector(pressed(_:))
         button.sendAction(on: [.leftMouseDown, .rightMouseDown])
         menu = NSHostingMenu(rootView: MenuView(store: store))
-        subscription = Publishers.CombineLatest3(store.$serverError, store.$runningPort, UpdateChecker.shared.$availableRelease)
-            .sink { [weak button] error, port, release in
+        subscription = Publishers.CombineLatest4(
+            store.$serverError, store.$runningPort, UpdateChecker.shared.$availableRelease, CorePreferences.shared.$mode
+        )
+            .sink { [weak button] error, port, release, mode in
                 guard let button else { return }
-                Self.applyStatus(failed: error != nil, running: port != nil, updateVersion: release?.version, to: button)
+                Self.applyStatus(failed: error != nil, running: port != nil, updateVersion: release?.version,
+                                 mode: mode, to: button)
             }
     }
 
     /// 状态变化只换符号，不换大小：统一磅值与比例的单色模板图，悬停与无障碍文本同步。
-    static func applyStatus(failed: Bool, running: Bool, updateVersion: String?, to button: NSStatusBarButton) {
-        let label = MenuPresentation.accessibilityLabel(failed: failed, running: running, updateVersion: updateVersion)
+    /// 文案随模式：本机托管“运行中”，连接已有“已连接”。
+    static func applyStatus(failed: Bool, running: Bool, updateVersion: String?, mode: CoreMode = .local,
+                            to button: NSStatusBarButton) {
+        let label = MenuPresentation.accessibilityLabel(failed: failed, running: running,
+                                                        updateVersion: updateVersion, mode: mode)
         let symbol = MenuPresentation.statusSymbol(failed: failed, running: running, updateAvailable: updateVersion != nil)
         button.image = statusImage(symbol: symbol, description: label)
         button.toolTip = label
