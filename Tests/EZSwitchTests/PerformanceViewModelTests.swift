@@ -221,9 +221,9 @@ struct PerformanceViewModelTests {
 
     @Test func sortKeyTitlesUseTheMetricNames() {
         #expect(PerformanceSortKey.failureRate.title(for: .model) == "失败率")
-        #expect(PerformanceSortKey.ttftMean.title(for: .model) == "平均TTFT")
-        #expect(PerformanceSortKey.tpsIncludingTTFT.title(for: .route) == "平均TPS(含TTFT)")
-        #expect(PerformanceSortKey.tpsExcludingTTFT.title(for: .route) == "平均TPS(不含TTFT)")
+        #expect(PerformanceSortKey.ttftMean.title(for: .model) == "平均 TTFT")
+        #expect(PerformanceSortKey.tpsIncludingTTFT.title(for: .route) == "平均 TPS(含TTFT)")
+        #expect(PerformanceSortKey.tpsExcludingTTFT.title(for: .route) == "平均 TPS")
     }
 
     /// 名称列按自然序比较：数字按数值大小而非逐字符（「路由 2」在「路由 10」前），降序只是反转。

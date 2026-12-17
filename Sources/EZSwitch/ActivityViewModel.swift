@@ -854,7 +854,7 @@ final class ActivityViewModel: ObservableObject {
                 "\(ActivityFormat.tokenCell(row.tokens.input))/\(ActivityFormat.tokenCell(row.tokens.output))",
                 row.durationText,
                 "TPS(含TTFT) \(row.tpsIncludingTTFTText)",
-                "TPS(不含TTFT) \(row.tpsExcludingTTFTText)",
+                "TPS \(row.tpsExcludingTTFTText)",
             ]
             .filter { !$0.isEmpty }
             .joined(separator: "  ")

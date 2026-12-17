@@ -138,7 +138,7 @@ struct PerformanceView: View {
     }
 
     private var ttftTile: some View {
-        metricTile(title: "平均TTFT",
+        metricTile(title: PerformanceSortKey.ttftMean.title(for: .route),
                    value: PerformanceFormat.milliseconds(summaryTTFTValue),
                    unit: "总等待",
                    samples: summary.requestTTFTSamples,
@@ -146,7 +146,7 @@ struct PerformanceView: View {
     }
 
     private var tpsIncludingTile: some View {
-        metricTile(title: "平均TPS(含TTFT)",
+        metricTile(title: PerformanceSortKey.tpsIncludingTTFT.title(for: .route),
                    value: PerformanceFormat.tps(summaryTPSIncludingValue),
                    unit: "Tokens/秒",
                    samples: summary.tpsSamples,
@@ -154,7 +154,7 @@ struct PerformanceView: View {
     }
 
     private var tpsExcludingTile: some View {
-        metricTile(title: "平均TPS(不含TTFT)",
+        metricTile(title: PerformanceSortKey.tpsExcludingTTFT.title(for: .route),
                    value: PerformanceFormat.tps(summaryTPSExcludingValue),
                    unit: "Tokens/秒",
                    samples: summary.tpsSamples,
@@ -187,23 +187,23 @@ struct PerformanceView: View {
 
     private func ttftMeanHelp(requestScope: Bool) -> String {
         requestScope
-            ? "平均首输出延迟：含自动回退的请求总等待（从请求进入路由器到首个有效输出片段）的平均值，按样本逐条平均。"
-            : "平均首输出延迟：单次上游尝试首输出（不含自动回退等待）的平均值。"
+            ? "平均 TTFT 为请求进入路由器到首个有效输出的平均等待时间，包含自动回退等待。"
+            : "平均 TTFT 为单次上游尝试开始到首个有效输出的平均等待时间，不计此前的回退等待。"
     }
 
     /// 含 TTFT 的吞吐分母覆盖整个响应期，攒批一次性下发也不失真；
     /// 不含 TTFT 的版本只算生成时长，作为服务端"纯生成速度"的对照，攒批下发时会偏高。
     private func tpsMeanHelp(includingTTFT: Bool) -> String {
         includingTTFT
-            ? "平均输出吞吐（含 TTFT，请求口径）：同一批有效样本的上游输出 token 总量 ÷（请求总等待 + 生成时长）总量，按总时长加权，不是逐请求速率的平均；输出 token 含推理 token。"
-            : "平均输出吞吐（不含 TTFT）：同一批有效样本的上游输出 token 总量 ÷ 生成时长总量（首分片到响应结束，不含首字等待），按生成时长加权，不是逐请求速率的平均；输出 token 含推理 token。攒批一次性下发的上游会低估生成时长、让该值偏高，请与含 TTFT 的版本对照着看。"
+            ? "平均 TPS(含TTFT) = 输出 Token 总数 ÷（请求 TTFT 总和 + 生成总时长）。时间以秒计，包含自动回退等待。输出包含推理 Token。"
+            : "平均 TPS = 输出 Token 总数 ÷ 生成总时长（秒）。从首个有效输出计时到流结束，输出包含推理 Token。上游集中返回时数值可能偏高，可对照 TPS(含TTFT)。"
     }
 
     /// 分母解释：只统计成功流式请求，以及包含升级前无性能数据的全部尝试历史。
     private var coverageHelp: String {
         let s = summary
         guard s.attempts > 0 else { return "区间内没有转发尝试，因此没有可统计的性能样本。" }
-        return "TTFT / TPS 只统计成功完成的流式请求：区间内共 \(s.attempts) 次转发尝试，其中 \(s.successfulStreamingAttempts) 次为成功流式、进入有效样本；缺少计时字段的尝试仍可能没有样本。升级前的历史未采集性能数据，也可能计入尝试却没有有效样本。"
+        return "区间内共 \(s.attempts) 次转发尝试，其中 \(s.successfulStreamingAttempts) 次为成功完成的流式请求。TTFT、TPS 和 TPS(含TTFT) 仅统计其中数据完整的样本。"
     }
 
     // MARK: - 请求数图表
@@ -303,8 +303,8 @@ struct PerformanceView: View {
     /// 分组口径不再单独占说明行，改为分组控件的 tooltip。
     private var groupingHelp: String {
         isRouteGrouping
-            ? "按路由分组：TTFT 与含 TTFT 的 TPS 为含自动回退的请求口径（从请求进入路由器到首个输出片段）。"
-            : "按供应商 / 模型分组：TTFT 与含 TTFT 的 TPS 为单次上游尝试口径（不含自动回退等待）。"
+            ? "按路由分组时，TTFT 和 TPS(含TTFT) 包含自动回退等待。"
+            : "按供应商或模型分组时，TTFT 和 TPS(含TTFT) 只计算单次上游尝试。"
     }
 
     private var tableHeader: some View {
@@ -377,15 +377,13 @@ struct PerformanceView: View {
         case .networkShare:
             return TTFTBreakdownView.shareHelp
         case .ttftMean:
-            return isRouteGrouping
-                ? "路由维度：含自动回退的请求总等待（从请求进入路由器到首个有效输出片段）的平均值。"
-                : "供应商 / 模型维度：单次上游尝试首输出（不含自动回退等待）的平均值。"
+            return ttftMeanHelp(requestScope: isRouteGrouping)
         case .tpsIncludingTTFT:
             return isRouteGrouping
-                ? "含 TTFT 的平均吞吐：请求口径下按（总等待 + 生成时长）总量加权，输出 token 含推理。"
-                : "含 TTFT 的平均吞吐：按（上游首输出 + 生成时长）总量加权，输出 token 含推理。"
+                ? tpsMeanHelp(includingTTFT: true)
+                : "平均 TPS(含TTFT) = 输出 Token 总数 ÷（上游尝试 TTFT 总和 + 生成总时长）。时间以秒计，输出包含推理 Token。"
         case .tpsExcludingTTFT:
-            return "不含 TTFT 的平均吞吐：按生成时长（首分片到响应结束）总量加权，不含首字等待；两维度共用同一口径，攒批下发会让它偏高，请与含 TTFT 的版本对照。"
+            return tpsMeanHelp(includingTTFT: false)
         }
     }
 
@@ -485,7 +483,7 @@ struct PerformanceView: View {
     private var noHistoryState: some View {
         VStack(spacing: 0) {
             AppPageState(title: "当前区间暂无记录",
-                         detail: "把客户端指向本机地址并成功转发一次请求，或切换到其他时间区间查看历史性能；这里会统计请求数与流式请求的平均首输出延迟、平均吞吐。转发本身不受影响。",
+                         detail: "将客户端指向本机地址并转发请求，或切换时间区间查看历史数据。这里会显示请求数及流式请求的平均 TTFT、平均 TPS 和平均 TPS(含TTFT)。",
                          symbol: "speedometer")
             Spacer(minLength: 0)
         }
@@ -501,7 +499,7 @@ struct PerformanceView: View {
     /// 选中柱时点名所选时段，避免把「这一小时没样本」误读成「整个区间没样本」。
     private var noSamplesBannerText: String {
         let scope = model.performanceSelectedBucket.map { "所选时段（\($0.label())）" } ?? "当前区间"
-        return "\(scope)有转发记录，但暂无 TTFT / TPS 样本：仅成功完成的流式请求参与性能统计；请求数仍统计全部转发尝试。"
+        return "\(scope)有转发记录，但暂无 TTFT、TPS 或 TPS(含TTFT) 样本。只有成功完成的流式请求参与性能统计。"
     }
 
     private func errorState(_ message: String) -> some View {

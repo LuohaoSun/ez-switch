@@ -298,10 +298,10 @@ enum PerformanceSortKey: String, CaseIterable, Identifiable {
         case .name: return "名称"
         case .failureRate: return "失败率"
         case .requests: return "请求"
-        case .ttftMean: return "平均TTFT"
+        case .ttftMean: return "平均 TTFT"
         case .networkShare: return "建连+上传"
-        case .tpsIncludingTTFT: return "平均TPS(含TTFT)"
-        case .tpsExcludingTTFT: return "平均TPS(不含TTFT)"
+        case .tpsIncludingTTFT: return "平均 TPS(含TTFT)"
+        case .tpsExcludingTTFT: return "平均 TPS"
         }
     }
 

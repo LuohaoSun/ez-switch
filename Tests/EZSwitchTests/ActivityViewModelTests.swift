@@ -466,7 +466,7 @@ struct ActivityViewModelTests {
             ("状态", ActivityColumns.status), ("输入", ActivityColumns.tokens),
             ("输出", ActivityColumns.tokens), ("TTFT", ActivityColumns.ttft),
             ("耗时", ActivityColumns.elapsed), ("TPS", ActivityColumns.tps),
-            ("含TTFT", ActivityColumns.tps), ("不含TTFT", ActivityColumns.tps),
+            ("(含TTFT)", ActivityColumns.tps),
         ]
         for (title, column) in headers {
             #expect(measured(Text(title).font(ActivityTypeScale.cell)) <= column,
@@ -840,7 +840,7 @@ struct ActivityViewModelTests {
         #expect(newest.ttftText == "100 ms")
         #expect(newest.tpsIncludingTTFTText == "40.0")
         #expect(newest.tpsExcludingTTFTText == "50.0")
-        #expect(model.copyText().contains("TPS(含TTFT) 40.0  TPS(不含TTFT) 50.0"))
+        #expect(model.copyText().contains("TPS(含TTFT) 40.0  TPS 50.0"))
 
         #expect(older.attemptIndex == 1)
         #expect(older.attemptCount == 2)

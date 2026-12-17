@@ -104,7 +104,7 @@ struct UsageView: View {
     private var pageSubtitle: String {
         model.section == .usage
             ? "本机转发的 Token 用量与缓存命中，按所选区间汇总。"
-            : "请求数、失败率、首字延迟与吞吐，跟随所选区间汇总。"
+            : "按所选区间汇总请求数、失败率、TTFT、TPS 和 TPS(含TTFT)。"
     }
 
     /// 右侧状态：导出 / 清除进度与图表选择 chip，宽度固定，不参与标题换行。

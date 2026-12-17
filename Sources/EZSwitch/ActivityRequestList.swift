@@ -37,7 +37,7 @@ enum ActivityColumns {
     static let ttft: CGFloat = 44
     /// `59.9 s`（实测 34）、`123:45`（实测 40）。
     static let elapsed: CGFloat = 42
-    /// 两行表头的第二行需容纳「不含TTFT」。
+    /// 两行表头的第二行需容纳「(含TTFT)」。
     static let tps: CGFloat = 54
 
     // MARK: 文本列
@@ -72,8 +72,8 @@ enum ActivityColumns {
 /// 性能列的 help / accessibility 口径说明（表头与数据行共用，避免两处口径漂移）。
 enum ActivityPerformanceHelp {
     static let ttft = "从准备本次上游请求到收到首个有效输出，包含建连、上传、上游等待和首段传输。此前的回退等待单独统计。"
-    static let tpsExcluding = "TPS（不含 TTFT）= 输出 Token 数 ÷ 首段有效输出到流结束的秒数。上游集中返回时可能偏高。"
-    static let tpsIncluding = "TPS（含 TTFT）= 本次尝试输出 tokens × 1000 /（本次尝试 TTFT + 生成时长）；分母覆盖该次尝试的整个响应期。"
+    static let tpsExcluding = "TPS = 输出 Token 数 ÷ 生成时长（秒）。从首个有效输出计时到流结束，上游集中返回时数值可能偏高。"
+    static let tpsIncluding = "TPS(含TTFT) = 输出 Token 数 ÷（TTFT + 生成时长），时间均以秒计。"
     static let validity = "仅成功完成的流式尝试显示最终值；已回退、进行中、非流式、失败或数据不足显示 —。"
 }
 
@@ -102,16 +102,16 @@ struct ActivityListHeader: View {
                 .help("\(ActivityPerformanceHelp.ttft)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TTFT（首字等待）")
             Text("耗时").lineLimit(1).activityCell(.trailing)
-            Text("TPS\n含TTFT")
+            Text("TPS\n(含TTFT)")
                 .multilineTextAlignment(.trailing)
                 .activityCell(.trailing)
                 .help("\(ActivityPerformanceHelp.tpsIncluding)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS（含 TTFT）")
-            Text("TPS\n不含TTFT")
+                .accessibilityLabel("TPS(含TTFT)")
+            Text("TPS")
                 .multilineTextAlignment(.trailing)
                 .activityCell(.trailing)
                 .help("\(ActivityPerformanceHelp.tpsExcluding)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS（不含 TTFT）")
+                .accessibilityLabel("TPS")
         }
         .font(ActivityTypeScale.cell)
         .foregroundStyle(.secondary)
@@ -198,10 +198,10 @@ struct ActivityRequestRow: View {
 
             numberCell(row.tpsIncludingTTFTText)
                 .help("\(ActivityPerformanceHelp.tpsIncluding)\n当前：\(row.tpsIncludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS（含 TTFT） \(row.tpsIncludingTTFTText)")
+                .accessibilityLabel("TPS(含TTFT) \(row.tpsIncludingTTFTText)")
             numberCell(row.tpsExcludingTTFTText)
                 .help("\(ActivityPerformanceHelp.tpsExcluding)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS（不含 TTFT） \(row.tpsExcludingTTFTText)")
+                .accessibilityLabel("TPS \(row.tpsExcludingTTFTText)")
         }
         .padding(.horizontal, ActivityColumns.cardInset)
         .padding(.vertical, 9)
