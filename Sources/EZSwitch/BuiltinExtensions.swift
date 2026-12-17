@@ -20,12 +20,41 @@ enum BuiltinExtensions {
         return entries
     }
 
+    /// 单进程内嵌入口（兼容旧调用）：CLI + 核心采样 + 本地回环镜像 + 前端展示。
+    /// 拆成核心/前端两个进程后，核心调用 `CoreLive.start(store:)`，
+    /// 前端调用 `startFrontend(in:)` 并对每帧调用 `CoreLive.accept(_:)`，不要再调用本方法。
     @MainActor static func start(in store: ConfigStore, runtime: ExtensionRuntime) {
         #if EZSWITCH_CLI_EXTENSION
         CLIExtension.start(in: store, runtime: runtime)
         #endif
+        CoreLive.start(store: store)
+        CoreLive.startLoopback { CoreLive.snapshot(store: store) }
+        startFrontend(in: store)
+    }
+
+    /// 前端入口：只启动界面类扩展（目前是菜单栏 Token 监控，是否显示取决于当前账户的
+    /// UserDefaults 偏好）。不启动任何采样，数据来自 `CoreLive.accept(_:)` 写入的镜像。
+    @MainActor static func startFrontend(in store: ConfigStore) {
         #if EZSWITCH_TPS_EXTENSION
         TPSExtension.shared.start(in: store)
+        #endif
+    }
+
+    // MARK: 核心组合点（无 GUI）
+
+    /// 启动核心侧采样。幂等；与前端是否显示监控无关。
+    @MainActor static func startCoreSampling(usage: UsageStore) {
+        #if EZSWITCH_TPS_EXTENSION
+        TPSCore.shared.start(usage: usage)
+        #endif
+    }
+
+    /// 当前吞吐读数；未编入吞吐采样时为 nil。
+    @MainActor static func liveThroughput(usage: UsageStore, activity: ActivityStore) -> CoreLiveThroughput? {
+        #if EZSWITCH_TPS_EXTENSION
+        return TPSCore.shared.snapshot(usage: usage, activity: activity)
+        #else
+        return nil
         #endif
     }
 
@@ -85,5 +114,23 @@ enum BuiltinExtensions {
         #else
         return false
         #endif
+    }
+}
+
+/// 核心侧入口放在组合点而非 ActivityCoreLive.swift：这里依赖 ConfigStore，
+/// 而 Activity*.swift 要能被 ActivityMock 脚本独立编译。
+extension CoreLive {
+    /// 核心启动时调用一次。开始无界面的吞吐采样（并从用量库恢复历史）。幂等。
+    static func start(store: ConfigStore) {
+        BuiltinExtensions.startCoreSampling(usage: store.usageStore)
+    }
+
+    /// 核心每秒调用一次，把结果交给传输层。只读 `ActivityStore.shared` 与采样器，
+    /// 不含请求/响应正文、API Key。核心尚未 `start` 时会先幂等启动。
+    static func snapshot(store: ConfigStore) -> CoreLiveSnapshot {
+        let activity = ActivityStore.shared
+        return makeSnapshot(activity: activity.snapshot(),
+                            throughput: BuiltinExtensions.liveThroughput(usage: store.usageStore,
+                                                                         activity: activity))
     }
 }

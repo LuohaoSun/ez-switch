@@ -629,7 +629,8 @@ final class ActivityViewModel: ObservableObject {
     private(set) var generatedAt: Date = Date()
     private let snapshotProvider: () -> ActivitySnapshot
 
-    init(snapshotProvider: @escaping () -> ActivitySnapshot = { ActivityStore.shared.snapshot() }) {
+    /// 默认读前端内存镜像（核心经传输层每秒推送，见 `CoreLive.accept`），不直接碰核心独占的 `ActivityStore`。
+    init(snapshotProvider: @escaping () -> ActivitySnapshot = { CoreLive.mirroredActivity() }) {
         self.snapshotProvider = snapshotProvider
     }
 
@@ -861,7 +862,7 @@ final class ActivityViewModel: ObservableObject {
     }
 }
 
-// MARK: - 后端接入缝（唯一引用 ActivityStore 的地方）
+// MARK: - 后端接入缝（只消费 ActivitySnapshot；默认来源是 CoreLive 镜像）
 
 extension ActivityViewModel {
     func refreshFromStore() {
