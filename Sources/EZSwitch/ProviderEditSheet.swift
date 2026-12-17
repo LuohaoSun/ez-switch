@@ -60,6 +60,16 @@ struct ProviderEditSheet: View {
         return store.registry.connector(for: source)
     }
 
+    /// API Key 输入框下的说明。核心下发的脱敏占位符表示“沿用核心保管的原值”，保存时不会被改动。
+    private var keyHint: String {
+        if CoreConfigRedaction.isPlaceholder(draft.apiKey) {
+            return "已保存的 Key 由核心保管；保持不变即沿用，输入新值会统一应用到该供应商全部模型。"
+        }
+        return draft.mixedKey
+            ? "当前供应商内模型的 API Key 不一致；保存后会统一为以上值。"
+            : "保存后会统一应用到该供应商全部模型。"
+    }
+
     private var headersValue: [String: String]? {
         guard let data = draft.headers.data(using: .utf8) else { return nil }
         return (try? JSONSerialization.jsonObject(with: data)) as? [String: String]
@@ -105,6 +115,7 @@ struct ProviderEditSheet: View {
                     headersSection
                 }
             }.formStyle(.grouped)
+            CoreConfigStatusBanner(store: store)
             if let error = validation ?? draft.error {
                 Text(error).font(.caption).foregroundStyle(.red).padding(.horizontal, 20).padding(.bottom, 8)
             }
@@ -112,7 +123,8 @@ struct ProviderEditSheet: View {
             HStack {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("保存供应商设置") { save() }.keyboardShortcut(.defaultAction).disabled(validation != nil)
+                Button("保存供应商设置") { save() }.keyboardShortcut(.defaultAction)
+                    .disabled(validation != nil || !store.isEditable)
             }.padding(16)
         }.frame(width: 600, height: isConnectorManaged ? 420 : 760)
     }
@@ -155,9 +167,7 @@ struct ProviderEditSheet: View {
     private var credentialsSection: some View {
         Section("凭据") {
             SecureField("API Key", text: $draft.apiKey, prompt: Text("可留空"))
-            Text(draft.mixedKey
-                 ? "当前供应商内模型的 API Key 不一致；保存后会统一为以上值。"
-                 : "保存后会统一应用到该供应商全部模型。")
+            Text(keyHint)
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -169,6 +179,10 @@ struct ProviderEditSheet: View {
             if draft.changeHeaders {
                 TextEditor(text: $draft.headers)
                     .font(.system(.caption, design: .monospaced)).frame(height: 80)
+                if draft.headers.contains(CoreConfigRedaction.placeholder) {
+                    Text("\(CoreConfigRedaction.placeholder) 表示该值由核心保管，保持不变即沿用原值；新增或改名的请求头需填写真实值。")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
             } else {
                 Text(draft.mixedHeaders ? "各模型请求头不同，保留原值" : "保留现有请求头")
                     .font(.caption).foregroundStyle(.secondary)
@@ -183,7 +197,7 @@ struct ProviderEditSheet: View {
         } else {
             draft.error = store.updateProvider(group.provider, name: draft.name,
                 apiEndpoints: isConnectorManaged ? nil : ConfigStore.normalizedEndpoints(draft.endpoints),
-                apiKey: isConnectorManaged ? nil : draft.apiKey,
+                apiKey: isConnectorManaged ? nil : CoreConfigRedaction.reconcileEditedCredential(draft.apiKey),
                 extraHeaders: isConnectorManaged ? nil : (draft.changeHeaders ? headersValue : nil))
         }
         if draft.error == nil {

@@ -595,6 +595,18 @@ final class Router {
         return effectivePreferredRemoteID(for: fake)
     }
 
+    /// 前端镜像专用：用核心下发的活动路由整体替换运行期首选（不触碰代次 / 冷却）。
+    /// 先 `update(_:)` 再调用；已不存在的路由 / 远端 / 不在候选里的条目会被丢弃。
+    func replaceActiveRemoteIDs(_ ids: [UUID: UUID]) {
+        lock.lock()
+        defer { lock.unlock() }
+        activeRemoteIDs = ids.filter { fakeID, remoteID in
+            guard remotes[remoteID] != nil,
+                  let fake = allFakes.first(where: { $0.id == fakeID }) else { return false }
+            return fake.orderedRemoteIDs.contains(remoteID)
+        }
+    }
+
     func update(_ config: AppConfig) {
         var r: [UUID: RemoteModel] = [:]
         for remote in config.remotes {
@@ -703,18 +715,21 @@ final class Router {
 enum ConfigSaveOutcome: Equatable, Sendable {
     /// 已成功原子写盘。
     case saved
+    /// 前端镜像：修改已受理并排入对核心的异步串行写入；最终结果经 `configSaveError` 反馈，
+    /// 失败时镜像会回滚到核心最后确认的状态。
+    case submitted
     /// 磁盘配置此前解析失败（`writeBlocked`），主动跳过写盘以保护原文件不被覆盖。
     case blocked
     /// 编码或 I/O 失败；关联值为可展示的原因。
     case failed(String)
 
-    /// 是否真正写入磁盘。
-    var succeeded: Bool { self == .saved }
+    /// 是否已落盘（本地宿主）或已被受理（前端镜像）。
+    var succeeded: Bool { self == .saved || self == .submitted }
 
     /// 失败时给 CLI/日志的一句话说明；成功为 nil。
     var failureMessage: String? {
         switch self {
-        case .saved:
+        case .saved, .submitted:
             return nil
         case .blocked:
             return "route changed in memory but not saved: the on-disk config cannot be parsed, "
@@ -728,9 +743,16 @@ enum ConfigSaveOutcome: Equatable, Sendable {
 
 @MainActor
 final class ConfigStore: ObservableObject {
-    static let shared = ConfigStore()
+    /// GUI（前端）使用的实例：配置是核心配置的内存镜像，写入经 `CoreTransport` 提交给核心，
+    /// 从不读写本机用户配置。核心进程（可无 GUI）用原来的 `ConfigStore()` 直接管理磁盘配置。
+    static let shared = ConfigStore(remote: CoreTransport.shared)
 
-    @Published private(set) var config: AppConfig
+    @Published private(set) var config: AppConfig {
+        didSet {
+            // 核心宿主：config 内容每变一次 revision 就递增。前端镜像的 revision 只来自核心快照。
+            if coreSync == nil, config != oldValue { coreRevision &+= 1 }
+        }
+    }
     @Published var serverError: String?
     @Published var configSaveError: String?
     /// 磁盘配置解析失败的原因（nil = 正常）。失败时使用空安全配置、绝不写盘覆盖原文件，
@@ -754,8 +776,45 @@ final class ConfigStore: ObservableObject {
     private var writeBlocked = false
     private let persistence: ConfigPersistence
 
+    /// 配置版本。核心宿主：进程内单调递增，初值取启动时刻毫秒数（重启不复用旧值）；
+    /// 前端镜像：最后安装的核心快照的 revision。
+    private(set) var coreRevision: UInt64 = ConfigStore.launchRevisionSeed()
+    /// 前端镜像的同步状态机；nil = 核心宿主 / 本地模式。
+    private(set) var coreSync: CoreConfigSync?
+    /// 前端镜像是否已连接核心（收到过快照且未断开）。核心宿主恒为 true。
+    @Published private(set) var isCoreConnected = true
+
     convenience init() {
         self.init(configURL: ConfigStore.resolveConfigURL(), startsWatching: true)
+    }
+
+    /// 前端镜像：生产路径。写入经 `transport` 提交给核心，用量经 `UsageStore(remote:)` 转发。
+    convenience init(remote transport: CoreTransport) {
+        self.init(remoteRequest: { path, method, body in
+            try await transport.request(path, method: method, body: body)
+        }, usageStore: UsageStore(remote: transport))
+    }
+
+    /// 前端镜像：请求通道可注入（测试用）。
+    ///
+    /// 不读、不写、不创建、不迁移任何本机配置文件：配置从空开始，等待核心经 `acceptCoreSnapshot`
+    /// 推送；`configURL` 只用来定位 CLI 私有套接字（`ezs-control/`）所在目录。
+    /// 未连接（含 `disconnectCore()` 之后）时拒绝一切写入。
+    init(remoteRequest: @escaping CoreConfigRequest, usageStore: UsageStore,
+         configURL url: URL = ConfigStore.clientAnchorURL(),
+         registry: ExtensionRegistry = .builtIn) {
+        self.configURL = url
+        self.registry = registry
+        self.router = Router(registry: registry)
+        self.usageStore = usageStore
+        self.persistence = ConfigPersistence.detached()
+        self.config = AppConfig()
+        self.isCoreConnected = false
+        router.update(self.config)
+        let sync = CoreConfigSync(request: remoteRequest)
+        self.coreSync = sync
+        sync.bind(self)
+        Log.shared.log("config: 前端镜像模式（不读写本机配置），等待核心快照")
     }
 
     init(configURL url: URL, startsWatching: Bool = false,
@@ -932,6 +991,26 @@ final class ConfigStore: ObservableObject {
         return (out, true)
     }
 
+    /// 配置 revision 的初值：启动时刻的毫秒数，保证核心重启后不会复用旧进程发出过的 revision。
+    nonisolated static func launchRevisionSeed() -> UInt64 {
+        UInt64(max(0, Date().timeIntervalSince1970) * 1000)
+    }
+
+    /// 前端镜像用的锚点 URL：解析规则与 `resolveConfigURL()` 相同（环境变量覆盖，否则
+    /// `~/Library/Application Support/EZSwitch/config.json`），因此 `ezs-control/` 套接字目录与
+    /// `ezs` 命令行的定位一致；但**纯计算**——不迁移旧目录、不创建目录、不读写任何文件。
+    nonisolated static func clientAnchorURL() -> URL {
+        let environment = ProcessInfo.processInfo.environment
+        for name in ["EZSWITCH_CONFIG", "MODEL_ROUTER_CONFIG"] {
+            if let path = environment[name], !path.isEmpty {
+                return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            }
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("EZSwitch/config.json")
+    }
+
     nonisolated static func resolveConfigURL() -> URL {
         let environment = ProcessInfo.processInfo.environment
         if let p = environment["EZSWITCH_CONFIG"], !p.isEmpty {
@@ -1007,6 +1086,10 @@ final class ConfigStore: ObservableObject {
     /// 给指定路由换绑远端；返回写盘结果，nil = 未应用（fake 或 remote 不存在）。
     @discardableResult
     func setRoute(fakeID: UUID, remoteID: UUID?) -> ConfigSaveOutcome? {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return .failed(reason)
+        }
         guard let idx = config.fakes.firstIndex(where: { $0.id == fakeID }) else { return nil }
         let fake = config.fakes[idx]
         var name = "未配置"
@@ -1029,6 +1112,10 @@ final class ConfigStore: ObservableObject {
 
     @discardableResult
     func setRouteTargets(fakeID: UUID, remoteIDs: [UUID], autoFallback: Bool) -> Bool {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return false
+        }
         guard let idx = config.fakes.firstIndex(where: { $0.id == fakeID }) else { return false }
         let valid = Set(config.remotes.map(\.id))
         guard remoteIDs.allSatisfy(valid.contains), Set(remoteIDs).count == remoteIDs.count else { return false }
@@ -1057,11 +1144,17 @@ final class ConfigStore: ObservableObject {
     }
 
     private func applyRouteSelection(fakeID: UUID, remoteID: UUID) -> ConfigSaveOutcome? {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return .failed(reason)
+        }
         guard let index = config.fakes.firstIndex(where: { $0.id == fakeID }),
               config.fakes[index].orderedRemoteIDs.contains(remoteID) else { return nil }
         config.fakes[index].selectedRemoteID = remoteID == config.fakes[index].remoteID ? nil : remoteID
         router.update(config)
         router.selectRemote(fakeID: fakeID, remoteID: remoteID)
+        // 前端镜像：手动切换意图随写入发给核心，使其覆盖核心里自动回退的粘性首选。
+        coreSync?.noteSelection(fakeID: fakeID, remoteID: remoteID)
         let outcome = save()
         Log.shared.log("route select: \(config.fakes[index].fakeModelID) -> \(remoteID)")
         return outcome
@@ -1070,6 +1163,10 @@ final class ConfigStore: ObservableObject {
     /// 新增一个路由；fakeModelID 全局唯一，为空或重复则拒绝。
     @discardableResult
     func addFake(fakeModelID: String, remoteID: UUID?) -> Bool {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return false
+        }
         let id = fakeModelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else {
             Log.shared.log("fake: 拒绝 — model id 为空")
@@ -1155,6 +1252,7 @@ final class ConfigStore: ObservableObject {
     /// 编辑一个 fake；返回中文错误信息，nil = 成功
     @discardableResult
     func updateFake(id: UUID, fakeModelID: String, remoteID: UUID?) -> String? {
+        if let reason = coreEditRefusal { return reason }
         guard let idx = config.fakes.firstIndex(where: { $0.id == id }) else {
             Log.shared.log("fake: 更新失败 — \(id) 不存在")
             return "这个 fake model 已不存在"
@@ -1224,6 +1322,7 @@ final class ConfigStore: ObservableObject {
 
     @discardableResult
     func addRemote(_ remote: RemoteModel) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let parsed = splitProviderModel(remote.name)
         let provider = parsed.provider.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayModel = parsed.model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1256,6 +1355,7 @@ final class ConfigStore: ObservableObject {
     @discardableResult
     func addProvider(name: String, modelIDs: [String], apiKey: String,
                      extraHeaders: [String: String], apiEndpoints: APIEndpointSettings) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
         guard !config.remotes.contains(where: { splitProviderModel($0.name).provider == name })
@@ -1303,6 +1403,7 @@ final class ConfigStore: ObservableObject {
     /// 新增供应商下的模型：连接来源、凭据和协议配置复制该供应商的统一配置。
     @discardableResult
     func addModel(provider: String, model: String) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { return "模型 ID 不能为空" }
         let (template, members, error) = unifiedProviderConfig(provider)
@@ -1326,6 +1427,7 @@ final class ConfigStore: ObservableObject {
     /// 编辑模型只改模型 ID 与名称；Base URL、API Key、请求头沿用当前供应商配置。
     @discardableResult
     func updateModel(id: UUID, model: String) -> String? {
+        if let reason = coreEditRefusal { return reason }
         guard let idx = config.remotes.firstIndex(where: { $0.id == id }) else {
             Log.shared.log("remote: 更新失败 — \(id) 不存在")
             return "这个模型已不存在"
@@ -1352,6 +1454,7 @@ final class ConfigStore: ObservableObject {
     /// 改名，拒绝改接口 / 凭据 / 请求头（凭据由扩展自身持有，native 端点恒为关闭）。
     func updateProvider(_ provider: String, name: String, apiEndpoints: APIEndpointSettings?,
                         apiKey: String?, extraHeaders: [String: String]?) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
         guard name == provider || !config.remotes.contains(where: { splitProviderModel($0.name).provider == name }) else {
@@ -1385,6 +1488,7 @@ final class ConfigStore: ObservableObject {
     @discardableResult
     func updateConnectorProvider(_ provider: String, name: String,
                                  enabledEndpoints: Set<EndpointKind>) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
         guard name == provider || !config.remotes.contains(where: { splitProviderModel($0.name).provider == name })
@@ -1510,6 +1614,7 @@ final class ConfigStore: ObservableObject {
     /// 预校验失败时不做任何改动。返回可展示的错误，nil = 成功。
     @discardableResult
     func applyModelCatalogSelection(provider: String, choices: Set<String>, selected: Set<String>) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let trim: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let wanted = selected.intersection(choices)
         let canonicalWanted = wanted.map(trim)
@@ -1615,6 +1720,8 @@ final class ConfigStore: ObservableObject {
     /// 写入磁盘；返回可检查的写盘结果。
     @discardableResult
     func save() -> ConfigSaveOutcome {
+        // 前端镜像：不写盘，乐观修改排入对核心的异步串行写入（未连接则回滚并拒绝）。
+        if let coreSync { return coreSync.submit() }
         guard !writeBlocked else {
             Log.shared.log("config: 跳过写盘 — 磁盘配置文件解析失败，保护原文件不被覆盖")
             return .blocked
@@ -1633,6 +1740,10 @@ final class ConfigStore: ObservableObject {
     }
 
     private func saveOrderInBackground() {
+        if let coreSync {
+            _ = coreSync.submit()
+            return
+        }
         guard !writeBlocked else {
             configSaveError = "排序未保存：磁盘配置无法解析，请修正文件后重新加载。"
             return
@@ -1657,7 +1768,14 @@ final class ConfigStore: ObservableObject {
         persistence.flush()
     }
 
+    /// 等待前端镜像对核心的在途 / 待发写入全部结束；核心宿主立即返回。
+    func awaitCoreWrites() async {
+        await coreSync?.waitUntilIdle()
+    }
+
     func reloadFromDisk() {
+        // 前端镜像没有本地配置文件可重载。
+        guard coreSync == nil else { return }
         guard FileManager.default.fileExists(atPath: configURL.path) else {
             Log.shared.log("reload: \(configURL.path) 不存在，跳过")
             return
@@ -1719,6 +1837,98 @@ final class ConfigStore: ObservableObject {
             configLoadError = "配置文件无法解析，已忽略且不会覆盖原文件：\(error)"
             Log.shared.log("reload: decode failed, 保留旧配置并禁止写盘: \(error)")
         }
+    }
+
+    // MARK: 核心配置同步（核心宿主 ⇄ 前端镜像）
+
+    /// 前端镜像是否允许写入：核心宿主恒为 true；镜像要求已连接核心。
+    var isEditable: Bool { coreSync == nil || isCoreConnected }
+
+    /// 前端镜像未连接核心时的拒绝原因；核心宿主 / 已连接为 nil。
+    private var coreEditRefusal: String? { coreSync?.refusal }
+
+    /// 【核心宿主】当前配置的脱敏快照，供 `GET /api/v1/config`、SSE 与 PUT 成功响应使用。
+    /// 活动路由取自 `router`（含自动回退后的粘性首选与手动切换）。
+    func coreSnapshot() -> CoreConfigSnapshot {
+        var active: [UUID: UUID] = [:]
+        for fake in config.fakes {
+            if let remoteID = router.activeRemoteID(fakeID: fake.id) { active[fake.id] = remoteID }
+        }
+        return CoreConfigSnapshot(config: CoreConfigRedaction.redact(config),
+                                  revision: coreRevision, activeRouteIDs: active)
+    }
+
+    /// 【前端镜像】接收核心推送的快照（首次连接、SSE 事件、重连后）。
+    /// 入口校验 UUID 唯一性、引用与端口，不合法则忽略并经 `configLoadError` 报告；
+    /// 有写入在途 / 待发时只暂存，不覆盖正在提交的修改；过期（revision 更小）的快照忽略。
+    /// - Parameter port: 核心实际监听端口，用于「运行中」状态。
+    func acceptCoreSnapshot(_ snapshot: CoreConfigSnapshot, port: Int) {
+        guard let coreSync else { return }
+        if let problem = CoreConfigValidator.validate(snapshot.config) {
+            configLoadError = "核心配置快照无效，已忽略：\(problem)"
+            Log.shared.log("core config: 快照校验失败，已忽略：\(problem)")
+            return
+        }
+        coreSync.accept(snapshot, port: port)
+        if !isCoreConnected { isCoreConnected = true }
+        if runningPort != port { runningPort = port }
+    }
+
+    /// 【前端镜像】核心连接断开：作废在途写入、丢弃排队修改，镜像保留最后确认的配置供只读显示；
+    /// 此后一切写入被拒绝（不发请求），直到下一次 `acceptCoreSnapshot`。
+    func disconnectCore() {
+        guard let coreSync else { return }
+        coreSync.disconnect()
+        if isCoreConnected { isCoreConnected = false }
+        if runningPort != nil { runningPort = nil }
+    }
+
+    /// 【核心宿主】应用前端的 `PUT /api/v1/config` 请求体，返回新的脱敏快照。
+    ///
+    /// 流程：解码 → revision 校验（过期抛 `.conflict(最新快照)`）→ 还原占位符 → 校验 → 与重载相同的规范化
+    /// → 先落盘、成功后才改内存并更新 router（落盘失败不改任何状态）→ 应用手动切换意图。
+    /// 与现有配置完全一致且无切换意图时不写盘、revision 不变。
+    /// 宿主应在成功后向所有 SSE 订阅者推送返回的快照（活动路由可能在 revision 不变时改变）。
+    func applyCoreEdit(_ body: Data) throws -> CoreConfigSnapshot {
+        guard coreSync == nil else { throw CoreConfigError.notCoreHost }
+        let edit: CoreConfigEdit
+        do {
+            edit = try JSONDecoder().decode(CoreConfigEdit.self, from: body)
+        } catch {
+            throw CoreConfigError.malformedBody
+        }
+        guard edit.baseRevision == coreRevision else { throw CoreConfigError.conflict(coreSnapshot()) }
+        guard !writeBlocked else { throw CoreConfigError.writeBlocked }
+
+        let plan = try CoreConfigPlanner.plan(edit, current: config, registry: registry)
+        if plan.candidate != config {
+            switch persistence.save(plan.candidate) {
+            case .saved:
+                break
+            case .failed(let reason):
+                throw CoreConfigError.saveFailed(reason)
+            case .changedOnDisk:
+                throw CoreConfigError.saveFailed("config changed on disk")
+            }
+            config = plan.candidate
+            router.update(config)
+            Log.shared.log("core config: 已应用前端编辑 (\(config.remotes.count) remotes, \(config.fakes.count) fakes)")
+        }
+        for (fakeID, remoteID) in plan.selections {
+            router.selectRemote(fakeID: fakeID, remoteID: remoteID)
+        }
+        if configSaveError != nil { configSaveError = nil }
+        return coreSnapshot()
+    }
+
+    /// 把核心快照装进前端镜像（仅 `CoreConfigSync` 调用）：配置、router、活动路由、revision。
+    func applyCoreMirror(_ snapshot: CoreConfigSnapshot) {
+        guard coreSync != nil else { return }
+        if config != snapshot.config { config = snapshot.config }
+        router.update(snapshot.config)
+        router.replaceActiveRemoteIDs(snapshot.activeRouteIDs)
+        coreRevision = snapshot.revision
+        if configLoadError != nil { configLoadError = nil }
     }
 
     // MARK: 服务
@@ -1830,6 +2040,7 @@ final class ConfigStore: ObservableObject {
     @discardableResult
     func addConnectorProvider(source: RemoteSource, settingsKey: String,
                               modelIDs: [String], named name: String) -> String? {
+        if let reason = coreEditRefusal { return reason }
         // 只允许经登记的连接器来源创建记录：原生 HTTP 来源与未注册/键不匹配的来源一律拒绝，
         // 避免误用通用 API 造出「禁端点 .api 记录」或绑定到错误的设置键。
         guard !source.isAPI else { return "原生 HTTP 来源不能作为连接器供应商" }

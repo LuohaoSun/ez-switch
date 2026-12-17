@@ -93,6 +93,7 @@ struct RemotesView: View {
             .background(Color(nsColor: .windowBackgroundColor))
             Divider()
             VStack(alignment: .leading, spacing: 0) {
+                CoreConfigStatusBanner(store: store)
                 if let group = currentGroup {
                     HStack(alignment: .top, spacing: 12) {
                         VStack(alignment: .leading, spacing: 6) {
@@ -112,7 +113,8 @@ struct RemotesView: View {
                             Image(systemName: "plus")
                         }
                         .help("添加模型到 \(group.provider)")
-                        .disabled(ui.newModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                        .disabled(ui.newModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                                  || !store.isEditable)
                     }
                     .padding(.horizontal, 20)
                     if let error = ui.modelError {
@@ -159,14 +161,15 @@ struct RemotesView: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button { ui.addingProvider = true } label: {
                     Label("添加供应商", systemImage: "plus")
-                }.help("添加供应商")
+                }.disabled(!store.isEditable)
+                    .help("添加供应商")
                 Button { editProvider() } label: {
                     Label("编辑供应商", systemImage: "pencil")
                 }.disabled(currentGroup == nil)
                     .help("编辑当前供应商")
                 Button { requestProviderDelete() } label: {
                     Label("删除供应商", systemImage: "trash")
-                }.disabled(currentGroup == nil)
+                }.disabled(currentGroup == nil || !store.isEditable)
                     .help("删除当前供应商")
             }
         }
@@ -612,6 +615,7 @@ struct RemoteEditSheet: View {
                     .padding(.bottom, 4)
             }
 
+            CoreConfigStatusBanner(store: store)
             Divider()
             footer
         }
@@ -725,6 +729,8 @@ struct RemoteEditSheet: View {
 
     /// 即时校验（红字）；nil = 可以保存
     private var errorText: String? {
+        // 前端镜像未连接核心时不能写入；获取模型列表的入口也一并停用，避免白填一轮。
+        if !store.isEditable { return CoreConfigSync.offlineMessage }
         if managesConnection {
             if draft.providerName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 return "供应商名称不能为空"
