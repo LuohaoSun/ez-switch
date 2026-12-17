@@ -5,6 +5,10 @@ final class ProviderDraft: ObservableObject {
     @Published var name: String
     @Published var endpoints: APIEndpointSettings
     @Published var apiKey: String
+    /// 供应商主页（可选）；留空保存即清除。仅非连接器供应商展示。
+    @Published var homepage: String
+    /// 打开表单时已保存的主页：与之相同则保存时不改写（nil 保留），不同才提交。
+    let originalHomepage: String
     @Published var headers: String
     @Published var changeHeaders = false
     @Published var error: String?
@@ -23,6 +27,8 @@ final class ProviderDraft: ObservableObject {
         endpoints = first?.apiEndpoints ?? APIEndpointSettings(
             chat: .disabled, responses: .disabled, messages: .disabled)
         apiKey = first?.apiKey ?? ""
+        originalHomepage = group.homepage ?? ""
+        homepage = group.homepage ?? ""
         self.enabledEndpoints = enabledEndpoints
         let data = try? JSONSerialization.data(withJSONObject: mixedHeaders ? [:] : first?.extraHeaders ?? [:], options: [.prettyPrinted, .sortedKeys])
         headers = data.flatMap { String(data: $0, encoding: .utf8) } ?? "{}"
@@ -89,6 +95,7 @@ struct ProviderEditSheet: View {
     private var validation: String? {
         if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "供应商名称不能为空" }
         if isConnectorManaged { return nil }
+        if let error = ProviderHomepageInput(draft.homepage).errorMessage { return error }
         if let error = ConfigStore.validateEndpoints(ConfigStore.normalizedEndpoints(draft.endpoints)) { return error }
         if draft.changeHeaders && headersValue == nil { return "请求头须为 JSON 对象，名称和值均为字符串" }
         return nil
@@ -132,7 +139,7 @@ struct ProviderEditSheet: View {
             }
         }
         .providerSheetFrame(width: ProviderSheetLayout.formWidth,
-                            height: isConnectorManaged ? 360 : 600)
+                            height: isConnectorManaged ? 360 : 640)
     }
 
     /// 仅名称：连接器供应商与缺失扩展的来源没有可填的 Base URL / API Key / 请求头。
@@ -143,16 +150,20 @@ struct ProviderEditSheet: View {
         }
     }
 
-    /// 名称 + API Key。Key 始终用 `SecureField`，脚注说明保存范围与沿用规则。
+    /// 名称 + 可选主页 + API Key。Key 始终用 `SecureField`，脚注说明保存范围与沿用规则。
     @ViewBuilder
     private var identitySection: some View {
         Section {
             TextField("名称", text: $draft.name)
+            ProviderHomepageField(text: $draft.homepage)
             SecureField("API Key", text: $draft.apiKey, prompt: Text("可留空"))
         } header: {
             Text("供应商")
         } footer: {
-            keyHint
+            VStack(alignment: .leading, spacing: 2) {
+                ProviderHomepageNote(raw: draft.homepage, original: draft.originalHomepage)
+                keyHint
+            }
         }
     }
 
@@ -232,7 +243,9 @@ struct ProviderEditSheet: View {
             draft.error = store.updateProvider(group.provider, name: draft.name,
                 apiEndpoints: isConnectorManaged ? nil : ConfigStore.normalizedEndpoints(draft.endpoints),
                 apiKey: isConnectorManaged ? nil : CoreConfigRedaction.reconcileEditedCredential(draft.apiKey),
-                extraHeaders: isConnectorManaged ? nil : (draft.changeHeaders ? headersValue : nil))
+                extraHeaders: isConnectorManaged ? nil : (draft.changeHeaders ? headersValue : nil),
+                homepage: isConnectorManaged ? nil : ProviderHomepageInput.submission(
+                    raw: draft.homepage, original: draft.originalHomepage))
         }
         if draft.error == nil {
             onSaved(draft.name.trimmingCharacters(in: .whitespacesAndNewlines))
