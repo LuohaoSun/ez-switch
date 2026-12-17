@@ -36,6 +36,9 @@ echo "==> 组装 $DIST"
 rm -rf "$DIST"
 mkdir -p "$DIST/Contents/MacOS" "$DIST/Contents/Resources"
 cp .build/release/$APP_NAME "$DIST/Contents/MacOS/$APP_NAME"
+# 构建分离：核心进程是独立产品 ezswitch-core，需随 .app 分发并单独 ad-hoc 签名。
+cp .build/release/ezswitch-core "$DIST/Contents/MacOS/ezswitch-core"
+codesign --force -s - "$DIST/Contents/MacOS/ezswitch-core"
 if [[ "${EZSWITCH_DISABLE_CLI:-0}" != "1" ]]; then
     cp .build/release/ezs "$DIST/Contents/MacOS/ezs"
 fi
