@@ -570,7 +570,8 @@ final class CoreSession: ObservableObject {
         }
         guard isCurrent(gen) else { throw CancellationError() }
 
-        let credential = try credentials.credential(for: mode, port: port)
+        let credential = try await credentials.sessionCredential(for: mode, port: port, transport: transport)
+        guard isCurrent(gen) else { throw CancellationError() }
         try transport.configure(port: port, credential: credential, serverID: credential.serverID)
 
         let health = try CoreHealth(data: try await transport.request(CoreAPI.healthPath, method: "GET", body: nil))

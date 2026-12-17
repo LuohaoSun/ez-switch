@@ -86,7 +86,8 @@ struct CoreSettingsCard: View {
             applyRow
         }
         actionRow
-        if preferences.mode == .local && session.connected { CorePairingView() }
+        Text("这台 Mac 上的其他账户和本机程序可连接核心，管理配置和用量。只有托管账户能停止或重启核心。")
+            .font(.caption).foregroundStyle(.secondary)
     }
 
     // MARK: 状态

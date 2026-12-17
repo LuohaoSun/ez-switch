@@ -68,6 +68,8 @@ final class CoreAuthService: @unchecked Sendable {
     private let lock = NSLock()
 
     private let local: CoreAuthCredential
+    // One ephemeral identity per process. Local clients never receive the owner's key.
+    let loopbackCredential: CoreAuthCredential
     private var records: [CoreAuthDeviceRecord]
     private var entries: [String: Entry]
     private var nonces: [String: Int64] = [:]
@@ -122,6 +124,11 @@ final class CoreAuthService: @unchecked Sendable {
                                           keys: CoreAuthKeys(secret: record.secret))
         }
 
+        let guest = CoreAuthCredential.generate(serverID: local.serverID, keyID: CoreAuthRandom.identifier(),
+                                                label: "Loopback", now: now())
+        entries[guest.keyID] = Entry(principal: .device(id: guest.keyID, name: guest.label),
+                                     keys: CoreAuthKeys(secret: guest.secret))
+        self.loopbackCredential = guest
         self.configuration = configuration
         self.directory = directory
         self.now = now

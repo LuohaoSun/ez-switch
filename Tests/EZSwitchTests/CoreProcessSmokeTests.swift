@@ -515,6 +515,16 @@ struct CoreProcessSmokeTests {
         #expect(healthOne.pid == pidOne)
         #expect(healthOne.version == installed.version.rawValue)
         #expect(healthOne.port == sandbox.port)
+        let guest = CoreTransport()
+        let temporary = try await guest.connectCredential(port: sandbox.port)
+        #expect(temporary.keyID != CoreAuthCredential.localKeyID)
+        try guest.configure(port: sandbox.port, credential: temporary, serverID: temporary.serverID)
+        let guestHealth = try await coreSmokeHealth(guest)
+        #expect(guestHealth.pid == pidOne)
+        let denied = await coreSmokeCapture {
+            _ = try await guest.request(CoreAPI.shutdownPath, method: "POST", body: nil)
+        }
+        #expect((denied as? CoreTransportError)?.statusCode == 404)
         let versionInfo = try CoreVersionInfo(
             data: try await transport.request(CoreAPI.versionPath, method: "GET", body: nil))
         #expect(versionInfo.version == installed.version.rawValue)

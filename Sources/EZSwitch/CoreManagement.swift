@@ -59,9 +59,10 @@ import Combine
 
     func handle(_ req: ManagementRequest) async -> ManagementResponse {
         let rejected = ManagementResponse.json(401, Data("{}".utf8))
-        if req.path == "/api/v1/pair", req.method == "POST" {
-            guard let request = try? JSONDecoder().decode(CoreAuthPairRequest.self, from: req.body),
-                  let result = try? auth.completePairing(request), let data = try? JSONEncoder().encode(result) else { return rejected }
+        // ManagementTransport already enforces loopback, Host and browser-origin checks.
+        if req.path == CoreAPI.connectPath, req.method == "POST" {
+            guard req.headers["x-ezs-connect"] == "1", req.body.isEmpty,
+                  let data = try? CoreAuthJSON.encode(auth.loopbackCredential) else { return rejected }
             return .json(200, data)
         }
         guard let user = try? auth.authenticate(method: req.method, target: req.path, body: .bytes(req.body),
@@ -83,9 +84,6 @@ import Combine
                 return response(200, try JSONEncoder().encode(store.applyCoreEdit(req.body)))
             case ("GET", "/api/v1/events"):
                 return .signedEvents(events(), try user.responseHeaders(status: 200, body: .stream))
-            case ("POST", "/api/v1/pair/open") where user.principal.isLocal:
-                let offer = try auth.openPairing(ttl: 300)
-                return response(200, try JSONEncoder().encode(["code":offer.displayCode]))
             case ("POST", "/api/v1/shutdown") where user.principal.isLocal:
                 shutdown()
                 return response(200)

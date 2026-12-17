@@ -86,7 +86,7 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         if #available(macOS 15, *) { mainStatus.start(store: .shared) }
         UpdateChecker.shared.startAutomaticChecks()
         AutoFallbackNotificationService.shared.activate()
-        if AppLaunchContext.shouldShowPanel(for: NSAppleEventManager.shared().currentAppleEvent) {
+        if !CorePreferences.shared.hasChosenMode || AppLaunchContext.shouldShowPanel(for: NSAppleEventManager.shared().currentAppleEvent) {
             AppWindowCoordinator.shared.showSettings(store: ConfigStore.shared)
         }
     }
@@ -117,11 +117,18 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 @MainActor public func runFrontend() { RouterApp.main() }
 
 private struct CorePanel<Content: View>: View {
+    @ObservedObject private var preferences = CorePreferences.shared
     @ObservedObject private var session = CoreSession.shared
     @ViewBuilder let content: () -> Content
     var body: some View {
         Group {
-            if session.connected { content() }
+            if !preferences.hasChosenMode { CoreWelcomeView() }
+            else if session.connected { content() }
+            else if session.busy {
+                ProgressView("正在准备 EZ Switch…")
+                    .frame(minWidth: 640, maxWidth: .infinity, minHeight: 520, maxHeight: .infinity)
+                    .background(AppDesign.canvas)
+            }
             else { CoreWaitingView().frame(minWidth: 640, minHeight: 520) }
         }
     }

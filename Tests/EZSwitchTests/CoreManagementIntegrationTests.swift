@@ -109,8 +109,6 @@ private final class CoreMgmtHarness {
 
     func makeBridge() -> CoreMgmtBridge { CoreMgmtBridge(management: management, allowedPort: port) }
 
-    /// A 侧开启配对窗口，返回展示用配对码。
-    func openPairing() throws -> String { try auth.openPairing(ttl: 300).displayCode }
 }
 
 /// 进程内 fake HTTP client：把已签名请求原样交给 `CoreManagement.handle`，把响应还原成 URLSession 语义。
@@ -121,7 +119,7 @@ final class CoreMgmtBridge: CoreHTTPClient, @unchecked Sendable {
         let target: String
         let host: String?
         let port: Int?
-        /// 请求带的 `X-EZS-Key`；未认证请求（配对）为 nil。
+        /// 请求带的 `X-EZS-Key`；首次连接请求为 nil。
         let keyID: String?
         var path: String { String(target.prefix(while: { $0 != "?" })) }
     }
@@ -439,26 +437,6 @@ private func failure<T>(of operation: () async throws -> T) async -> Error? {
     }
 }
 
-enum CoreMgmtPairingFailure: Error, Equatable {
-    case rejected(status: Int)
-}
-
-/// B 侧配对：POST `/api/v1/pair`（无需认证）→ 解开凭据 → 存入 B 自己的私有目录。
-@MainActor
-private func performPairing(over bridge: CoreMgmtBridge, port: Int, code: String, deviceName: String,
-                            into directory: URL) async throws -> CoreAuthCredential {
-    let client = try CoreAuthPairingClient(code: code, deviceName: deviceName)
-    var request = URLRequest(url: URL(string: "http://127.0.0.1:\(port)/api/v1/pair")!)
-    request.httpMethod = "POST"
-    request.httpBody = try JSONEncoder().encode(client.request)
-    request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-    let (data, response) = try await bridge.send(request)
-    guard response.statusCode == 200 else { throw CoreMgmtPairingFailure.rejected(status: response.statusCode) }
-    let credential = try client.complete(try JSONDecoder().decode(CoreAuthPairResponse.self, from: data))
-    try CoreAuthPrivateDirectory.openOrCreate(directory).saveCredential(credential)
-    return credential
-}
-
 /// 经传输层（已签名）给核心新增一个供应商，返回核心确认的快照。
 private func appendRemote(via transport: CoreTransport, name: String, apiKey: String) async throws -> CoreConfigSnapshot {
     let current = try JSONDecoder().decode(
@@ -540,11 +518,10 @@ struct CoreManagementIntegrationTests {
         let core = try CoreMgmtHarness()
         defer { core.tearDown() }
 
-        // B：另一个账户——自己的私有目录，经配对码拿到独立凭据。
+        // B：另一个账户——自己的私有目录，自动取得临时凭据。
         let bDirectory = core.clientDirectory("b")
         let bridgeB = core.makeBridge()
-        let paired = try await performPairing(over: bridgeB, port: core.port, code: try core.openPairing(),
-                                              deviceName: "Bob's Mac", into: bDirectory)
+        let paired = core.auth.loopbackCredential
         let a = CoreMgmtClient(bridge: core.makeBridge(),
                                credentials: CoreUserCredentialStore(directory: core.authDirectory))
         let b = CoreMgmtClient(bridge: bridgeB, credentials: CoreUserCredentialStore(directory: bDirectory))
@@ -554,7 +531,7 @@ struct CoreManagementIntegrationTests {
         b.session.select(mode: .connect, port: core.port)
         #expect(await eventually { a.session.connected && b.session.connected })
 
-        // 同一个核心：端口 / 版本一致；两个不同的身份（local 与已配对设备）绑定同一个 serverID。
+        // 同一个核心：端口 / 版本一致；两个不同的身份（local 与本机连接账户）绑定同一个 serverID。
         #expect(a.session.health?.port == core.port)
         #expect(b.session.health?.port == core.port)
         #expect(a.session.version == CoreManagement.version)
@@ -562,9 +539,9 @@ struct CoreManagementIntegrationTests {
         #expect(paired.serverID == core.auth.serverID)
         #expect(paired.keyID != CoreAuthCredential.localKeyID)
         #expect(!a.bridge.calls.isEmpty && a.bridge.calls.allSatisfy { $0.keyID == CoreAuthCredential.localKeyID })
-        let bAuthenticated = b.bridge.calls.filter { $0.path != "/api/v1/pair" }
+        let bAuthenticated = b.bridge.calls.filter { $0.path != CoreAPI.connectPath }
         #expect(!bAuthenticated.isEmpty && bAuthenticated.allSatisfy { $0.keyID == paired.keyID })
-        #expect(core.auth.pairedDevices().map(\.keyID) == [paired.keyID])
+        #expect(core.auth.pairedDevices().isEmpty)
 
         // 两端都收到同一份配置快照（revision 与核心一致）。
         #expect(await eventually { !a.events.configSnapshots.isEmpty && !b.events.configSnapshots.isEmpty })
@@ -572,7 +549,7 @@ struct CoreManagementIntegrationTests {
         #expect(a.events.configSnapshots.first?.revision == revision)
         #expect(b.events.configSnapshots.first?.revision == revision)
 
-        // 已配对设备不是 local，不能开启配对窗口。
+        // 旧的配对接口已关闭。
         let denied = await failure {
             try await b.session.transport.request("/api/v1/pair/open", method: "POST", body: nil)
         }
@@ -684,76 +661,71 @@ struct CoreManagementIntegrationTests {
         #expect(genuine.bridge.strayCalls.isEmpty)
     }
 
-    // MARK: B connect · 首次未配对
-
-    @Test func unpairedConnectClientNeedsPairingThenConnects() async throws {
+    @Test func firstRunConnectsWithoutHostUIOrLocalFiles() async throws {
         let core = try CoreMgmtHarness()
         defer { core.tearDown() }
-
-        // B 在另一个账户：私有目录还不存在 → 没有任何凭据可用。
-        let bDirectory = core.clientDirectory("b")
-        let b = CoreMgmtClient(bridge: core.makeBridge(), credentials: CoreUserCredentialStore(directory: bDirectory))
-        defer { b.close() }
-        b.session.select(mode: .connect, port: core.port)
-        #expect(await eventually { b.delays.values.count >= 2 })
-        #expect(await eventually { b.session.message.contains("未找到核心认证凭据") })
-        #expect(!b.session.connected)
-        #expect(b.bridge.calls.isEmpty)               // 没有凭据就不发任何请求
-        #expect(b.factoryCalls == 0 && b.spy.calls.isEmpty)   // connect 模式绝不拉起核心
-        #expect(core.auth.pairedDevices().isEmpty)
-
-        // A（本机托管）连上后，经已签名的管理接口开启配对窗口。
-        let a = CoreMgmtClient(bridge: core.makeBridge(),
-                               credentials: CoreUserCredentialStore(directory: core.authDirectory))
-        defer { a.close() }
-        a.session.select(mode: .local, port: core.port)
-        #expect(await eventually { a.session.connected })
-        let offer = try JSONDecoder().decode(
-            [String: String].self,
-            from: try await a.session.transport.request("/api/v1/pair/open", method: "POST", body: nil))
-        let code = try #require(offer["code"])
-        #expect(CoreAuthPairingCode.normalize(code) != nil)
-
-        // 配对码错误：被拒绝，B 没有拿到任何凭据，仍然连不上。
-        let wrong = await failure {
-            try await performPairing(over: b.bridge, port: core.port, code: "ZZZZZ-ZZZZZ", deviceName: "Bob's Mac",
-                                     into: bDirectory)
+        let directory = core.clientDirectory("b")
+        let client = CoreMgmtClient(bridge: core.makeBridge(), credentials: CoreUserCredentialStore(directory: directory))
+        defer { client.close() }
+        let suite = "welcome-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let preferences = CorePreferences(defaults: defaults)
+        let welcome = CoreWelcomeModel()
+        #expect(!preferences.hasChosenMode && client.bridge.calls.isEmpty)
+        #expect(await welcome.begin(.local, preferences: preferences, session: client.session,
+                                    requestedPort: core.port, portIsAvailable: false) == false)
+        #expect(welcome.manual && !preferences.hasChosenMode && client.factoryCalls == 0)
+        welcome.portText = "65536"
+        #expect(await welcome.begin(.connect, preferences: preferences, session: client.session,
+                                    requestedPort: nil, portIsAvailable: false) == false)
+        welcome.portText = String(core.port)
+        client.bridge.setReachable(false)
+        #expect(await welcome.begin(.connect, preferences: preferences, session: client.session,
+                                    requestedPort: nil, portIsAvailable: false))
+        #expect(await eventually { !client.delays.values.isEmpty })
+        let saved = CorePreferences(defaults: defaults)
+        #expect(saved.hasChosenMode && saved.mode == .connect && saved.port == core.port)
+        client.bridge.setReachable(true)
+        #expect(await eventually { client.session.connected })
+        #expect(client.factoryCalls == 0 && client.spy.calls.isEmpty)
+        #expect(!FileManager.default.fileExists(atPath: directory.path))
+        let denied = await failure {
+            try await client.session.transport.request(CoreAPI.shutdownPath, method: "POST", body: nil)
         }
-        #expect(wrong as? CoreMgmtPairingFailure == .rejected(status: 401))
-        #expect(try CoreAuthPrivateDirectory.open(bDirectory) == nil)
-        #expect(!b.session.connected)
-
-        // 正确的配对码：B 的会话在下一次重试时自动读到新凭据并连上，不需要手动重连。
-        let paired = try await performPairing(over: b.bridge, port: core.port, code: code,
-                                              deviceName: "Bob's Mac", into: bDirectory)
-        #expect(await eventually { b.session.connected })
-        #expect(paired.serverID == core.auth.serverID)
-        #expect(coreAuthPermissions(bDirectory.appendingPathComponent(CoreAuthPrivateDirectory.clientCredentialName)) == 0o600)
-        #expect(core.auth.pairedDevices().map(\.name) == ["Bob's Mac"])
-        #expect(b.bridge.calls.filter { $0.keyID != nil }.allSatisfy { $0.keyID == paired.keyID })
-
-        // 配对码一次性：再用一次被拒绝。
-        let replay = await failure {
-            try await performPairing(over: b.bridge, port: core.port, code: code, deviceName: "Mallory",
-                                     into: core.clientDirectory("mallory"))
-        }
-        #expect(replay as? CoreMgmtPairingFailure == .rejected(status: 401))
-        #expect(core.auth.pairedDevices().count == 1)
-        #expect(b.factoryCalls == 0 && b.spy.calls.isEmpty)
+        #expect((denied as? CoreTransportError)?.statusCode == 404)
         #expect(core.shutdownRequests.values.isEmpty)
     }
 
-    @Test func connectModeFallsBackToSameAccountCredentialWithoutPairing() async throws {
+    @Test func startButtonIsRequiredToLaunchOwner() async throws {
+        let core = try CoreMgmtHarness()
+        defer { core.tearDown() }
+        let client = CoreMgmtClient(bridge: core.makeBridge(), credentials: CoreUserCredentialStore(directory: core.authDirectory))
+        defer { client.close() }
+        let suite = "welcome-\(UUID().uuidString)"
+        let defaults = try #require(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let prefs = CorePreferences(defaults: defaults)
+        let model = CoreWelcomeModel()
+        #expect(client.spy.calls.isEmpty && !prefs.hasChosenMode)
+        #expect(await model.begin(.local, preferences: prefs, session: client.session,
+                                  requestedPort: core.port, portIsAvailable: true))
+        #expect(await eventually { client.session.connected })
+        #expect(client.spy.calls == ["ensureRunning"])
+        #expect(prefs.hasChosenMode && prefs.mode == .local && prefs.port == core.port)
+    }
+
+    @Test func connectModeNeverUsesOwnerKeyEvenForSameAccount() async throws {
         let core = try CoreMgmtHarness()
         defer { core.tearDown() }
 
-        // 与核心同一账户：没有 core-credential.json 时退回 local-credential.json，无需配对即可连接。
+        // 与核心同一账户：连接模式也只使用临时凭据。
         let client = CoreMgmtClient(bridge: core.makeBridge(),
                                     credentials: CoreUserCredentialStore(directory: core.authDirectory))
         defer { client.close() }
         client.session.select(mode: .connect, port: core.port)
         #expect(await eventually { client.session.connected })
-        #expect(client.bridge.calls.allSatisfy { $0.keyID == CoreAuthCredential.localKeyID })
+        #expect(client.bridge.calls.compactMap(\.keyID).allSatisfy { $0 == core.auth.loopbackCredential.keyID })
         #expect(core.auth.pairedDevices().isEmpty)
         #expect(client.factoryCalls == 0 && client.spy.calls.isEmpty)
     }
@@ -809,8 +781,6 @@ struct CoreManagementIntegrationTests {
 
         let bDirectory = core.clientDirectory("b")
         let bridgeB = core.makeBridge()
-        _ = try await performPairing(over: bridgeB, port: core.port, code: try core.openPairing(),
-                                     deviceName: "Bob's Mac", into: bDirectory)
         let a = CoreMgmtClient(bridge: core.makeBridge(),
                                credentials: CoreUserCredentialStore(directory: core.authDirectory))
         let b = CoreMgmtClient(bridge: bridgeB, credentials: CoreUserCredentialStore(directory: bDirectory))
@@ -865,39 +835,18 @@ struct CoreManagementIntegrationTests {
         #expect(core.shutdownRequests.values.isEmpty)
     }
 
-    @Test func revokedDeviceIsDisconnectedAndRecoversOnlyAfterRepairing() async throws {
+    @Test func temporaryIdentityRotatesWhenCoreRestarts() throws {
         let core = try CoreMgmtHarness()
         defer { core.tearDown() }
-
-        let bDirectory = core.clientDirectory("b")
-        let bridgeB = core.makeBridge()
-        let first = try await performPairing(over: bridgeB, port: core.port, code: try core.openPairing(),
-                                             deviceName: "Bob's Mac", into: bDirectory)
-        let a = CoreMgmtClient(bridge: core.makeBridge(),
-                               credentials: CoreUserCredentialStore(directory: core.authDirectory))
-        let b = CoreMgmtClient(bridge: bridgeB, credentials: CoreUserCredentialStore(directory: bDirectory))
-        defer { a.close(); b.close() }
-        a.session.select(mode: .local, port: core.port)
-        b.session.select(mode: .connect, port: core.port)
-        #expect(await eventually { a.session.connected && b.session.connected })
-
-        // A 撤销 B：B 的下一次心跳被 401 拒绝 → 断开；之后反复重试也连不上。A 不受影响。
-        try core.auth.revokeDevice(keyID: first.keyID)
-        #expect(await eventually { !b.session.connected })
-        #expect(await eventually { b.session.message.contains("核心拒绝了认证") })
-        let attempts = b.delays.values.count
-        #expect(await eventually { b.delays.values.count >= attempts + 2 })
-        #expect(b.events.connected.count == 1)
-        #expect(a.session.connected)
-
-        // 重新配对：B 读到新凭据后自动恢复；旧 keyID 作废。
-        let second = try await performPairing(over: bridgeB, port: core.port, code: try core.openPairing(),
-                                              deviceName: "Bob's Mac", into: bDirectory)
-        #expect(second.keyID != first.keyID)
-        #expect(await eventually { b.session.connected })
-        #expect(b.events.connected.count == 2)
-        #expect(core.auth.pairedDevices().map(\.keyID) == [second.keyID])
-        #expect(b.factoryCalls == 0 && b.spy.calls.isEmpty)
+        let previous = core.auth.loopbackCredential
+        let next = try CoreAuthService(directory: core.authDirectory)
+        #expect(previous.keyID != next.loopbackCredential.keyID)
+        #expect(previous.secret != next.loopbackCredential.secret)
+        #expect(next.localCredential == core.auth.localCredential)
+        let signed = try CoreAuthSigner(credential: previous).sign(method: "GET", target: CoreAPI.healthPath)
+        #expect(throws: CoreAuthError.self) {
+            _ = try next.authenticate(method: "GET", target: CoreAPI.healthPath, body: .empty, header: { signed.headers[$0] })
+        }
     }
 
     // MARK: SSE · 签名拒绝

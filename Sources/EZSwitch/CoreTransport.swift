@@ -19,6 +19,7 @@ enum CoreAPI {
 
     static let namespace = "/api/v1"
     static let healthPath = "/api/v1/health"
+    static let connectPath = "/api/v1/connect"
     static let versionPath = "/api/v1/version"
     static let eventsPath = "/api/v1/events"
     static let configPath = "/api/v1/config"
@@ -437,6 +438,23 @@ final class CoreTransport: @unchecked Sendable {
     private let lock = NSLock()
     private var slot: Slot = .unconfigured
     private let http: CoreHTTPClient
+
+    func connectCredential(port: Int) async throws -> CoreAuthCredential {
+        guard CorePort.isValid(port), let url = URL(string: "http://127.0.0.1:\(port)\(CoreAPI.connectPath)") else {
+            throw CoreTransportError.invalidResponse("端口无效")
+        }
+        var request = URLRequest(url: url, timeoutInterval: 5)
+        request.httpMethod = "POST"
+        request.setValue("1", forHTTPHeaderField: "X-EZS-Connect")
+        let (data, response) = try await http.send(request)
+        guard response.statusCode == 200, data.count <= 4096,
+              let credential = try? CoreAuthJSON.decode(CoreAuthCredential.self, from: data),
+              credential.keyID != CoreAuthCredential.localKeyID else {
+            throw CoreTransportError.invalidResponse("请确认端口和核心版本支持本机连接")
+        }
+        try credential.validate()
+        return credential
+    }
     private let now: @Sendable () -> Date
     private let requestTimeout: TimeInterval
     private let eventIdleTimeout: TimeInterval
@@ -689,22 +707,25 @@ enum CoreCredentialError: Error, LocalizedError, Equatable, Sendable {
     }
 }
 
-/// 给会话按“模式 + 端口”提供凭据。会话每次（重）连接都重新取，因此核心重装 / 重新配对后无需重启前端。
-///
-/// 配对存储（多核心 / 多 serverID）由 core auth 一侧独立演进：实现本协议即可替换默认的
-/// `CoreUserCredentialStore`，传输与会话无需改动。
 protocol CoreCredentialProviding: Sendable {
     func credential(for mode: CoreMode, port: Int) throws -> CoreAuthCredential
+    func sessionCredential(for mode: CoreMode, port: Int, transport: CoreTransport) async throws -> CoreAuthCredential
 }
 
-/// 默认实现：只读当前用户 Application Support 下的私有目录（`…/EZSwitch/auth`），
-/// 目录必须 0700、属主为当前用户、非符号链接，文件 0600、单一硬链接（由 `CoreAuthPrivateDirectory` 强制）。
-/// 绝不创建、修改、迁移任何文件；其它位置（包括环境变量、其它用户目录）一概不读。
-///
-/// - 本机托管：同账户核心的 `local-credential.json`。
-/// - 连接已有：先取本账户已配对凭据 `core-credential.json`；没有则退回同账户的 `local-credential.json`。
+extension CoreCredentialProviding {
+    func sessionCredential(for mode: CoreMode, port: Int, transport: CoreTransport) async throws -> CoreAuthCredential {
+        try credential(for: mode, port: port)
+    }
+}
+
+/// 仅托管模式可读本账户的私有凭据。连接模式每次从回环端口取得临时凭据，不读写磁盘。
 struct CoreUserCredentialStore: CoreCredentialProviding {
     let directory: URL
+
+    func sessionCredential(for mode: CoreMode, port: Int, transport: CoreTransport) async throws -> CoreAuthCredential {
+        if mode == .connect { return try await transport.connectCredential(port: port) }
+        return try credential(for: .local, port: port)
+    }
 
     init(directory: URL = CoreUserCredentialStore.defaultDirectory()) {
         self.directory = directory
@@ -717,21 +738,10 @@ struct CoreUserCredentialStore: CoreCredentialProviding {
 
     func credential(for mode: CoreMode, port: Int) throws -> CoreAuthCredential {
         do {
-            guard let store = try CoreAuthPrivateDirectory.open(directory) else {
+            guard mode == .local, let store = try CoreAuthPrivateDirectory.open(directory) else {
                 throw CoreCredentialError.missing("认证目录尚不存在")
             }
-            switch mode {
-            case .local:
-                return try Self.local(in: store)
-            case .connect:
-                if let paired = try store.loadCredential(named: CoreAuthPrivateDirectory.clientCredentialName) {
-                    guard paired.keyID != CoreAuthCredential.localKeyID else {
-                        throw CoreCredentialError.invalid("配对凭据不应使用本机密钥标识")
-                    }
-                    return paired
-                }
-                return try Self.local(in: store)
-            }
+            return try Self.local(in: store)
         } catch let error as CoreCredentialError {
             throw error
         } catch let error as CoreAuthError {
