@@ -9,30 +9,17 @@ struct ExtensionsPane: View {
     var onOpenSuppliers: (() -> Void)? = nil
 
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: AppDesign.Space.section) {
-                if BuiltinExtensions.panes.isEmpty {
-                    Text("当前构建没有可用的扩展。")
-                        .foregroundStyle(.secondary)
-                }
-                ForEach(BuiltinExtensions.panes) { entry in
-                    entry.makeView(store) { onOpenSuppliers?() }
-                }
+        PanePage(title: "扩展", subtitle: "启用和管理可选功能") {
+            if BuiltinExtensions.panes.isEmpty {
+                AppPageState(
+                    title: "暂无可用扩展",
+                    detail: "当前构建没有可用的扩展。",
+                    symbol: "puzzlepiece.extension"
+                )
             }
-            .frame(maxWidth: 760)
-            .frame(maxWidth: .infinity)
-            .padding(.horizontal, AppDesign.Space.page)
-            .padding(.bottom, AppDesign.Space.page)
-        }
-        .background(AppDesign.canvas)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            AppPageHeader(title: "扩展", subtitle: "启用和管理可选功能")
-                .frame(maxWidth: 760, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, AppDesign.Space.page)
-                .padding(.top, AppDesign.Space.page)
-                .padding(.bottom, AppDesign.Space.section)
-                .background(AppDesign.canvas)
+            ForEach(BuiltinExtensions.panes) { entry in
+                entry.makeView(store) { onOpenSuppliers?() }
+            }
         }
     }
 }

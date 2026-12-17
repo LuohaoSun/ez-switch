@@ -190,60 +190,116 @@ struct GeneralPane: View {
     }
 
     var body: some View {
-        Form {
-            Section("核心") {
-                CoreSettingsCard(
-                    endpointURL: endpointURL,
-                    appVersion: appVersion,
-                    legacyPort: store.config.port
-                )
-                if core.mode == .local, let error = store.serverError {
-                    Text(error).font(.callout).foregroundStyle(AppDesign.danger).textSelection(.enabled)
-                }
+        PanePage(title: "通用", subtitle: "核心、接入工具与启动设置") {
+            corePanel
+            harnessPanel
+            startupPanel
+            appPanel
+            notificationPanel
+            configPanel
+        }
+        .onAppear {
+            refreshLoginItemState()
+            Task { await notifications.refreshAuthorization() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refreshLoginItemState()
+            Task { await notifications.refreshAuthorization() }
+        }
+    }
+
+    // MARK: 核心
+
+    private var corePanel: some View {
+        PaneGroup("核心", footer: CoreSettingsCard.accessNote) {
+            CoreSettingsCard(
+                endpointURL: endpointURL,
+                appVersion: appVersion,
+                legacyPort: store.config.port
+            )
+            if core.mode == .local, let error = store.serverError {
+                PaneDivider()
+                PaneNote(text: error, tone: .danger)
+                    .panePadding()
             }
-            Section("接入工具") {
+        }
+    }
+
+    // MARK: 接入工具
+
+    private var harnessPanel: some View {
+        PaneGroup("接入工具") {
+            PaneRow("工具", symbol: "wrench.and.screwdriver") {
                 Picker("工具", selection: $draft.harness) {
                     ForEach(HarnessTarget.allCases) { harness in
                         Text(harness.displayName).tag(harness)
                     }
                 }
-                if core.mode == .local && compatibleFakes.isEmpty {
-                    Text(store.config.fakes.isEmpty ? "请先在“供应商与路由”页添加本机模型 ID。" : "请先绑定支持所选工具协议的上游，并检查凭据。")
-                        .foregroundStyle(AppDesign.warning)
-                } else {
-                    Text(promptText)
-                        .font(.system(.callout, design: .monospaced))
-                        .textSelection(.enabled)
-                        .padding(AppDesign.Space.card)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
-                    HStack {
-                        Text(core.mode == .connect
-                             ? "模型 ID 以所连核心为准，请把提示词中的 <model-id> 换成核心里已配置的模型 ID。"
-                             : "将提示词交给 \(draft.harness.displayName) 完成接入。")
-                            .font(.caption).foregroundStyle(.secondary)
-                        Spacer()
-                        Button { copyText(promptText) } label: {
-                            Label("复制提示词", systemImage: "doc.on.doc")
-                        }
-                    }
-                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
             }
-            Section("启动") {
+            PaneDivider()
+            if core.mode == .local && compatibleFakes.isEmpty {
+                PaneNote(
+                    text: store.config.fakes.isEmpty
+                        ? "请先在“供应商与路由”页添加本机模型 ID。"
+                        : "请先绑定支持所选工具协议的上游，并检查凭据。",
+                    tone: .warning
+                )
+                .panePadding()
+            } else {
+                promptBlock
+            }
+        }
+    }
+
+    private var promptBlock: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text(promptText)
+                .font(.system(.callout, design: .monospaced))
+                .lineSpacing(2)
+                .textSelection(.enabled)
+                .padding(12)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(
+                    PanePalette.well,
+                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
+                )
+            HStack(alignment: .center, spacing: 12) {
+                Text(core.mode == .connect
+                     ? "模型 ID 以所连核心为准，请把提示词中的 <model-id> 换成核心里已配置的模型 ID。"
+                     : "将提示词交给 \(draft.harness.displayName) 完成接入。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer(minLength: 8)
+                Button { copyText(promptText) } label: {
+                    Label("复制提示词", systemImage: "doc.on.doc")
+                }
+                .buttonStyle(.borderedProminent)
+            }
+        }
+        .panePadding(vertical: 14)
+    }
+
+    // MARK: 启动
+
+    private var startupPanel: some View {
+        PaneGroup("启动") {
+            PaneRow("登录时启动", symbol: "power") {
                 Toggle("登录时启动", isOn: Binding(
                     get: { loginItem.isEnabled },
                     set: { setLoginItemEnabled($0) }
                 ))
-                if let error = loginItem.errorMessage {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
-                        Image(systemName: "exclamationmark.triangle.fill")
-                        Text(error)
-                            .textSelection(.enabled)
-                    }
-                    .font(.caption)
-                    .foregroundStyle(AppDesign.danger)
-
-                    HStack {
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+            if let error = loginItem.errorMessage {
+                PaneDivider()
+                VStack(alignment: .leading, spacing: 10) {
+                    PaneNote(text: error, tone: .danger)
+                    HStack(spacing: 8) {
                         if let retryEnabled = loginItem.retryEnabled {
                             Button("重试") { setLoginItemEnabled(retryEnabled) }
                         }
@@ -253,51 +309,60 @@ struct GeneralPane: View {
                     }
                     .controlSize(.small)
                 }
+                .panePadding()
             }
-            Section("应用") {
+        }
+    }
+
+    // MARK: 应用与更新
+
+    private var appPanel: some View {
+        PaneGroup("应用") {
+            PaneRow("自动检查更新", symbol: "arrow.triangle.2.circlepath") {
                 Toggle("自动检查更新", isOn: Binding(
                     get: { updater.automaticallyChecksForUpdates },
                     set: { updater.setAutomaticallyChecksForUpdates($0) }
                 ))
-                updateContent
+                .labelsHidden()
+                .toggleStyle(.switch)
             }
-            Section("通知") {
+            PaneDivider()
+            updateRow
+            if case .available(let release) = updater.state {
+                PaneDivider()
+                availableReleaseView(release)
+            }
+        }
+    }
+
+    // MARK: 通知
+
+    private var notificationPanel: some View {
+        PaneGroup("通知") {
+            PaneRow(
+                "自动切换通知",
+                detail: notificationStatusText,
+                detailColor: notificationStatusIsWarning ? AppDesign.warning : Color.secondary,
+                symbol: "bell"
+            ) {
                 Toggle("自动切换通知", isOn: Binding(
                     get: { notifications.isEnabled },
                     set: { notifications.setEnabled($0) }
                 ))
-                Text(notificationStatusText)
-                    .font(.caption).foregroundStyle(.secondary)
-                if notifications.authorization == .denied {
+                .labelsHidden()
+                .toggleStyle(.switch)
+            }
+            if notifications.authorization == .denied {
+                PaneDivider()
+                PaneRow("系统通知权限") {
                     Button("打开通知设置") { openNotificationSettings() }
                 }
-                if let error = notifications.deliveryError {
-                    Text(error).font(.caption).foregroundStyle(AppDesign.danger).textSelection(.enabled)
-                }
             }
-            Section("配置文件") {
-                Text(store.configURL.path).font(.system(.caption, design: .monospaced)).textSelection(.enabled)
-                Button("在 Finder 中显示") { NSWorkspace.shared.activateFileViewerSelecting([store.configURL]) }
+            if let error = notifications.deliveryError {
+                PaneDivider()
+                PaneNote(text: error, tone: .danger)
+                    .panePadding()
             }
-        }
-        .formStyle(.grouped)
-        .scrollContentBackground(.hidden)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            AppPageHeader(title: "通用", subtitle: "核心、接入工具与启动设置")
-                .padding(.horizontal, AppDesign.Space.page)
-                .padding(.top, AppDesign.Space.page)
-                .padding(.bottom, AppDesign.Space.section)
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .background(AppDesign.canvas)
-        }
-        .background(AppDesign.canvas)
-        .onAppear {
-            refreshLoginItemState()
-            Task { await notifications.refreshAuthorization() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshLoginItemState()
-            Task { await notifications.refreshAuthorization() }
         }
     }
 
@@ -313,10 +378,43 @@ struct GeneralPane: View {
         }
     }
 
+    private var notificationStatusIsWarning: Bool {
+        notifications.isEnabled && notifications.authorization == .denied
+    }
+
     private func openNotificationSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else { return }
         NSWorkspace.shared.open(url)
     }
+
+    // MARK: 配置文件
+
+    private var configPanel: some View {
+        PaneGroup("配置文件") {
+            HStack(alignment: .center, spacing: 12) {
+                Text(store.configURL.path)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 8)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(
+                        PanePalette.well,
+                        in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous)
+                    )
+                Button {
+                    NSWorkspace.shared.activateFileViewerSelecting([store.configURL])
+                } label: {
+                    Label("在 Finder 中显示", systemImage: "folder")
+                }
+            }
+            .panePadding(vertical: 14)
+        }
+    }
+
+    // MARK: 登录项
 
     private func setLoginItemEnabled(_ enabled: Bool) {
         let before = SMAppService.mainApp.status
@@ -375,22 +473,48 @@ struct GeneralPane: View {
         loginItem.retryEnabled = nil
     }
 
-    @ViewBuilder
-    private var updateContent: some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            updateStatus
-            Spacer(minLength: 8)
-            Button {
-                Task { await updater.check() }
-            } label: {
-                Label("检查更新", systemImage: "arrow.clockwise")
-            }
-            .disabled(updateBusy)
-            .help("检查是否有新版本")
+    // MARK: 更新状态
+
+    /// 更新行的展示数据：图标、标题、弱化说明与语义色，让每个状态一眼可辨。
+    private struct UpdateLine {
+        enum Icon {
+            case busy
+            case symbol(String, Color)
         }
 
-        if case .available(let release) = updater.state {
-            availableReleaseView(release)
+        let icon: Icon
+        let title: String
+        let detail: String?
+        let titleColor: Color
+        var emphasized = false
+    }
+
+    private var updateLine: UpdateLine {
+        let current = "当前版本 \(appVersion)"
+        switch updater.state {
+        case .idle:
+            return UpdateLine(icon: .symbol("circle.dashed", Color.secondary),
+                              title: "尚未检查更新", detail: current, titleColor: Color.primary)
+        case .checking:
+            return UpdateLine(icon: .busy, title: "正在检查更新…", detail: current, titleColor: Color.primary)
+        case .upToDate:
+            return UpdateLine(icon: .symbol("checkmark.circle.fill", AppDesign.success),
+                              title: "当前已是最新版本", detail: current, titleColor: Color.primary)
+        case .available(let release):
+            return UpdateLine(icon: .symbol("arrow.down.circle.fill", PanePalette.cobalt),
+                              title: "发现新版本 \(release.version)", detail: current,
+                              titleColor: PanePalette.cobalt, emphasized: true)
+        case .downloading:
+            return UpdateLine(icon: .busy, title: "正在下载 DMG…", detail: nil, titleColor: Color.primary)
+        case .verifying:
+            return UpdateLine(icon: .busy, title: "正在校验 SHA-256…", detail: nil, titleColor: Color.primary)
+        case .ready(let fileName):
+            return UpdateLine(icon: .symbol("checkmark.circle.fill", AppDesign.success),
+                              title: "已打开 \(fileName)，请拖入 Applications 完成更新。",
+                              detail: nil, titleColor: Color.primary)
+        case .failed(let message):
+            return UpdateLine(icon: .symbol("exclamationmark.triangle.fill", AppDesign.danger),
+                              title: message, detail: nil, titleColor: AppDesign.danger)
         }
     }
 
@@ -401,64 +525,76 @@ struct GeneralPane: View {
         }
     }
 
-    @ViewBuilder
-    private var updateStatus: some View {
-        switch updater.state {
-        case .idle:
-            Text("尚未检查更新").foregroundStyle(.secondary)
-        case .checking:
-            busyStatus("正在检查更新…")
-        case .upToDate:
-            Label("当前已是最新版本", systemImage: "checkmark.circle")
-                .foregroundStyle(.secondary)
-        case .available(let release):
-            Label("发现新版本 \(release.version)", systemImage: "arrow.down.circle")
-                .font(.headline)
-        case .downloading:
-            busyStatus("正在下载 DMG…")
-        case .verifying:
-            busyStatus("正在校验 SHA-256…")
-        case .ready(let fileName):
-            Label("已打开 \(fileName)，请拖入 Applications 完成更新。", systemImage: "checkmark.circle")
-                .foregroundStyle(.secondary)
-        case .failed(let message):
-            Label {
-                Text(message)
-            } icon: {
-                Image(systemName: "exclamationmark.triangle.fill")
+    private var updateRow: some View {
+        let line = updateLine
+        return HStack(alignment: .center, spacing: PaneMetrics.symbolSpacing) {
+            Group {
+                switch line.icon {
+                case .busy:
+                    ProgressView().controlSize(.small)
+                case .symbol(let name, let color):
+                    Image(systemName: name)
+                        .font(.system(size: 15, weight: .regular))
+                        .foregroundStyle(color)
+                }
             }
-            .foregroundStyle(AppDesign.danger)
-            .textSelection(.enabled)
+            .frame(width: PaneMetrics.symbolWidth)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(line.title)
+                    .fontWeight(line.emphasized ? .semibold : .regular)
+                    .foregroundStyle(line.titleColor)
+                    .textSelection(.enabled)
+                    .fixedSize(horizontal: false, vertical: true)
+                if let detail = line.detail {
+                    Text(detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            Spacer(minLength: 12)
+            Button {
+                Task { await updater.check() }
+            } label: {
+                Label("检查更新", systemImage: "arrow.clockwise")
+            }
+            .disabled(updateBusy)
+            .help("检查是否有新版本")
         }
-    }
-
-    private func busyStatus(_ text: String) -> some View {
-        HStack(spacing: 8) {
-            ProgressView().controlSize(.small)
-            Text(text)
-        }
+        .padding(.horizontal, PaneMetrics.rowInset)
+        .padding(.vertical, 8)
+        .frame(maxWidth: .infinity, minHeight: PaneMetrics.rowMinHeight, alignment: .leading)
     }
 
     private func availableReleaseView(_ release: UpdateRelease) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 12) {
             if let body = release.body, !body.isEmpty {
                 ScrollView {
                     Text(body)
                         .font(.caption)
                         .textSelection(.enabled)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(12)
                 }
                 .frame(maxHeight: 140)
+                .background(
+                    PanePalette.well,
+                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
+                )
             }
-            HStack {
+            HStack(spacing: 12) {
                 Link("查看 Release", destination: release.htmlURL)
+                Spacer(minLength: 8)
                 Button {
                     Task { await updater.downloadAndOpen(release) }
                 } label: {
                     Label("下载并打开 DMG", systemImage: "arrow.down.doc")
                 }
+                .buttonStyle(.borderedProminent)
                 .disabled(updateBusy)
             }
         }
+        .panePadding(vertical: 14)
     }
 }

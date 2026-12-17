@@ -14,37 +14,49 @@ struct CoreWaitingView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            header
-            Form {
-                Section("运行模式") {
+        ScrollView {
+            VStack(spacing: PaneMetrics.groupSpacing) {
+                header
+                PaneGroup("运行模式") {
                     CoreModeEditor(draft: draft, onSubmit: applyDraft)
                     if draft.canApply(to: preferences) {
+                        PaneDivider()
                         HStack {
-                            Spacer()
+                            Spacer(minLength: 0)
                             Button(draft.mode == .local ? "应用并启动" : "应用并连接", action: applyDraft)
+                                .buttonStyle(.borderedProminent)
                                 .disabled(session.busy || draft.validPort == nil)
                         }
+                        .panePadding()
                     }
                 }
-                Section {
+                PaneGroup {
+                    HStack(spacing: 0) {
+                        PaneValueCell(title: "应用版本", value: CoreVersionText.app())
+                        Divider().frame(height: 28)
+                        PaneValueCell(title: "核心版本", value: CoreVersionText.core(session.version))
+                    }
+                    .padding(.vertical, 12)
+                    PaneDivider()
                     HStack {
                         Button { session.retry() } label: {
                             Label("手动重连", systemImage: "arrow.clockwise")
                         }
                         .disabled(session.busy)
-                        Spacer()
-                        Text("应用 \(CoreVersionText.app()) · 核心 \(CoreVersionText.core(session.version))")
-                            .font(.caption).foregroundStyle(.secondary)
+                        Spacer(minLength: 0)
                     }
+                    .panePadding()
                 }
             }
-            .formStyle(.grouped)
-            .scrollContentBackground(.hidden)
+            .frame(maxWidth: 520)
+            .frame(maxWidth: .infinity)
+            .padding(.horizontal, AppDesign.Space.page)
+            .padding(.top, AppDesign.Space.page * 2)
+            .padding(.bottom, AppDesign.Space.page)
         }
-        .frame(maxWidth: 560)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppDesign.canvas)
+        .background(PanePalette.canvas)
+        .tint(PanePalette.cobalt)
         .onChange(of: preferences.mode) { mode in draft.mode = mode }
         .onChange(of: preferences.port) { port in draft.portText = String(port) }
     }
@@ -52,34 +64,22 @@ struct CoreWaitingView: View {
     // MARK: 头部
 
     private var header: some View {
-        VStack(spacing: 10) {
-            Group {
-                switch status.tone {
-                case .working:
-                    ProgressView().controlSize(.large)
-                case .connected:
-                    Image(systemName: "checkmark.circle.fill")
-                        .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(AppDesign.success)
-                case .offline:
-                    Image(systemName: "network.slash")
-                        .font(.system(size: 34, weight: .light))
-                        .foregroundStyle(AppDesign.warning)
+        VStack(spacing: 14) {
+            CoreStatusGlyph(tone: status.tone, size: 56)
+            VStack(spacing: 5) {
+                Text(status.title).font(.title3.weight(.semibold))
+                if let detail = status.detail {
+                    Text(detail)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .multilineTextAlignment(.center)
+                        .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
-            .frame(height: 40)
-            Text(status.title).font(.title3.weight(.semibold))
-            if let detail = status.detail {
-                Text(detail)
-                    .font(.callout).foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .textSelection(.enabled)
-            }
         }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, AppDesign.Space.page * 2)
-        .padding(.bottom, AppDesign.Space.section)
         .frame(maxWidth: .infinity)
+        .padding(.bottom, 4)
     }
 
     private func applyDraft() {

@@ -60,7 +60,16 @@ python3 Scripts/check-ui-style.py
 - 展开/折叠走 `CollapsibleBody`，导航切换在 Reduce Motion 下用 `AnyTransition.identity`。
 - 悬停反馈允许 0.12s 底色过渡，但不得改变行高、列宽或内容位置。
 
-## 7. 隔离预览
+## 7. 通用 / 扩展 / 离线等待页（`PaneStyle.swift`）
+
+这三页用独立的冷灰画布与钴蓝强调，不改 `AppDesign`：
+
+- `PanePalette` 只补 `AppDesign` 没有的三个色值（`canvas` 冷灰 / 石墨、`cobalt` 钴蓝、`well` 凹槽），同样成对声明浅 / 深值；分组表面、描边、语义色仍取 `AppDesign` 与 `ezsCardSurface`。
+- 版式组件：`PanePage`（标题 + 居中单列）、`PaneGroup`（小标题 + 分组卡 + 脚注）、`PaneRow`、`PaneDivider`（原生 `Divider`）、`PaneValueCell`（版本 / 计数）、`PaneNote`（警告 / 错误提示条）、`PaneSymbolTile`（语义色 10% 图标底座）。
+- 辅助说明用 caption + `.secondary`，不用 `.tertiary` 写句子；状态靠图标形状 + 语义色（成功 / 警告 / 危险），钴蓝只给主操作、开关、可用更新与启用的扩展图标。
+- 将来若这套色值推广到其他页面，应迁入 `AppDesign` 并删除 `PanePalette`。
+
+## 8. 隔离预览
 
 - GUI 验收一律使用独立 app bundle、独立 `EZSWITCH_CONFIG` 与数据库、非 8788 端口（例如 19007），不覆盖也不重启 `/Applications/EZSwitch.app`。
 - 验收结束后清理隔离进程、bundle 与 LaunchServices 注册。

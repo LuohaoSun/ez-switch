@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 
 /// 扩展页统一卡片：标题折叠按钮与启用开关分开，避免点击开关触发折叠。
+///
+/// 图标底座随启用状态变化：启用为钴蓝，停用为中性灰；标题旁的圆点与文字再给出明确的“已启用 / 未启用”。
 struct ExtensionCard<Content: View>: View {
     let title: String
     let systemImage: String
@@ -26,7 +28,7 @@ struct ExtensionCard<Content: View>: View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if state.expanded {
-                Divider()
+                PaneDivider()
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, AppDesign.Space.card)
@@ -34,7 +36,7 @@ struct ExtensionCard<Content: View>: View {
             }
         }
         .ezsCardSurface(cornerRadius: AppDesign.Radius.card)
-        .tint(AppDesign.brand)
+        .tint(PanePalette.cobalt)
         .onChange(of: isEnabled) { enabled in
             withAnimation(expandAnimation) { state.expanded = enabled }
         }
@@ -43,19 +45,23 @@ struct ExtensionCard<Content: View>: View {
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             Button(action: toggleExpanded) {
-                HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .center, spacing: 12) {
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(state.expanded ? 90 : 0))
+                        .frame(width: 10)
                         .accessibilityHidden(true)
-                    Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(AppDesign.brand)
-                        .frame(width: 22)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(title).font(.headline)
+                    PaneSymbolTile(
+                        systemName: systemImage,
+                        tint: isEnabled ? PanePalette.cobalt : Color.secondary,
+                        size: 34
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
+                        HStack(alignment: .center, spacing: 8) {
+                            Text(title).font(.headline)
+                            ExtensionStateLabel(isEnabled: isEnabled)
+                        }
                         Text(summary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
@@ -98,6 +104,23 @@ struct ExtensionCard<Content: View>: View {
 
     private func toggleExpanded() {
         withAnimation(expandAnimation) { state.expanded.toggle() }
+    }
+}
+
+/// 标题旁的启用状态：6pt 语义色圆点 + 弱化文字。
+private struct ExtensionStateLabel: View {
+    let isEnabled: Bool
+
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle()
+                .fill(isEnabled ? AppDesign.success : Color.secondary.opacity(0.45))
+                .frame(width: 6, height: 6)
+            Text(isEnabled ? "已启用" : "未启用")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+        }
+        .accessibilityElement(children: .combine)
     }
 }
 

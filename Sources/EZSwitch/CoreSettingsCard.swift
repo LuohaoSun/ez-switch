@@ -1,26 +1,86 @@
 import SwiftUI
 
-/// 模式与端口编辑：设置卡片与等待页共用。
+/// 核心状态图标：语义色 10% 底座 + 同色符号；进行中显示原生进度圈。
+/// 设置卡片与离线等待页共用，状态只靠图标形状与语义色表达。
+struct CoreStatusGlyph: View {
+    let tone: CoreStatusPresentation.Tone
+    var size: CGFloat = 40
+
+    private var color: Color {
+        switch tone {
+        case .connected: return AppDesign.success
+        case .working: return Color.secondary
+        case .offline: return AppDesign.warning
+        }
+    }
+
+    var body: some View {
+        ZStack {
+            switch tone {
+            case .working:
+                ProgressView().controlSize(size >= 52 ? .regular : .small)
+            case .connected:
+                Image(systemName: "checkmark.circle.fill")
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(color)
+            case .offline:
+                Image(systemName: "network.slash")
+                    .font(.system(size: size * 0.42, weight: .medium))
+                    .foregroundStyle(color)
+            }
+        }
+        .frame(width: size, height: size)
+        .background(
+            color.opacity(0.10),
+            in: RoundedRectangle(cornerRadius: size >= 52 ? AppDesign.Radius.card : AppDesign.Radius.inset,
+                                 style: .continuous)
+        )
+        .accessibilityHidden(true)
+    }
+}
+
+/// 模式与端口编辑：设置卡片与等待页共用，放进 `PaneGroup` 使用。
 struct CoreModeEditor: View {
     @ObservedObject var draft: CoreSettingsDraft
     var onSubmit: () -> Void = {}
 
     var body: some View {
-        Group {
-            Picker("运行模式", selection: $draft.mode) {
-                ForEach(CoreMode.allCases) { mode in
-                    Text(mode.displayName).tag(mode)
+        VStack(alignment: .leading, spacing: 0) {
+            PaneRow("运行模式", symbol: "slider.horizontal.3") {
+                Picker("运行模式", selection: $draft.mode) {
+                    ForEach(CoreMode.allCases) { mode in
+                        Text(mode.displayName).tag(mode)
+                    }
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .fixedSize()
             }
-            .pickerStyle(.segmented)
             Text(draft.mode.summary)
-                .font(.caption).foregroundStyle(.secondary)
-            TextField("核心端口", text: $draft.portText)
-                .font(.system(.body, design: .monospaced))
-                .onSubmit(onSubmit)
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+                .padding(.leading, PaneMetrics.rowInset + PaneMetrics.symbolIndent)
+                .padding(.trailing, PaneMetrics.rowInset)
+                .padding(.bottom, 12)
+            PaneDivider()
+            PaneRow("核心端口", symbol: "network") {
+                TextField("核心端口", text: $draft.portText,
+                          prompt: Text(verbatim: String(CorePort.defaultValue)))
+                    .labelsHidden()
+                    .textFieldStyle(.roundedBorder)
+                    .font(.system(.body, design: .monospaced))
+                    .multilineTextAlignment(.trailing)
+                    .frame(width: 96)
+                    .onSubmit(onSubmit)
+            }
             if draft.validPort == nil {
                 Text("请输入 1–65535 之间的整数端口。")
-                    .font(.caption).foregroundStyle(AppDesign.danger)
+                    .font(.caption)
+                    .foregroundStyle(AppDesign.danger)
+                    .padding(.leading, PaneMetrics.rowInset + PaneMetrics.symbolIndent)
+                    .padding(.trailing, PaneMetrics.rowInset)
+                    .padding(.bottom, 10)
             }
         }
     }
@@ -42,8 +102,11 @@ enum CoreSettingsCommands {
     }
 }
 
-/// 通用设置里的“核心”卡片内容，放进 `Section("核心") { … }` 使用。
+/// 通用设置里的“核心”卡片内容，放进 `PaneGroup("核心") { … }` 使用。
 struct CoreSettingsCard: View {
+    /// 卡片下方的脚注，由放置分组的页面传给 `PaneGroup(footer:)`。
+    static let accessNote = "这台 Mac 上的其他账户和本机程序可连接核心，管理配置和用量。只有托管账户能停止或重启核心。"
+
     /// 接入工具使用、可复制的核心地址。
     let endpointURL: String
     let appVersion: String
@@ -68,39 +131,32 @@ struct CoreSettingsCard: View {
     }
 
     var body: some View {
-        // 生命周期修饰符只挂在单个行上，避免 Group 把它们复制到每个子视图。
-        statusRow
-            .onAppear {
-                preferences.adoptLegacyPort(legacyPort)
-                draft.load(from: preferences)
+        // 生命周期修饰符只挂在这一个容器上，不会被复制到各行。
+        VStack(alignment: .leading, spacing: 0) {
+            statusRow
+            PaneDivider()
+            versionRow
+            PaneDivider()
+            CoreModeEditor(draft: draft, onSubmit: { request(.apply) })
+            if draft.canApply(to: preferences) {
+                applyRow
             }
-            .onChange(of: preferences.mode) { mode in draft.mode = mode }
-            .onChange(of: preferences.port) { port in draft.portText = String(port) }
-        LabeledContent("应用版本", value: appVersion)
-        LabeledContent("核心版本", value: CoreVersionText.core(session.version))
-        if session.connected {
-            LabeledContent("进行中的请求", value: String(session.activeCount))
+            PaneDivider()
+            actionRow
         }
-        CoreModeEditor(draft: draft, onSubmit: { request(.apply) })
-        if draft.canApply(to: preferences) {
-            applyRow
+        .onAppear {
+            preferences.adoptLegacyPort(legacyPort)
+            draft.load(from: preferences)
         }
-        actionRow
-        Text("这台 Mac 上的其他账户和本机程序可连接核心，管理配置和用量。只有托管账户能停止或重启核心。")
-            .font(.caption).foregroundStyle(.secondary)
+        .onChange(of: preferences.mode) { mode in draft.mode = mode }
+        .onChange(of: preferences.port) { port in draft.portText = String(port) }
     }
 
     // MARK: 状态
 
     private var statusRow: some View {
-        HStack(spacing: 12) {
-            statusIcon
-                .frame(width: 40, height: 40)
-                .background(
-                    statusColor.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
-                )
-                .accessibilityHidden(true)
+        HStack(spacing: 14) {
+            CoreStatusGlyph(tone: status.tone, size: 40)
             VStack(alignment: .leading, spacing: 5) {
                 Text(status.title).font(.headline)
                 Text(endpointURL)
@@ -110,7 +166,7 @@ struct CoreSettingsCard: View {
                     .padding(.horizontal, 7)
                     .padding(.vertical, 3)
                     .background(
-                        AppDesign.inset,
+                        PanePalette.well,
                         in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous)
                     )
                 if let detail = status.detail {
@@ -118,56 +174,57 @@ struct CoreSettingsCard: View {
                         .font(.caption)
                         .foregroundStyle(status.tone == .offline ? AppDesign.warning : Color.secondary)
                         .textSelection(.enabled)
+                        .fixedSize(horizontal: false, vertical: true)
                 }
             }
             Spacer(minLength: 12)
             Button { copyText(endpointURL) } label: {
                 Label("复制地址", systemImage: "doc.on.doc")
             }
+            .help("复制核心地址")
         }
+        .panePadding(vertical: 14)
     }
 
-    @ViewBuilder
-    private var statusIcon: some View {
-        switch status.tone {
-        case .working:
-            ProgressView().controlSize(.small)
-        case .connected:
-            Image(systemName: "checkmark.circle.fill")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(statusColor)
-        case .offline:
-            Image(systemName: "network.slash")
-                .font(.system(size: 17, weight: .medium))
-                .foregroundStyle(statusColor)
+    /// 应用版本、核心版本与（连接后的）进行中请求并排，数值等宽、未知值变灰。
+    private var versionRow: some View {
+        HStack(spacing: 0) {
+            PaneValueCell(title: "应用版本", value: appVersion)
+            Divider().frame(height: 28)
+            PaneValueCell(title: "核心版本", value: CoreVersionText.core(session.version))
+            if session.connected {
+                Divider().frame(height: 28)
+                PaneValueCell(title: "进行中的请求", value: String(session.activeCount))
+            }
         }
-    }
-
-    private var statusColor: Color {
-        switch status.tone {
-        case .connected: return AppDesign.success
-        case .working: return Color.secondary
-        case .offline: return AppDesign.warning
-        }
+        .padding(.vertical, 12)
     }
 
     // MARK: 应用 / 操作
 
     private var applyRow: some View {
-        HStack {
+        HStack(spacing: 10) {
+            Image(systemName: "exclamationmark.circle.fill")
+                .foregroundStyle(AppDesign.warning)
+                .accessibilityHidden(true)
             Text(preferences.hasChosenMode ? "模式或端口已修改，尚未生效。" : "尚未确认运行模式，请确认后应用。")
-                .font(.caption).foregroundStyle(AppDesign.warning)
-            Spacer()
+                .font(.caption)
+                .foregroundStyle(AppDesign.warning)
+                .fixedSize(horizontal: false, vertical: true)
+            Spacer(minLength: 8)
             if preferences.hasChosenMode {
                 Button("还原") { draft.load(from: preferences) }
             }
             Button(CoreSettingsAction.apply.title) { request(.apply) }
+                .buttonStyle(.borderedProminent)
                 .disabled(session.busy || draft.validPort == nil)
         }
+        .panePadding(vertical: 10)
+        .background(AppDesign.warning.opacity(0.06))
     }
 
     private var actionRow: some View {
-        HStack {
+        HStack(spacing: 10) {
             ForEach(CoreSettingsPolicy.actions(for: preferences.mode), id: \.self) { action in
                 Button(role: action == .stop ? .destructive : nil) {
                     request(action)
@@ -178,8 +235,9 @@ struct CoreSettingsCard: View {
             if session.busy {
                 ProgressView().controlSize(.small)
             }
-            Spacer()
+            Spacer(minLength: 0)
         }
+        .panePadding(vertical: 12)
         .disabled(session.busy)
         .confirmationDialog(
             pendingAction?.confirmationTitle ?? "",
