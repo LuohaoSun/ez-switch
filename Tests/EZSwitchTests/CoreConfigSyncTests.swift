@@ -74,7 +74,7 @@ private func makeSecretConfig() -> AppConfig {
         "connectorSources": .array([]),
         "address": .string("http://\(Secrets.proxyUser):\(Secrets.proxyPass)@127.0.0.1:7890"),
         "password": .string(Secrets.proxyPassword),
-    ]), for: "outboundProxy")
+    ]), for: "testExtensionSettings")
     extensions.setExtensionValue(.object([
         "enabled": .bool(true),
         "apiToken": .string(Secrets.tpsToken),
@@ -441,7 +441,7 @@ struct CoreConfigSyncTests {
         #expect(beta.extraHeaders == ["Authorization": placeholder])
         #expect(beta.apiEndpoints.chat.baseURL == "https://api.beta.example/v1")
 
-        let proxy = try #require(snapshot.config.extensions.extensionValue(for: "outboundProxy")?.objectValue)
+        let proxy = try #require(snapshot.config.extensions.extensionValue(for: "testExtensionSettings")?.objectValue)
         #expect(proxy["enabled"] == .bool(true))
         #expect(proxy["providerNames"] == .array([.string("Alpha")]))
         #expect(proxy["address"] == .string("http://__redacted__@127.0.0.1:7890"))
@@ -699,9 +699,9 @@ struct CoreConfigSyncTests {
             tps["apiToken"] = .string(token)
             tps["refreshToken"] = .string(refresh)
             config.extensions.setExtensionValue(.object(tps), for: "tps")
-            var proxy = config.extensions.extensionValue(for: "outboundProxy")?.objectValue ?? [:]
+            var proxy = config.extensions.extensionValue(for: "testExtensionSettings")?.objectValue ?? [:]
             proxy["password"] = .string(password)
-            config.extensions.setExtensionValue(.object(proxy), for: "outboundProxy")
+            config.extensions.setExtensionValue(.object(proxy), for: "testExtensionSettings")
         })
 
         let tps = try #require(core.store.config.extensions.extensionValue(for: "tps")?.objectValue)
@@ -712,9 +712,9 @@ struct CoreConfigSyncTests {
         #expect(tps["numericToken"] == oldTPS?["numericToken"])
         #expect(tps["nested"] == oldTPS?["nested"])
         #expect(tps["webhook"] == oldTPS?["webhook"])
-        let proxy = try #require(core.store.config.extensions.extensionValue(for: "outboundProxy")?.objectValue)
+        let proxy = try #require(core.store.config.extensions.extensionValue(for: "testExtensionSettings")?.objectValue)
         #expect(proxy["password"] == .string(password))
-        #expect(proxy["address"] == before.extensions.extensionValue(for: "outboundProxy")?.objectValue?["address"])
+        #expect(proxy["address"] == before.extensions.extensionValue(for: "testExtensionSettings")?.objectValue?["address"])
         #expect(leaks(in: try encoded(response), Secrets.all + [token, refresh, password]).isEmpty)
     }
 
