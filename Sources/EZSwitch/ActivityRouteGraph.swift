@@ -10,7 +10,7 @@ import AppKit
 /// 请求节点第二行显示 `#短ID · 当前状态 · 耗时`（快照真实字段，窄宽度截断时由 tooltip / 辅助功能补全）。
 ///
 /// 视觉语言：节点是浅色 / 石墨小卡片，左缘识别色条与连线同色，右上角状态点表达当前阶段
-/// （等待首字琥珀、生成中青绿、停顿紫、失败玫瑰）；连线在途时加一层淡晕，等待首字时用虚线，
+/// （等待首字与停顿 `warning`、生成中 `success`、失败 `danger`）；连线在途时加一层淡晕，等待首字时用虚线，
 /// 驻留的终态请求变细变淡。所有状态都由快照字段静态推导，没有持续动画，每秒刷新只重绘 Canvas。
 struct ActivityRouteGraph: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -154,7 +154,7 @@ struct ActivityRouteGraph: View {
         .opacity(related ? 1 : 0.3)
         .help("请求 #\(row.shortID) · \(row.routeName) · \(row.graphStatusText) · 耗时 \(row.durationText) · 点击高亮该请求，再次点击取消高亮")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("请求 #\(row.shortID)，路由 \(row.routeName)，协议 \(row.protocolKind.badgeTitle)")
+        .accessibilityLabel("请求 #\(row.shortID)，路由 ID \(row.routeName)，协议 \(row.protocolKind.badgeTitle)")
         .accessibilityValue("\(row.graphStatusText)，耗时 \(row.durationText)，\(selected ? "已高亮" : "未高亮")")
         .accessibilityHint("点击高亮该请求，再次点击取消高亮")
         .accessibilityAddTraits(selected ? [.isSelected] : [])
@@ -219,7 +219,7 @@ struct ActivityRouteGraph: View {
             .padding(.vertical, 4)
             .frame(width: layout.midWidth, height: layout.midHeight)
             .background {
-                // 中枢节点：卡片底色上叠一层钴蓝淡染，有高亮对象时再深一档。
+                // 中枢节点：卡片底色上叠一层 `brand` 淡染，有高亮对象时再深一档。
                 RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius,
                                  style: .continuous)
                     .fill(AppDesign.surface)
@@ -227,16 +227,16 @@ struct ActivityRouteGraph: View {
                     .overlay(
                         RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius,
                                          style: .continuous)
-                            .fill(ActivityTheme.cobalt.opacity(selection == nil ? 0.05 : 0.11))
+                            .fill(ActivityTheme.brand.opacity(selection == nil ? 0.05 : 0.11))
                     )
             }
             .overlay(
                 RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius, style: .continuous)
-                    .strokeBorder(selection == nil ? ActivityTheme.cobalt.opacity(0.4) : ActivityTheme.cobalt,
+                    .strokeBorder(selection == nil ? ActivityTheme.brand.opacity(0.4) : ActivityTheme.brand,
                                   lineWidth: selection == nil ? 1 : 1.6)
             )
             .overlay(alignment: .topTrailing) {
-                RouteStatusDot(color: activeCount > 0 ? ActivityTheme.teal : ActivityTheme.slate)
+                RouteStatusDot(color: activeCount > 0 ? ActivityTheme.success : ActivityTheme.neutral)
             }
             .contentShape(RoundedRectangle(cornerRadius: ActivityRouteGraphGeometry.cornerRadius,
                                            style: .continuous))
@@ -271,7 +271,7 @@ struct ActivityRouteGraph: View {
         HStack(spacing: 8) {
             Image(systemName: "arrow.triangle.branch")
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(ActivityTheme.cobalt.opacity(0.8))
+                .foregroundStyle(ActivityTheme.brand.opacity(0.8))
                 .accessibilityHidden(true)
             Text("当前没有进行中的请求")
                 .font(ActivityTypeScale.label).foregroundStyle(.secondary)
@@ -387,12 +387,12 @@ private struct RouteNodeFace<Content: View>: View {
 
     private var tint: Color {
         if selected { return color.opacity(0.12) }
-        return hover.isHovered ? ActivityTheme.cobalt.opacity(0.05) : Color.clear
+        return hover.isHovered ? ActivityTheme.brand.opacity(0.05) : Color.clear
     }
 
     private var border: Color {
         if selected { return color }
-        return hover.isHovered ? ActivityTheme.cobalt.opacity(0.35) : ActivityTheme.hairline
+        return hover.isHovered ? ActivityTheme.brand.opacity(0.35) : ActivityTheme.hairline
     }
 }
 

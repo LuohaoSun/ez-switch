@@ -22,7 +22,7 @@ enum ActivityWindow: Int, CaseIterable {
 }
 
 enum ActivityFilter: String, CaseIterable {
-    case all = "全部", active = "进行中", failed = "失败", fallback = "回退", slow = "慢请求", stalled = "输出停顿"
+    case all = "全部", active = "进行中", failed = "失败", fallback = "自动切换", slow = "慢请求", stalled = "输出停顿"
     func includes(_ row: ActivityRowModel) -> Bool {
         switch self {
         case .all: return true
@@ -39,10 +39,10 @@ enum ActivityFilter: String, CaseIterable {
     }
     var help: String {
         switch self {
-        case .slow: return "从请求开始到首个有效输出已等待至少 5 秒，包含回退等待"
+        case .slow: return "从请求开始到首个有效输出已等待至少 5 秒，包含自动切换等待"
         case .stalled: return "已开始生成，连续 10 秒没有有效输出。心跳不计入输出。"
-        case .failed: return "最终失败的请求，不含已取消和回退成功"
-        case .fallback: return "发生过回退的请求，包含整条尝试链"
+        case .failed: return "最终失败的请求，不含已取消和自动切换成功"
+        case .fallback: return "发生过自动切换的请求，包含整条尝试链"
         default: return "按请求计数，同一请求的多次尝试只计一次"
         }
     }
@@ -51,15 +51,16 @@ enum ActivityFilter: String, CaseIterable {
 struct ActivityBand: Equatable {
     enum Kind: String, CaseIterable {
         case network = "准备与上传", waiting = "等待首字", output = "生成", stalled = "停顿", failed = "失败", neutral = "其他"
-        /// 钴蓝 = 准备与上传，琥珀 = 等待首字，青绿 = 生成，紫 = 停顿，玫瑰 = 失败，石板灰 = 取消 / 无计时。
+        /// `brand` = 准备与上传，`warning` 淡色 = 等待首字，`success` = 生成，`warning` 全色 = 停顿，
+        /// `danger` = 失败，中性色 = 取消 / 无计时。等待与停顿同属 `warning`，靠深浅区分。
         var color: Color {
             switch self {
-            case .network: return ActivityTheme.cobalt
-            case .waiting: return ActivityTheme.amber
-            case .output: return ActivityTheme.teal
-            case .stalled: return ActivityTheme.violet
-            case .failed: return ActivityTheme.rose
-            case .neutral: return ActivityTheme.slate
+            case .network: return ActivityTheme.brand
+            case .waiting: return ActivityTheme.warning.opacity(0.6)
+            case .output: return ActivityTheme.success
+            case .stalled: return ActivityTheme.warning
+            case .failed: return ActivityTheme.danger
+            case .neutral: return ActivityTheme.neutral
             }
         }
     }
@@ -156,7 +157,7 @@ private struct ActivityTimelineLaneRow: View {
             .lineLimit(1).font(ActivityTypeScale.cell)
             .padding(.horizontal, ActivityTimeline.sideInset)
             .background(background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
-            // 左缘状态轨与请求表同一规则：高亮钴蓝、最终失败玫瑰、进行中取该请求的识别色。
+            // 左缘状态轨与请求表同一规则：高亮 `brand`、异常取状态语义色、进行中取该请求的识别色。
             .overlay(alignment: .leading) {
                 if let rail = railColor(row) {
                     Capsule().fill(rail).frame(width: 2, height: lineHeight - 10)
@@ -174,12 +175,12 @@ private struct ActivityTimelineLaneRow: View {
     }
 
     private var background: Color {
-        if isHighlighted { return ActivityTheme.cobalt.opacity(0.08) }
+        if isHighlighted { return ActivityTheme.brand.opacity(0.08) }
         return hover.isHovered ? ActivityTheme.hover : Color.clear
     }
 
     private func railColor(_ row: ActivityRowModel) -> Color? {
-        if isHighlighted { return ActivityTheme.cobalt }
+        if isHighlighted { return ActivityTheme.brand }
         switch row.emphasis {
         case .alert: return ActivityTheme.color(for: row.tone)
         case .live: return accent
@@ -187,14 +188,14 @@ private struct ActivityTimelineLaneRow: View {
         }
     }
 
-    /// 轨道：浅底圆角槽 + 四条等分刻度 + 分段条；最右一条刻度是「现在」，钴蓝着色。
+    /// 轨道：浅底圆角槽 + 四条等分刻度 + 分段条；最右一条刻度是「现在」，`brand` 着色。
     private func track(_ row: ActivityRowModel) -> some View {
         Canvas { context, size in
             let groove = CGRect(x: 0, y: (size.height - 14) / 2, width: size.width, height: 14)
             context.fill(Path(roundedRect: groove, cornerRadius: 4), with: .color(ActivityTheme.well))
             for i in 0...4 {
                 let x = min(CGFloat(i) * size.width / 4, size.width - 1)
-                let color: Color = i == 4 ? ActivityTheme.cobalt.opacity(0.45) : ActivityTheme.hairline
+                let color: Color = i == 4 ? ActivityTheme.brand.opacity(0.45) : ActivityTheme.hairline
                 context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(color))
             }
             for band in lane.bands {
@@ -223,11 +224,11 @@ struct ActivityTimeline: View {
         let lanes = model.lanes
         VStack(spacing: 4) {
             HStack(spacing: 12) {
-                Text("路由 / 模型").frame(width: labelWidth, alignment: .leading)
+                Text("路由 ID / 模型").frame(width: labelWidth, alignment: .leading)
                 GeometryReader { proxy in
                     ForEach(0...4, id: \.self) { i in
                         Text(i == 0 && model.paused ? ActivityFormat.time(model.generatedAt) : model.timeWindow.tick(i))
-                            .foregroundStyle(i == 0 ? ActivityTheme.cobalt : Color.secondary)
+                            .foregroundStyle(i == 0 ? ActivityTheme.brand : Color.secondary)
                             .monospacedDigit().frame(width: 60, alignment: i == 0 ? .trailing : i == 4 ? .leading : .center)
                             .position(x: proxy.size.width * CGFloat(4 - i) / 4 + (i == 0 ? -30 : i == 4 ? 30 : 0), y: 8)
                     }
