@@ -1,11 +1,7 @@
 import SwiftUI
 
 /// 核心未就绪时的等待页：模式选择、手动重连、首次检测其他核心的引导。
-///
-/// - 连接已有模式只会连接，不会自动拉起本机核心，也不写任何本地供应商配置。
-/// - 首次（`hasChosenMode == false`）用“只连接”方式检测偏好端口上是否已有核心，
-///   由用户决定连接它还是改用本机托管；检测本身不持久化模式。
-/// - 共享管理授权由 `CorePairingView` 负责，连接已有模式下在此预留位置。
+/// 首次（`hasChosenMode == false`）只用“只连接”方式检测偏好端口，检测本身不持久化模式，由用户明确选择。
 struct CoreWaitingView: View {
     /// 1.x 保存的本机端口，仅首次沿用；不传则使用核心默认端口。
     var legacyPort: Int?
@@ -28,11 +24,11 @@ struct CoreWaitingView: View {
             probeStarted: probeStarted,
             connected: session.connected,
             busy: session.busy,
-            version: session.version
+            version: session.version,
+            credentialsMissing: session.credentialsMissing
         )
     }
 
-    /// 首次检测期间会话处于“只连接”语义，标题也按连接展示。
     private var status: CoreStatusPresentation {
         CoreStatusPresentation.make(
             mode: preferences.hasChosenMode ? preferences.mode : .connect,
@@ -149,6 +145,18 @@ struct CoreWaitingView: View {
                     Button("改用本机核心") { choose(.local) }
                 }
             }
+        case .credentialsMissing:
+            VStack(alignment: .leading, spacing: 8) {
+                Label("无法确认端口 \(String(preferences.port)) 上是否已有核心", systemImage: "exclamationmark.triangle.fill")
+                    .font(.headline).foregroundStyle(AppDesign.warning)
+                Text("缺少认证凭据，检测无法进行。请明确选择：在本机启动核心，或连接已有核心（需要先配对）。")
+                    .font(.caption).foregroundStyle(.secondary)
+                HStack {
+                    Button("在本机启动核心") { choose(.local) }
+                        .buttonStyle(.borderedProminent)
+                    Button("连接已有核心") { choose(.connect) }
+                }
+            }
         case .notFound:
             VStack(alignment: .leading, spacing: 8) {
                 Label("未发现其他核心", systemImage: "magnifyingglass")
@@ -167,7 +175,6 @@ struct CoreWaitingView: View {
 
     // MARK: 动作
 
-    /// 只在首次、尚未连上、会话空闲时发起一次“只连接”检测；不持久化模式。
     private func probeIfNeeded() {
         guard !preferences.hasChosenMode, !probeStarted, !session.connected, !session.busy else { return }
         probeStarted = true
@@ -175,13 +182,13 @@ struct CoreWaitingView: View {
     }
 
     private func choose(_ mode: CoreMode) {
-        CoreSettingsCommands.apply(
-            mode: mode, port: preferences.port, preferences: preferences, session: session
-        )
+        let port = preferences.port
+        Task { await CoreSettingsCommands.apply(mode: mode, port: port, preferences: preferences, session: session) }
     }
 
     private func applyDraft() {
         guard draft.canApply(to: preferences), let port = draft.validPort else { return }
-        CoreSettingsCommands.apply(mode: draft.mode, port: port, preferences: preferences, session: session)
+        let target = draft.mode
+        Task { await CoreSettingsCommands.apply(mode: target, port: port, preferences: preferences, session: session) }
     }
 }

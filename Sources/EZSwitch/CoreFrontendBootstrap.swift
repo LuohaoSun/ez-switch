@@ -1,35 +1,12 @@
 import Foundation
 
-// EZ Switch 2.0 前端启动桥：把 `CoreSession` / `CoreTransport` 与各既有部件接起来，不改任何既有入口。
-//
-// 调用方（以后由 RouterApp 之类的入口决定何时调用；本文件不自启动）：
-//
-//     CoreFrontendBootstrap.bootstrap(configMirror: ConfigStore.shared)   // ConfigStore 需实现 CoreConfigMirroring
-//
-// 接线：
-// - `CoreSession.shared` 与 `CoreTransport.shared`：同一个传输 / 同一个 `CoreAuthManager`；
-//   `ConfigStore(remote: CoreTransport.shared)`、`UsageStore(remote:)`、`CoreCLI.attach(transport:)` 直接复用它。
-// - 核心推送的实时快照（活动 / 吞吐）→ `CoreLive.accept`；配置快照 → `CoreConfigMirroring`。
-// - `local` 模式下才会（惰性）创建 `CoreSupervisor`；`connect` 模式永不创建、永不启动核心。
-// - 偏好未确认模式（`hasChosenMode == false`）时不自动连接，交给首次引导页（`CoreWaitingView`）。
-//
-// `ConfigStore` 一侧的胶水（ez2-mirror 工作树合入后，在合并处加一个小扩展；这里无法编译因为
-// 本工作树的 `ConfigStore` 还没有镜像 API）：
-//
-//     extension ConfigStore: CoreConfigMirroring {
-//         func coreSessionDidReceiveConfigSnapshot(_ json: Data, port: Int) {
-//             guard let snapshot = try? JSONDecoder().decode(CoreConfigSnapshot.self, from: json) else { return }
-//             acceptCoreSnapshot(snapshot, port: port)
-//         }
-//         func coreSessionDidDisconnect() { disconnectCore() }
-//     }
-//     extension CoreTransportError: CoreRequestFailure {}   // statusCode / responseBody 已同名同型
+// 前端启动桥：把 `CoreSession` / `CoreTransport` 与配置镜像、实时快照接起来。
+// 偏好未确认模式时不自动连接，交给首次引导页；`connect` 模式永不创建控制器、永不启动核心。
 
-/// 前端配置镜像的接收端。`ConfigStore`（前端镜像模式）实现它。
+/// 前端配置镜像的接收端（`ConfigStore` 的前端镜像模式）。
 @MainActor
 protocol CoreConfigMirroring: AnyObject {
-    /// 核心的配置快照 JSON（`{config, revision, activeRouteIDs}`），`port` 为核心实际端口。
-    /// 首次连接（`GET /api/v1/config`）与每条 SSE 配置事件都会调用；乱序 / 过期由接收端按 revision 去重。
+    /// 核心的配置快照 JSON，`port` 为核心实际端口；乱序 / 过期由接收端按 revision 去重。
     func coreSessionDidReceiveConfigSnapshot(_ json: Data, port: Int)
     /// 核心连接断开：接收端应拒绝写入，直到下一次快照。
     func coreSessionDidDisconnect()
@@ -110,9 +87,9 @@ enum CoreFrontendSupervision {
 
     /// 管理器所需的健康检查 / 停机请求，走与前端相同的签名协议。
     ///
-    /// - 健康检查：已认证的 `GET /api/v1/health` 必须就绪，且报告的版本与被管理进程一致（确认回应的是那个实例）。
-    /// - 停机：`POST /api/v1/shutdown`（失败会被管理器忽略，之后只等待已校验的 pid 退出）。
-    /// - 凭据每次调用都重新读取：核心首次启动前还没有 `local-credential.json`，此时检查返回 false。
+    /// 两者都只认「health 报告的版本与 pid 就是被管理的那个进程」；停机请求在确认之前不会发出，
+    /// 因此端口上换成别的进程（别的实例 / 别的账户）时不会被误停，管理器之后只对已校验的 pid 发信号。
+    /// 凭据每次调用都重新读取：核心首次启动前还没有 `local-credential.json`，此时检查返回 false。
     static func makeHooks(credentials: CoreCredentialProviding,
                           port: @escaping @Sendable () async -> Int,
                           httpClient: CoreHTTPClient = URLSessionCoreHTTPClient()) -> CoreSupervisorHooks {
@@ -122,16 +99,18 @@ enum CoreFrontendSupervision {
             return CoreTransport(port: port, credential: credential, serverID: credential.serverID,
                                  httpClient: httpClient)
         }
+        let isManaged: @Sendable (CoreProcessContext) async -> Bool = { context in
+            guard let transport = try? await makeTransport(),
+                  let data = try? await transport.request(CoreAPI.healthPath, method: "GET", body: nil),
+                  let health = try? CoreHealth(data: data), health.isHealthy,
+                  let reported = CoreVersion(health.version), reported == context.version else { return false }
+            let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return object?["pid"] as? Int32 == context.pid
+        }
         return CoreSupervisorHooks(
-            healthCheck: { context in
-                guard let transport = try? await makeTransport(),
-                      let data = try? await transport.request(CoreAPI.healthPath, method: "GET", body: nil),
-                      let health = try? CoreHealth(data: data), health.isHealthy,
-                      let reported = CoreVersion(health.version), reported == context.version else { return false }
-                let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
-                return object?["pid"] as? Int32 == context.pid
-            },
-            requestShutdown: { _ in
+            healthCheck: isManaged,
+            requestShutdown: { context in
+                guard await isManaged(context) else { return }
                 _ = try await makeTransport().request(CoreAPI.shutdownPath, method: "POST", body: nil)
             })
     }
@@ -222,13 +201,7 @@ enum CoreFrontendBootstrap {
     private(set) static var current: CoreFrontendConnection?
 
     /// 把前端会话接起来。可重复调用：新的调用会先拆掉上一次的订阅。
-    ///
-    /// - Parameters:
-    ///   - preferences / session: 默认 `.shared`。
-    ///   - credentials: 供应给 Supervisor 健康检查的凭据来源（会话自己的凭据来源在 `CoreSession.init`）。
-    ///   - configMirror: 前端配置镜像（以后传 `ConfigStore.shared`；nil 则不同步配置）。
-    ///   - processController: 本机核心管理器工厂；nil 用默认的 `CoreSupervisor`。`connect` 模式永不调用。
-    ///   - autostart: 偏好已确认过模式时是否立刻连接。
+    /// `processController` 为 nil 时用默认的 `CoreSupervisor`，每次换端口都会按新端口重建；`connect` 模式永不调用。
     @discardableResult
     static func bootstrap(
         preferences: CorePreferences? = nil,
@@ -242,9 +215,11 @@ enum CoreFrontendBootstrap {
         let session = session ?? CoreSession.shared
         current?.stopObserving()
 
-        session.installProcessController(processController ?? {
-            makeDefaultController(session: session, preferences: preferences, credentials: credentials)
-        })
+        session.installProcessController { (port: Int) -> CoreProcessControlling? in
+            if let processController { return processController() }
+            return makeDefaultController(session: session, preferences: preferences,
+                                         credentials: credentials, port: port)
+        }
 
         let connection = CoreFrontendConnection(session: session, mirror: configMirror)
         connection.start()
@@ -256,17 +231,18 @@ enum CoreFrontendBootstrap {
         return connection
     }
 
+    /// 控制器的健康检查、停机请求与启动环境都固定在创建时的端口，之后会话改端口也不会改变它们。
     static func makeDefaultController(
         session: CoreSession,
         preferences: CorePreferences,
         credentials: CoreCredentialProviding,
+        port: Int? = nil,
         signingPolicy: CoreSigningPolicy = CoreFrontendSupervision.defaultSigningPolicy
     ) -> CoreProcessControlling {
-        let hooks = CoreFrontendSupervision.makeHooks(
-            credentials: credentials,
-            port: { await MainActor.run { session.port ?? preferences.port } })
+        let port = port ?? session.port ?? preferences.port
+        let hooks = CoreFrontendSupervision.makeHooks(credentials: credentials, port: { port })
         var configuration = CoreSupervisorConfiguration.standard(signingPolicy: signingPolicy)
-        configuration.launchEnvironment["EZSWITCH_PORT"] = String(session.port ?? preferences.port)
+        configuration.launchEnvironment["EZSWITCH_PORT"] = String(port)
         let supervisor = CoreSupervisor(configuration: configuration, hooks: hooks)
         return CoreSupervisorController(supervisor: supervisor)
     }
