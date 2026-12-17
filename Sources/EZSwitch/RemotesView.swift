@@ -120,7 +120,8 @@ struct RemotesView: View {
 
     /// 左栏宽度上限 260pt；窄窗口下可收到 200pt，右栏优先保住可读宽度。
     private var sidebar: some View {
-        VStack(alignment: .leading, spacing: 8) {
+        let icons = iconCatalog
+        return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 8) {
                 Text("供应商").font(.headline)
                 CountBadge(count: visibleGroups.count)
@@ -129,7 +130,7 @@ struct RemotesView: View {
             .padding(.horizontal, 16).padding(.top, 20)
             List(selection: providerSelection) {
                 ForEach(visibleGroups) { group in
-                    providerRow(group)
+                    providerRow(group, icons: icons)
                         .modifier(NativeListRow())
                         .tag(group.provider)
                         .listRowSeparator(.hidden)
@@ -153,10 +154,11 @@ struct RemotesView: View {
     }
 
     /// 品牌图标 + 名称 + 待凭据标记 + 模型数。拖动排序由 `onMove` 提供，不再占一枚手柄图标。
-    private func providerRow(_ group: RemoteGroup) -> some View {
+    private func providerRow(_ group: RemoteGroup, icons: ProviderIconCatalog) -> some View {
         HStack(spacing: 8) {
-            ProviderBrandTile(brandKey: ProviderBrandResolver.resolve(group).iconName,
-                              label: group.provider, size: 22)
+            ProviderBrandTile(brandKey: icons.brandKey(for: group.provider),
+                              label: group.provider, size: 22,
+                              source: icons.source(for: group.provider))
             Text(group.provider).lineLimit(1).truncationMode(.middle)
             Spacer(minLength: 4)
             if group.remotes.contains(where: \.needsCredentials) {
@@ -197,9 +199,11 @@ struct RemotesView: View {
 
     /// 标题区：品牌图标 + 名称 + 地址胶囊 + 匹配数。地址 / 名称都单行截断，窄栏不换行。
     private func detailHeader(_ group: RemoteGroup) -> some View {
-        HStack(alignment: .center, spacing: 14) {
-            ProviderBrandTile(brandKey: ProviderBrandResolver.resolve(group).iconName,
-                              label: group.provider, size: 44)
+        let icons = iconCatalog
+        return HStack(alignment: .center, spacing: 14) {
+            ProviderBrandTile(brandKey: icons.brandKey(for: group.provider),
+                              label: group.provider, size: 44,
+                              source: icons.source(for: group.provider))
             VStack(alignment: .leading, spacing: 5) {
                 Text(group.provider).font(.title2.weight(.semibold)).lineLimit(1)
                 Text(providerAddress)
@@ -263,6 +267,9 @@ struct RemotesView: View {
     }
 
     private var usedIDs: Set<UUID> { Set(store.config.fakes.flatMap(\.orderedRemoteIDs)) }
+
+    /// 图标始终按完整配置解析：搜索只过滤列表，不得让同一供应商的品牌 / 站点图标来源随之变化。
+    private var iconCatalog: ProviderIconCatalog { ProviderIconCatalog(remotes: store.config.remotes) }
 
     private var visibleGroups: [RemoteGroup] {
         store.remoteGroups(matching: ui.query)
@@ -578,14 +585,19 @@ struct RemoteEditSheet: View {
         _draft = StateObject(wrappedValue: initial)
     }
 
-    /// 标题区品牌图标：新增供应商取预设品牌；已有供应商按现有配置解析。
-    private var headerBrandKey: String? {
-        if managesConnection { return presetBrandKey }
+    /// 标题区图标：新增供应商取预设品牌（自定义供应商无站点来源）；已有供应商与供应商页、工作区
+    /// 同一套解析（`ProviderIconCatalog`，按该供应商的完整记录）。
+    private var headerIcon: (brandKey: String?, source: RemoteModel?) {
+        if managesConnection { return (presetBrandKey, nil) }
         let provider = draft.providerName
-        return ProviderBrandResolver.resolve(
-            provider: provider,
-            remotes: store.config.remotes.filter { splitProviderModel($0.name).provider == provider }
-        ).iconName
+        let icons = ProviderIconCatalog(
+            remotes: store.config.remotes.filter { splitProviderModel($0.name).provider == provider })
+        return (icons.brandKey(for: provider), icons.source(for: provider))
+    }
+
+    /// 图标首字的来源：供应商名（新增时为输入框里的名称），与 `headerTitle` 无关。
+    private var headerProvider: String {
+        draft.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     private var headerTitle: String {
@@ -618,7 +630,9 @@ struct RemoteEditSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ProviderSheetHeader(title: headerTitle, subtitle: headerSubtitle, brandKey: headerBrandKey)
+            ProviderSheetHeader(title: headerTitle, subtitle: headerSubtitle,
+                                brandKey: headerIcon.brandKey,
+                                provider: headerProvider, source: headerIcon.source)
             if managesConnection, let models = draft.catalogModels {
                 catalogSelection(models)
             } else {
@@ -755,7 +769,8 @@ struct RemoteEditSheet: View {
     }
 
     private var primaryTitle: String {
-        managesConnection && draft.catalogModels == nil ? "获取模型列表" : "保存"
+        managesConnection && draft.catalogModels == nil
+            ? ProviderCatalogCopy.fetchTitle : ProviderCatalogCopy.saveTitle
     }
 
     private var footer: some View {
@@ -763,7 +778,7 @@ struct RemoteEditSheet: View {
             if draft.fetchingModels {
                 ProgressView()
                     .controlSize(.small)
-                Text("正在获取模型列表…")
+                Text(ProviderCatalogCopy.fetching)
                     .font(.caption)
                     .foregroundStyle(.secondary)
             } else if managesConnection, draft.catalogModels != nil {
@@ -772,7 +787,8 @@ struct RemoteEditSheet: View {
                     draft.selectedModels = []
                     draft.error = nil
                 }
-                Text("已选择 \(draft.selectedModels.count) 个")
+                Text(ProviderCatalogCopy.summary(returned: draft.catalogModels?.count ?? 0,
+                                                 selected: draft.selectedModels.count))
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
@@ -790,7 +806,7 @@ struct RemoteEditSheet: View {
                 .keyboardShortcut(.cancelAction)
                 .disabled(draft.fetchingModels)
             if managesConnection, draft.catalogModels == nil {
-                Button("保存") { save() }
+                Button(ProviderCatalogCopy.saveTitle) { save() }
                     .disabled(errorText != nil || draft.fetchingModels)
                     .help("暂不获取模型，先保存连接设置。需要代理的供应商：保存后到「扩展 → 出站代理」勾选并配置，再从供应商菜单获取模型列表。")
             }
@@ -806,14 +822,8 @@ struct RemoteEditSheet: View {
 
     /// 选择阶段：标题区已说明供应商与数量，已选计数在页脚，这里只留列表。
     private func catalogSelection(_ models: [String]) -> some View {
-        List(models, id: \.self) { model in
-            ModelSelectionToggle(model: model, selection: $draft.selectedModels)
-        }
-        .scrollContentBackground(.hidden)
-        .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
-        .padding(.horizontal, ProviderSheetLayout.inset)
-        .padding(.bottom, 12)
-        .frame(maxHeight: .infinity)
+        ProviderModelChoiceList(models: models, selection: $draft.selectedModels)
+            .frame(maxHeight: .infinity)
     }
 
     private var parsedHeaders: [String: String] {

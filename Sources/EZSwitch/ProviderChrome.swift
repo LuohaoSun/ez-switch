@@ -40,22 +40,112 @@ struct ProviderGlyph: View {
         Group {
             if let brandKey {
                 ProviderPresetIcon(brandKey: brandKey, label: label)
+            } else if let name = ProviderGlyphLabel.monogramName(label) {
+                // 首字只取自供应商名（见 `ProviderGlyphLabel`）；站点图标加载前 / 失败时都显示同一个首字。
+                ProviderSiteGlyph(label: name, source: source.map(ProviderSiteIcon.init))
             } else {
-                ProviderSiteGlyph(label: label, source: source.map(ProviderSiteIcon.init))
+                // 还没有供应商名（新增供应商尚未输入）：中性图标，不拿弹窗标题凑首字。
+                Image(systemName: "server.rack")
+                    .resizable()
+                    .scaledToFit()
+                    .foregroundStyle(.secondary)
+                    .padding(size * 0.1)
             }
         }
         .frame(width: size, height: size)
     }
 }
 
-extension ProviderBrandResolver {
-    /// 一次性解析多个供应商的品牌 key，供候选行与当前模型摘要按供应商名查表。
-    static func brandKeys(for groups: [RemoteGroup]) -> [String: String] {
-        var result: [String: String] = [:]
-        for group in groups {
-            if let key = resolve(group).iconName { result[group.provider] = key }
+/// 首字母图标的文字来源。唯一合法来源是供应商名：标题区的弹窗标题（“添加供应商”“编辑路由”等）
+/// 不得进入这里，否则同一供应商在不同 sheet 里首字会不一样。
+enum ProviderGlyphLabel {
+    /// 去首尾空白后的供应商名；空白 / 空串为 nil，调用方改用中性图标。
+    static func monogramName(_ raw: String) -> String? {
+        let name = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? nil : name
+    }
+
+    /// 标题区图标用的供应商名：显式传入的 `provider` 优先；只有没传时才退回标题
+    /// （标题本身就是供应商名的调用方）。
+    static func headerName(provider: String?, title: String) -> String {
+        provider ?? title
+    }
+}
+
+// MARK: - 图标解析（全局唯一入口）
+
+/// 供应商 → 品牌 key / 站点图标来源，供应商页、供应商与路由工作区、编辑 / 模型 / 目录 sheet、路由候选共用。
+///
+/// 始终以**完整（未按搜索词过滤）**的该供应商记录解析：
+/// - 品牌：`ProviderBrandResolver.resolve(provider:remotes:)`，过滤后的子集可能出现“混用 / 冲突”而改判；
+/// - 站点图标：取配置顺序中的首条记录作为代表（含空壳），所有页面、所有模型行得到同一个
+///   `ProviderSiteIcon`（id + origins），图标缓存与加载状态因此处处一致。
+struct ProviderIconCatalog {
+    private(set) var brandKeys: [String: String] = [:]
+    private(set) var sources: [String: RemoteModel] = [:]
+
+    /// `remotes` 应是完整配置里的全部记录；传入某个供应商的完整记录也只会得到该供应商。
+    init(remotes: [RemoteModel]) {
+        var order: [String] = []
+        var buckets: [String: [RemoteModel]] = [:]
+        for remote in remotes {
+            let provider = splitProviderModel(remote.name).provider
+            if buckets[provider] == nil { order.append(provider) }
+            buckets[provider, default: []].append(remote)
         }
-        return result
+        for provider in order {
+            let members = buckets[provider] ?? []
+            sources[provider] = members.first
+            if let key = ProviderBrandResolver.resolve(provider: provider, remotes: members).iconName {
+                brandKeys[provider] = key
+            }
+        }
+    }
+
+    /// 命中 catalog 的品牌 key；无法可靠识别时为 nil。
+    func brandKey(for provider: String) -> String? { brandKeys[provider] }
+
+    /// 站点图标的代表记录（`ProviderBrandTile.source` / `ProviderGlyph.source`）；没有该供应商时为 nil。
+    func source(for provider: String) -> RemoteModel? { sources[provider] }
+}
+
+// MARK: - 共用文案
+
+/// 模型目录（新增供应商的选择阶段、已有供应商的“获取模型列表”sheet）共用的按钮与计数文案。
+enum ProviderCatalogCopy {
+    static let fetchTitle = "获取模型列表"
+    static let refetchTitle = "重新获取"
+    static let saveTitle = "保存"
+    static let fetching = "正在获取模型列表…"
+
+    /// 页脚计数：本次返回的总数与当前勾选数。
+    static func summary(returned: Int, selected: Int) -> String {
+        "已返回 \(returned) 个 · 已选择 \(selected) 个"
+    }
+}
+
+/// 路由 ID（客户端请求时使用的固定模型 ID）的字段名、校验与删除确认文案。
+/// 路由工作区的删除确认与路由编辑 sheet 的删除确认共用，避免同一操作两套说法。
+enum RouteCopy {
+    static let fieldTitle = "路由 ID"
+    static let sheetSubtitle = "客户端请求时使用的路由 ID"
+    static let emptyError = "路由 ID 不能为空"
+    static let deleteTitle = "删除路由？"
+
+    static func duplicateError(_ id: String) -> String { "路由 ID \(id) 已存在" }
+
+    /// 空白 / 与其他路由重复时的错误；nil = 可用。`others` 不含正在编辑的那条。
+    static func validationError(_ raw: String, others: [String]) -> String? {
+        let id = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        if id.isEmpty { return emptyError }
+        if others.contains(id) { return duplicateError(id) }
+        return nil
+    }
+
+    static func deleteMessage(routeID: String?) -> String {
+        let id = routeID?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        let target = id.isEmpty ? "这个路由 ID" : "路由 ID \(id)"
+        return "客户端将无法再使用\(target)。供应商模型会保留。"
     }
 }
 
@@ -117,6 +207,11 @@ struct ProviderSheetHeader: View {
     let title: String
     var subtitle: String?
     var brandKey: String?
+    /// 供应商名：图标首字的唯一来源，不随 `title` 变化（标题可能是“添加供应商”这类操作名）。
+    /// 为 nil 时才退回 `title`，仅限标题本身就是供应商名的调用。
+    var provider: String?
+    /// 站点图标的代表记录（见 `ProviderIconCatalog.source(for:)`）；品牌命中时不使用。
+    var source: RemoteModel?
     /// 没有供应商可展示品牌时（例如新增供应商）隐藏图标基座。
     var showsBrand = true
     /// 非 nil 时用 SF Symbol 基座代替品牌图标。
@@ -127,7 +222,9 @@ struct ProviderSheetHeader: View {
             if let symbol {
                 ProviderSymbolTile(symbol: symbol, size: 32)
             } else if showsBrand {
-                ProviderBrandTile(brandKey: brandKey, label: title, size: 32)
+                ProviderBrandTile(brandKey: brandKey,
+                                  label: ProviderGlyphLabel.headerName(provider: provider, title: title),
+                                  size: 32, source: source)
             }
             VStack(alignment: .leading, spacing: 1) {
                 Text(title)
@@ -203,6 +300,23 @@ extension ProviderSheetFooter where Leading == EmptyView {
     /// 没有左侧辅助操作的页脚。
     init(@ViewBuilder trailing: () -> Trailing) {
         self.init(leading: { EmptyView() }, trailing: trailing)
+    }
+}
+
+/// 模型目录的勾选列表：新增供应商的选择阶段与已有供应商的“获取模型列表”sheet 共用同一版式
+/// （卡片底、与页脚同一水平边距、与页脚之间固定留白）。
+struct ProviderModelChoiceList: View {
+    let models: [String]
+    @Binding var selection: Set<String>
+
+    var body: some View {
+        List(models, id: \.self) { model in
+            ModelSelectionToggle(model: model, selection: $selection)
+        }
+        .scrollContentBackground(.hidden)
+        .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+        .padding(.horizontal, ProviderSheetLayout.inset)
+        .padding(.bottom, 12)
     }
 }
 

@@ -55,9 +55,10 @@ struct RouteWorkspaceView: View {
     private var remoteByID: [UUID: RemoteModel] {
         Dictionary(uniqueKeysWithValues: store.config.remotes.map { ($0.id, $0) })
     }
-    /// 供应商名 → 品牌图标 key；无法可靠识别的供应商不在表中，调用方退回中性图标。
-    private var brandKeys: [String: String] {
-        ProviderBrandResolver.brandKeys(for: store.groupedRemotes())
+    /// 供应商名 → 品牌图标 key / 站点图标来源，按完整配置解析（搜索过滤不影响）。
+    /// 供应商卡片、候选行、当前模型摘要与各 sheet 共用，同一供应商处处同图。
+    private var iconCatalog: ProviderIconCatalog {
+        ProviderIconCatalog(remotes: store.config.remotes)
     }
     /// 每个模型被多少条路由引用：供应商模型行据此显示“用于路由”标记。
     private var routeUsageCounts: [UUID: Int] {
@@ -140,7 +141,7 @@ struct RouteWorkspaceView: View {
         } message: {
             Text("该供应商的所有模型将被删除，并从相关路由中移除。")
         }
-        .alert("删除路由？", isPresented: Binding(
+        .alert(Text(RouteCopy.deleteTitle), isPresented: Binding(
             get: { ui.routeToDelete != nil }, set: { if !$0 { ui.routeToDelete = nil } }
         )) {
             Button("取消", role: .cancel) { ui.routeToDelete = nil }
@@ -149,7 +150,9 @@ struct RouteWorkspaceView: View {
                 ui.routeToDelete = nil
             }
         } message: {
-            Text("客户端将无法再使用这个模型 ID。")
+            // 与路由编辑 sheet 里的删除确认同一套文案（`RouteCopy`）。
+            Text(verbatim: RouteCopy.deleteMessage(
+                routeID: store.config.fakes.first { $0.id == ui.routeToDelete }?.fakeModelID))
         }
     }
 
@@ -202,7 +205,7 @@ struct RouteWorkspaceView: View {
 
     private var supplierPanel: some View {
         let usage = routeUsageCounts
-        let brands = brandKeys
+        let icons = iconCatalog
         return VStack(alignment: .leading, spacing: 12) {
             supplierPanelHeader
             if store.config.remotes.isEmpty {
@@ -221,7 +224,7 @@ struct RouteWorkspaceView: View {
                 ScrollView {
                     AdaptiveColumnsLayout(spacing: 12) {
                         ForEach(groups) { group in
-                            supplierGroup(group, usage: usage, brandKey: brands[group.provider])
+                            supplierGroup(group, usage: usage, icons: icons)
                                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
                         }
                     }
@@ -260,7 +263,7 @@ struct RouteWorkspaceView: View {
         }
     }
 
-    private func supplierGroup(_ group: RemoteGroup, usage: [UUID: Int], brandKey: String?) -> some View {
+    private func supplierGroup(_ group: RemoteGroup, usage: [UUID: Int], icons: ProviderIconCatalog) -> some View {
         let expanded = !ui.query.isEmpty || !ui.collapsedProviders.contains(group.provider)
         let pendingCredentials = group.modelRemotes.filter(\.needsCredentials).count
         return VStack(alignment: .leading, spacing: 0) {
@@ -280,7 +283,8 @@ struct RouteWorkspaceView: View {
             ) {
                 // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
                 HStack(spacing: 10) {
-                    ProviderBrandTile(brandKey: brandKey, label: group.provider, size: 28, source: group.remotes.first)
+                    ProviderBrandTile(brandKey: icons.brandKey(for: group.provider), label: group.provider, size: 28,
+                                      source: icons.source(for: group.provider))
                     VStack(alignment: .leading, spacing: 1) {
                         Text(group.provider)
                             .font(.subheadline.weight(.semibold))
@@ -390,7 +394,7 @@ struct RouteWorkspaceView: View {
             }
             Divider()
         }
-        Button("获取模型列表…") { ui.sheet = .catalog(group.provider) }
+        Button(ProviderCatalogCopy.fetchTitle + "…") { ui.sheet = .catalog(group.provider) }
         Button("添加模型…") {
             if let first = group.remotes.first { ui.sheet = .newModel(first.id) }
         }
@@ -419,7 +423,7 @@ struct RouteWorkspaceView: View {
 
     private var routePanel: some View {
         let modelsByID = remoteByID
-        let brands = brandKeys
+        let icons = iconCatalog
         return VStack(alignment: .leading, spacing: 12) {
             // 与供应商面板的首行同高：两栏第一张卡片同高起笔。
             HStack(spacing: 8) {
@@ -437,7 +441,7 @@ struct RouteWorkspaceView: View {
             } else {
                 NativeReorderableCards(items: store.config.fakes, spacing: 12,
                                        move: { store.moveFakes(sources: $0, before: $1) }) { fake in
-                    routeCard(fake, modelsByID: modelsByID, brandKeys: brands)
+                    routeCard(fake, modelsByID: modelsByID, icons: icons)
                 }
             }
         }
@@ -448,7 +452,7 @@ struct RouteWorkspaceView: View {
     }
 
     private func routeCard(_ fake: FakeModel, modelsByID: [UUID: RemoteModel],
-                           brandKeys: [String: String]) -> some View {
+                           icons: ProviderIconCatalog) -> some View {
         let expanded = !ui.collapsedRoutes.contains(fake.id)
         return VStack(alignment: .leading, spacing: 0) {
             CollapsibleCardHeader(
@@ -498,13 +502,13 @@ struct RouteWorkspaceView: View {
                     .padding(.horizontal, CollapsibleMetrics.listInsetX)
                     .padding(.top, CollapsibleMetrics.routeSeparatorTop)
                 RouteCandidateList(store: store, fake: fake, modelsByID: modelsByID,
-                                   brandKeys: brandKeys, isInteractive: expanded)
+                                   icons: icons, isInteractive: expanded)
                     .padding(.horizontal, CollapsibleMetrics.listInsetX)
                     .padding(.bottom, CollapsibleMetrics.routeListBottom)
             } collapsed: {
                 TimelineView(.periodic(from: .now, by: 2)) { _ in
                     currentSummary(current: store.router.activeRemoteID(fakeID: fake.id).flatMap { modelsByID[$0] },
-                                   brandKeys: brandKeys)
+                                   icons: icons)
                 }
                 .frame(height: CollapsibleMetrics.routeSummaryLine, alignment: .leading)
                 .padding(.leading, CollapsibleMetrics.headerTitleInset)
@@ -520,15 +524,16 @@ struct RouteWorkspaceView: View {
 
     /// 收起后的一行摘要：当前使用的模型（品牌图标 + 模型名 + 供应商）。固定一行高，不随内容跳动。
     /// “当前”只是次要色文字；有品牌图标时供应商名与图标重复，退成三级色。
-    private func currentSummary(current: RemoteModel?, brandKeys: [String: String]) -> some View {
+    private func currentSummary(current: RemoteModel?, icons: ProviderIconCatalog) -> some View {
         HStack(spacing: 6) {
             if let current {
                 let parts = splitProviderModel(current.name)
-                let brandKey = brandKeys[parts.provider]
+                let brandKey = icons.brandKey(for: parts.provider)
                 Text("当前")
                     .font(.caption)
                     .foregroundStyle(.secondary)
-                ProviderGlyph(brandKey: brandKey, label: parts.provider, size: 14, source: current)
+                ProviderGlyph(brandKey: brandKey, label: parts.provider, size: 14,
+                              source: icons.source(for: parts.provider) ?? current)
                 Text(current.model)
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
@@ -556,7 +561,7 @@ private struct RouteCandidateList: View {
     @ObservedObject var store: ConfigStore
     let fake: FakeModel
     let modelsByID: [UUID: RemoteModel]
-    let brandKeys: [String: String]
+    let icons: ProviderIconCatalog
     /// 收起时传给表格：不参与键盘焦点循环、不暴露辅助功能元素。
     let isInteractive: Bool
 
@@ -578,9 +583,12 @@ private struct RouteCandidateList: View {
         fake.orderedRemoteIDs.map { id in
             guard let remote = modelsByID[id] else { return RouteCandidateItem(id: id, label: "未知模型") }
             let provider = splitProviderModel(remote.name).provider
+            let brandKey = icons.brandKey(for: provider)
+            // 站点图标取供应商的代表记录，而不是各行自己的记录：同一供应商所有候选行与卡片同一个图标。
             return RouteCandidateItem(id: id, label: remote.routeLabel, model: remote.model,
-                                      provider: provider, brandKey: brandKeys[provider],
-                                      iconSource: brandKeys[provider] == nil ? ProviderSiteIcon(remote) : nil)
+                                      provider: provider, brandKey: brandKey,
+                                      iconSource: brandKey == nil
+                                          ? ProviderSiteIcon(icons.source(for: provider) ?? remote) : nil)
         }
     }
 }
@@ -633,75 +641,66 @@ private struct ModelCatalogSheet: View {
 
     private var choices: Set<String> { Set(draft.models) }
     private var canApply: Bool {
-        !draft.loading && draft.error == nil && !draft.models.isEmpty
+        store.isEditable && !draft.loading && draft.error == nil && !draft.models.isEmpty
             && ModelCatalogSelection.hasPendingChanges(selected: draft.selected,
                                                         choices: choices,
                                                         existing: existingModelIDs)
     }
 
-    private var brandKey: String? {
-        ProviderBrandResolver.resolve(
-            provider: provider,
-            remotes: store.config.remotes.filter { splitProviderModel($0.name).provider == provider }
-        ).iconName
-    }
+    /// 与供应商卡片、候选行同一套解析（完整配置）；首字固定取供应商名，不用弹窗标题。
+    private var icons: ProviderIconCatalog { ProviderIconCatalog(remotes: store.config.remotes) }
 
     var body: some View {
         VStack(spacing: 0) {
             ProviderSheetHeader(title: provider,
                                 subtitle: "取消勾选将移除模型。列表外的模型不变。",
-                                brandKey: brandKey)
+                                brandKey: icons.brandKey(for: provider),
+                                provider: provider,
+                                source: icons.source(for: provider) ?? remote)
             content
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .padding(.horizontal, 20)
+            CoreConfigStatusBanner(store: store)
             if let applyError = draft.applyError {
-                Text(applyError)
-                    .font(.caption)
-                    .foregroundStyle(AppDesign.danger)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 20)
-                    .padding(.top, 8)
+                ProviderSheetMessage(text: applyError)
             }
-            Divider().padding(.top, 14)
-            HStack(spacing: 12) {
-                Button("重新获取") { Task { await fetch() } }.disabled(draft.loading)
-                if !draft.loading, draft.error == nil, !draft.models.isEmpty {
-                    Text("已返回 \(draft.models.count) 个 · 已勾选 \(draft.selected.count) 个")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("应用更改") { apply() }
-                    .keyboardShortcut(.defaultAction)
-                    .buttonStyle(.borderedProminent)
-                    .tint(AppDesign.brand)
-                    .disabled(!canApply)
-            }
-            .padding(16)
+            footer
         }
-        .frame(width: 560, height: 540)
-        .background(AppDesign.canvas)
+        .providerSheetFrame(width: ProviderSheetLayout.formWidth, height: 540)
         .task { await fetch() }
         .onChange(of: draft.selected) { _ in draft.applyError = nil }
+    }
+
+    /// 与新增供应商的选择阶段同一套页脚：左侧辅助操作 + 计数，右侧 取消 / 保存。
+    private var footer: some View {
+        ProviderSheetFooter(leading: {
+            Button(ProviderCatalogCopy.refetchTitle) { Task { await fetch() } }
+                .disabled(draft.loading)
+            if !draft.loading, draft.error == nil, !draft.models.isEmpty {
+                Text(ProviderCatalogCopy.summary(returned: draft.models.count, selected: draft.selected.count))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+                    .lineLimit(1)
+            }
+        }, trailing: {
+            Button("取消") { dismiss() }
+                .keyboardShortcut(.cancelAction)
+            Button(ProviderCatalogCopy.saveTitle) { apply() }
+                .providerPrimaryAction()
+                .disabled(!canApply)
+        })
     }
 
     @ViewBuilder
     private var content: some View {
         if draft.loading {
-            ProgressView("正在获取模型列表…")
+            ProgressView(ProviderCatalogCopy.fetching)
         } else if let error = draft.error {
             AppPageState(title: "获取失败", detail: error, symbol: "exclamationmark.triangle")
         } else if draft.models.isEmpty {
             AppPageState(title: "供应商未返回任何模型", detail: "检查接口设置后重新获取。", symbol: "tray")
         } else {
-            List(draft.models, id: \.self) { model in
-                ModelSelectionToggle(model: model, selection: $draft.selected)
-            }
-            .scrollContentBackground(.hidden)
-            .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+            ProviderModelChoiceList(models: draft.models, selection: $draft.selected)
         }
     }
 

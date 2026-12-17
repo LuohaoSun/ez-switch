@@ -108,11 +108,17 @@ struct ProviderEditSheet: View {
             : "供应商设置 · 应用于全部 \(group.modelRemotes.count) 个模型"
     }
 
+    /// 与供应商页、工作区同一套图标解析；`group` 是该供应商的完整记录（两个入口都按未过滤的记录构造）。
+    private var icons: ProviderIconCatalog { ProviderIconCatalog(remotes: group.remotes) }
+
     var body: some View {
         VStack(spacing: 0) {
+            // 首字固定取自打开时的供应商名：既不随弹窗标题，也不随名称输入框里未保存的草稿变化。
             ProviderSheetHeader(title: group.provider,
                                 subtitle: headerSubtitle,
-                                brandKey: ProviderBrandResolver.resolve(group).iconName)
+                                brandKey: icons.brandKey(for: group.provider),
+                                provider: group.provider,
+                                source: icons.source(for: group.provider))
             Form {
                 if let definition = connectorDefinition {
                     nameSection

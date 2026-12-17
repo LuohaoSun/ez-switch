@@ -543,11 +543,11 @@ struct FakeEditSheet: View {
     var body: some View {
         VStack(spacing: 0) {
             ProviderSheetHeader(title: source == nil ? "添加路由" : "编辑路由",
-                                subtitle: "客户端请求时使用的固定模型 ID",
+                                subtitle: RouteCopy.sheetSubtitle,
                                 symbol: "arrow.triangle.branch")
             Form {
                 Section {
-                    TextField("对外模型 ID", text: $draft.modelID)
+                    TextField(RouteCopy.fieldTitle, text: $draft.modelID)
                         .font(.system(.body, design: .monospaced))
                 } footer: {
                     VStack(alignment: .leading, spacing: 2) {
@@ -563,14 +563,15 @@ struct FakeEditSheet: View {
             footer
         }
         .providerSheetFrame(width: ProviderSheetLayout.compactWidth, height: 230)
-        .alert("删除这条路由？", isPresented: $draft.confirmDelete) {
+        .alert(Text(RouteCopy.deleteTitle), isPresented: $draft.confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
                 if let src = source { store.removeFake(id: src.id) }
                 dismiss()
             }
         } message: {
-            Text(verbatim: "客户端将无法再使用此模型 ID。供应商模型会保留。")
+            // 与路由工作区里的删除确认同一套文案（`RouteCopy`）。
+            Text(verbatim: RouteCopy.deleteMessage(routeID: source?.fakeModelID))
         }
     }
 
@@ -591,14 +592,9 @@ struct FakeEditSheet: View {
 
     /// 即时校验（红字）；nil = 可以保存
     private var errorText: String? {
-        let mid = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if mid.isEmpty { return "模型 ID 不能为空" }
-        if store.config.fakes.contains(where: {
-            $0.id != source?.id && $0.fakeModelID == mid
-        }) {
-            return "\(mid) 已存在"
-        }
-        return nil
+        RouteCopy.validationError(
+            draft.modelID,
+            others: store.config.fakes.filter { $0.id != source?.id }.map(\.fakeModelID))
     }
 
     private func save() {
