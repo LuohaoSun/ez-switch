@@ -60,6 +60,47 @@ enum ActivityTheme {
     }
 }
 
+/// 请求状态的强调档位：异常强调、成功降噪。
+///
+/// 表格、时间线、流向图共用这一套判定，所以「哪些请求值得看一眼」在三处一致：
+/// - `quiet`：已正常结束（成功 / 取消）。纯次要色文字，没有胶囊、状态轨和状态点。
+/// - `live`：进行中的正常阶段（等待响应 / 接收 / 生成）。语义色文字，不加胶囊。
+/// - `alert`：失败、回退、输出停顿，或进行中却已等待过久（慢请求）。语义色胶囊 + 状态轨。
+enum ActivityEmphasis {
+    case quiet, live, alert
+}
+
+extension ActivityRowModel {
+    var emphasis: ActivityEmphasis {
+        if phase == .failed || phase == .fallenBack || isStalled { return .alert }
+        if isActive { return ActivityFilter.slow.includes(self) ? .alert : .live }
+        return didFallback ? .alert : .quiet
+    }
+
+    /// 表格 / 时间线显示的状态文字：正常结束的「✓ 」前缀只是成功噪音，去掉；
+    /// 异常保留「! / ↩」等符号前缀，作为不依赖颜色的辅助线索。
+    var displayStatusText: String {
+        emphasis == .quiet ? statusText.replacingOccurrences(of: "✓ ", with: "") : statusText
+    }
+
+    /// 状态文字 / 状态点的颜色：正常结束降为次要色，其余沿用语义色。
+    var statusForeground: Color {
+        emphasis == .quiet ? Color.secondary : ActivityTheme.color(for: tone)
+    }
+}
+
+extension ActivityFilter {
+    /// 异常类筛选在有命中时着色（失败玫瑰、回退 / 慢请求琥珀、停顿紫）；其余保持中性。
+    var alertColor: Color? {
+        switch self {
+        case .failed: return ActivityTheme.rose
+        case .fallback, .slow: return ActivityTheme.amber
+        case .stalled: return ActivityTheme.violet
+        case .all, .active: return nil
+        }
+    }
+}
+
 /// 状态行上的小胶囊：图标或圆点 + 文字，底色取语义色 11%。
 private struct ActivityStatusChip: View {
     let text: String
@@ -84,6 +125,7 @@ private struct ActivityStatusChip: View {
 }
 
 /// 快速筛选：选中为钴蓝淡底，悬停只给一层极淡底色，不改变尺寸。
+/// 异常类筛选有命中时，计数着语义色（一眼看出哪里出了问题）；计数为 0 的筛选整体淡一档。
 private struct ActivityFilterChip: View {
     let filter: ActivityFilter
     let count: Int
@@ -93,11 +135,17 @@ private struct ActivityFilterChip: View {
     @StateObject private var hover = HoverState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private var countColor: Color {
+        if let alert = filter.alertColor, count > 0 { return alert }
+        if isSelected { return ActivityTheme.cobalt }
+        return Color.secondary.opacity(count == 0 ? 0.5 : 0.85)
+    }
+
     var body: some View {
         Button(action: action) {
             HStack(spacing: 5) {
                 Text(filter.rawValue)
-                Text(String(count)).monospacedDigit().opacity(isSelected ? 1 : 0.7)
+                Text(String(count)).monospacedDigit().foregroundStyle(countColor)
             }
             .font(ActivityTypeScale.labelMedium)
             .padding(.horizontal, 8).padding(.vertical, 4)
@@ -151,7 +199,7 @@ struct LogWindowView: View {
 
                 foot
                     .padding(.horizontal, hPad)
-                    .padding(.vertical, 8)
+                    .padding(.vertical, 6)
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         }
@@ -204,7 +252,7 @@ struct LogWindowView: View {
                 }
             }
         }
-        .cardSurface(padding: AppDesign.Space.card)
+        .cardSurface(padding: 12)
     }
 
     /// 流向图放在一块嵌入底上：节点是浅色 / 石墨卡片，连线在底色上更清楚。底色不改变图的几何高度。
@@ -224,23 +272,57 @@ struct LogWindowView: View {
                     in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous))
     }
 
+    /// 图表状态行：视图切换 + 进行中概况在左，时间范围与折叠在右，放得下就同一行；
+    /// 窄了回落成两行：控件一行，概况一行。
+    /// 概况里只有「进行中 / 已暂停」是胶囊；等待首字与生成中是正常阶段，只用一行次要色文字，
+    /// 只有出现输出停顿才升级成紫色胶囊——异常强调，正常降噪。
     private var statusLine: some View {
         let active = model.activeRows
         let stalled = active.filter(\.isStalled).count
         let generating = active.filter { $0.firstOutputMS != nil && !$0.isStalled }.count
         let waiting = active.count - stalled - generating
-        return HStack(spacing: 8) {
-            Picker("图表", selection: $model.visualization) {
-                ForEach(ActivityVisualization.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-            }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 139)
-            ActivityStatusChip(text: model.paused ? "已暂停" : "进行中 \(active.count)",
+        return ViewThatFits(in: .horizontal) {
+            HStack(spacing: 8) {
+                visualizationPicker
+                statusSummary(activeCount: active.count, waiting: waiting, generating: generating, stalled: stalled)
+                Spacer(minLength: 0)
+                timeControls
+            }
+            VStack(alignment: .leading, spacing: 6) {
+                HStack(spacing: 8) {
+                    visualizationPicker
+                    Spacer(minLength: 0)
+                    timeControls
+                }
+                statusSummary(activeCount: active.count, waiting: waiting, generating: generating, stalled: stalled)
+            }
+        }
+        .font(ActivityTypeScale.pill).monospacedDigit().lineLimit(1)
+    }
+
+    private var visualizationPicker: some View {
+        Picker("图表", selection: $model.visualization) {
+            ForEach(ActivityVisualization.allCases, id: \.self) { Text($0.rawValue).tag($0) }
+        }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 139)
+    }
+
+    private func statusSummary(activeCount: Int, waiting: Int, generating: Int, stalled: Int) -> some View {
+        HStack(spacing: 8) {
+            ActivityStatusChip(text: model.paused ? "已暂停" : "进行中 \(activeCount)",
                                symbol: statusSymbol, color: statusColor)
-            if !active.isEmpty {
-                ActivityStatusChip(text: "等待首字 \(waiting)", color: ActivityTheme.amber)
-                ActivityStatusChip(text: "生成中 \(generating)", color: ActivityTheme.teal)
+            if activeCount > 0 {
+                Text("等待首字 \(waiting) · 生成中 \(generating)")
+                    .font(ActivityTypeScale.cell)
+                    .foregroundStyle(.secondary)
                 if stalled > 0 { ActivityStatusChip(text: "停顿 \(stalled)", color: ActivityTheme.violet) }
             }
-            Spacer(minLength: 0)
+        }
+        .fixedSize()
+    }
+
+    /// 时间范围（仅时间线）与图表折叠按钮。
+    private var timeControls: some View {
+        HStack(spacing: 8) {
             if model.visualization == .timeline && model.chartExpanded {
                 Picker("时间范围", selection: $model.timeWindow) {
                     ForEach(ActivityWindow.allCases, id: \.self) { Text("近 \($0.title)").tag($0) }
@@ -260,7 +342,7 @@ struct LogWindowView: View {
             .help(model.chartExpanded ? "收起图表" : "展开图表")
             .accessibilityLabel(model.chartExpanded ? "收起图表" : "展开图表")
         }
-        .font(ActivityTypeScale.pill).monospacedDigit().lineLimit(1)
+        .fixedSize()
     }
 
     private var statusSymbol: String {
@@ -347,25 +429,19 @@ struct LogWindowView: View {
         .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.card, clipsContent: true))
     }
 
+    /// 空态只留一行：符号 + 一句话，不再附说明。
     private var emptyState: some View {
-        VStack(spacing: 8) {
+        HStack(spacing: 8) {
             Image(systemName: isSearching ? "magnifyingglass" : "tray")
-                .font(.system(size: 15, weight: .medium))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(.tertiary)
-                .frame(width: 36, height: 36)
-                .background(ActivityTheme.well, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
                 .accessibilityHidden(true)
-            VStack(spacing: 4) {
-                Text(isSearching ? "没有匹配的请求" : "暂无请求记录")
-                    .font(ActivityTypeScale.labelMedium)
-                    .foregroundStyle(.secondary)
-                Text(isSearching ? "尝试更换搜索词或筛选条件。" : "服务启动和转发请求会显示在这里。")
-                    .font(ActivityTypeScale.cell)
-                    .foregroundStyle(.tertiary)
-            }
+            Text(isSearching ? "没有匹配的请求" : "暂无请求记录")
+                .font(ActivityTypeScale.labelMedium)
+                .foregroundStyle(.secondary)
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 24)
+        .padding(.vertical, 22)
         .padding(.horizontal, 20)
     }
 
@@ -373,22 +449,20 @@ struct LogWindowView: View {
         model.filter != .all || !model.query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
     }
 
+    /// 页脚只陈述保留容量与超限情况（数据），不再常驻刷新频率或操作提示；没有内容时整行不出现。
+    @ViewBuilder
     private var foot: some View {
-        HStack(spacing: 6) {
-            Circle()
-                .fill(model.paused ? ActivityTheme.amber : ActivityTheme.teal)
-                .frame(width: 5, height: 5)
-                .accessibilityHidden(true)
-            Text(footText)
+        let text = footText
+        if !text.isEmpty {
+            Text(text)
                 .font(ActivityTypeScale.cell)
                 .foregroundStyle(.tertiary)
+                .frame(maxWidth: .infinity, alignment: .leading)
         }
-        .frame(maxWidth: .infinity, alignment: .leading)
     }
 
     private var footText: String {
         var parts: [String] = []
-        parts.append(model.paused ? "显示已暂停 · 恢复后继续更新" : "每秒刷新 · 点击条目查看详情")
         if model.capacity > 0 { parts.append("保留最近 \(model.capacity) 个请求") }
         if model.evictedCount > 0 { parts.append("已超出保留上限 \(model.evictedCount) 个请求") }
         return parts.joined(separator: "　·　")

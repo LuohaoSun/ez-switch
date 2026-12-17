@@ -48,7 +48,7 @@ struct TTFTBreakdownView: View {
 
     var body: some View {
         let parts = stages
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 9) {
             heading
             segmentBar(parts)
             legend(parts)
@@ -73,7 +73,7 @@ struct TTFTBreakdownView: View {
             }
             Spacer(minLength: 4)
             HStack(alignment: .firstTextBaseline, spacing: 5) {
-                Text("建连 + 上传")
+                Text("建连+上传")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                 Text(PerformanceFormat.networkShare(timing.networkShare))
@@ -117,7 +117,7 @@ struct TTFTBreakdownView: View {
         LazyVGrid(
             columns: [GridItem(.adaptive(minimum: 92, maximum: 220), spacing: 12, alignment: .topLeading)],
             alignment: .leading,
-            spacing: 10
+            spacing: 8
         ) {
             ForEach(parts) { part in
                 VStack(alignment: .leading, spacing: 3) {
@@ -131,9 +131,11 @@ struct TTFTBreakdownView: View {
                             .lineLimit(1)
                     }
                     HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        // 该阶段耗时为 0（例如复用连接时的建连）是明确的零值，用次要色，与有耗时的阶段区分。
                         Text(part.ms > 0 && part.ms < 1 ? "<1 ms" : PerformanceFormat.milliseconds(part.ms))
                             .font(.system(.callout, design: .rounded).weight(.medium))
                             .monospacedDigit()
+                            .foregroundStyle(part.ms > 0 ? Color.primary : Color.secondary)
                             .lineLimit(1)
                             .minimumScaleFactor(0.8)
                         Text(shareText(part.ms))
