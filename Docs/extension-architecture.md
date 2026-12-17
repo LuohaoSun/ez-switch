@@ -2,6 +2,15 @@
 
 本文说明 EZ Switch 内置扩展的分层、运行时契约与移除方式。它面向仓库维护者，不是用户使用指引；用户侧能力见[扩展说明](extensions.md)。
 
+## 进程归属
+
+2.0 的界面进程（`runFrontend()`）与核心进程（`runCore()`）链接同一个 `EZSwitch` 库，所以每个扩展的代码两边都会编入，运行时只在对应进程里被调用：
+
+- 核心：转发与出站策略（出站代理）、CLI 控制套接字与命令执行（本机托管时）、吞吐采样与用量读写（Token 监控）。
+- 界面：扩展卡片、`ezs` 链接的安装、连接已有核心时的 CLI 套接字与转发、菜单栏 Token 监控（读取核心每秒推送的快照镜像，自己不采样）。
+
+进程模型见[核心、运行模式与连接](core-2.0.md)。
+
 ## 分层
 
 扩展由宿主通用层与具体连接器两层构成，二者职责分离：
@@ -20,8 +29,14 @@
 `Sources/EZSwitch/BuiltinExtensions.swift` 统一注册具体可选扩展与连接器。
 
 - `connectors`：向 `ExtensionRegistry` 提供连接器定义（当前列表为空，没有内置连接器）；
-- `panes` 向设置页提供出站代理、命令行工具、Token 监控等独立卡片。
-- `start`：在启动时接入 `ExtensionRuntime`。
+- `panes`：向设置页提供出站代理、命令行工具、Token 监控等独立卡片。
+- `start`：在界面启动时接入 `ExtensionRuntime`。
+- `startCore`：核心启动时调用，启动 CLI 控制套接字（若编入）并启动吞吐采样；`startCoreSampling` / `liveThroughput` 是采样与读数入口，未编入 Token 监控时返回 `nil`。
+- `startFrontend`：界面启动时调用，只启动界面类扩展（菜单栏 Token 监控）。
+- `cliReply` / `forwardCLI`：连接已有核心时，核心通过 `POST /api/v1/cli` 执行命令，界面的 CLI 套接字把请求转发过去。
+- `outboundPolicy`（按远端或来源）：转发时解析出站策略，未编入代理扩展时返回 `.direct`。
+- `providerRenamed` / `providerRemoved` / `pruneSelections`：供应商改名、删除或外部编辑后，清理扩展按名字保存的选择。
+- `outputObserver` / `recordUsage`：把流式输出与用量交给吞吐采样。
 
 除该文件与各扩展自身目录外，主干不出现任何扩展专有名称。
 
@@ -30,8 +45,8 @@
 扩展的实现、状态、专有 UI 与测试集中在一处：
 
 - 出站代理面板：`Sources/EZSwitch/Extensions/Proxy/`（通用策略与传输在主干 `OutboundPolicy.swift`，不属任何连接器）
-- `Sources/EZSwitch/Extensions/CLI/` 管理命令行安装、命令执行和控制套接字。客户端单独编译为 `ezs`，随扩展一起裁剪。`extensions.cli.enabled` 缺省为真，兼容旧配置。
-- `Sources/EZSwitch/Extensions/TPS/` 管理菜单栏、弹窗和分钟采样。`extensions.tps.enabled` 缺省为假。宿主仅传递有效事件数量、尝试时间及统计数据。停用后不再创建观察器。
+- `Sources/EZSwitch/Extensions/CLI/` 管理命令行安装、命令执行和控制套接字。客户端单独编译为 `ezs`，随扩展一起裁剪。`extensions.cli.enabled` 缺省为真，兼容旧配置，保存在核心的配置里。
+- `Sources/EZSwitch/Extensions/TPS/` 管理核心侧采样（`TPSCore`）与界面侧的菜单栏、弹窗和曲线镜像。核心始终采样；菜单栏是否显示是当前账户的 UserDefaults 偏好 `EZSwitch.tps.menuBarVisible`，不进共享配置。旧配置的 `extensions.tps.enabled`（缺省为假）只在偏好从未设置时迁移一次。宿主仅传递有效事件数量、尝试时间及统计数据。
 - 连接器（当前无内置）：约定集中在 `Sources/EZSwitch/Extensions/<连接器>/`，专有测试在 `Tests/EZSwitchTests/Extensions/<连接器>/`
 
 目录按扩展划分，便于整体增删，不需要在主干各文件中散点摘除。
@@ -45,7 +60,7 @@
 - `EZSWITCH_DISABLE_CLI=1` 排除命令行扩展、`ezs` 可执行文件与对应测试。打包时也跳过该文件。
 - `EZSWITCH_DISABLE_TPS=1` 排除菜单栏 TPS 扩展、采样与曲线测试。活动列表仍可显示每次请求的两种 TPS。
 
-省略开关时三项都编入应用，可在设置中分别控制运行时开关。
+开关在构建时同时作用于界面与核心两个可执行文件。省略开关时三项都编入应用，可在设置中分别控制运行时开关。
 
 ## 移除契约
 
@@ -76,8 +91,8 @@ bash Scripts/check-extension-boundaries.sh
 ## 明确未声明
 
 - 扩展没有拆成独立 SwiftPM 模块，也不是第三方动态插件；它们是同一 target 内按构建开关可裁剪的编译单元，通过宿主通用接口接入配置和路由。
-- 出站代理只提供「**跟随 macOS 系统代理** + 名单」：不提供手填地址、不为不同来源配置不同代理、不自己解析 PAC 或处理代理认证（全部交给系统）。通用的显式代理类型（`http` / `https` / `socks5`）仍保留在 `OutboundPolicy` / `OutboundTransport` 中，供将来需要时复用。
-- 不支持第三方扩展安装、热加载或插件市场，也不引入常驻服务。
+- 出站代理只提供「**跟随 macOS 系统代理** + 名单」：不提供手填地址、不为不同来源配置不同代理、不自己解析 PAC 或处理代理认证（全部交给系统）。`OutboundPolicy` / `OutboundTransport` 中仍保留显式代理类型（`http` / `https` / `socks5`）的通用实现，但当前没有任何界面或配置入口会启用它们。
+- 不支持第三方扩展安装、热加载或插件市场；扩展本身不引入额外常驻进程，常驻的只有核心。
 
 ## 验证
 
