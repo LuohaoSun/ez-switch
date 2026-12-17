@@ -38,7 +38,7 @@ struct LogWindowView: View {
 
     @StateObject private var model: ActivityViewModel
 
-    init(snapshotProvider: @escaping () -> ActivitySnapshot = { ActivityStore.shared.snapshot() }) {
+    init(snapshotProvider: @escaping () -> ActivitySnapshot = { CoreLive.mirroredActivity() }) {
         _model = StateObject(wrappedValue: ActivityViewModel(snapshotProvider: snapshotProvider))
     }
 

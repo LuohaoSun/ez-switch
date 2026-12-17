@@ -1076,16 +1076,9 @@ struct CoreConfigSyncTests {
         #expect(core.store.coreRevision == winner.revision)
     }
 
-    // MARK: 已知缺口
-
-    /// 生产传输抛出的 `CoreTransportError` 目前没有遵循 `CoreRequestFailure`
-    /// （见 `CoreFrontendBootstrap.swift` 顶部注释：合并时才补这一行扩展）。结果是真实传输下
-    /// `CoreConfigSync` 看不到 409 的最新快照 / 422 的错误原因，只能走“通用失败”分支。
-    /// 补上 `extension CoreTransportError: CoreRequestFailure {}` 之后这条会因“已知问题未再出现”而提示删除。
     @Test func productionTransportErrorsCarryHTTPStatusToTheSync() {
         let error: Error = CoreTransportError.http(status: 409, body: Data("{}".utf8))
-        withKnownIssue("CoreTransportError does not conform to CoreRequestFailure yet") {
-            #expect(error is CoreRequestFailure)
-        }
+        #expect((error as? CoreRequestFailure)?.statusCode == 409)
+        #expect((error as? CoreRequestFailure)?.responseBody == Data("{}".utf8))
     }
 }

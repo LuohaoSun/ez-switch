@@ -91,8 +91,17 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
         }
     }
 
+    func applicationShouldTerminate(_ sender: NSApplication) -> NSApplication.TerminateReply {
+        guard let sync = ConfigStore.shared.coreSync, sync.hasPendingWrites else { return .terminateNow }
+        Task {
+            await sync.waitUntilIdle()
+            sender.reply(toApplicationShouldTerminate: ConfigStore.shared.configSaveError == nil)
+        }
+        return .terminateLater
+    }
+
     func applicationWillTerminate(_ notification: Notification) {
-        ConfigStore.shared.flushPendingConfigWrites()
+        CoreFrontendBootstrap.current?.shutdown()
     }
 
     func applicationDidBecomeActive(_ notification: Notification) {

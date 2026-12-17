@@ -789,14 +789,13 @@ struct CoreManagementIntegrationTests {
         #expect(client.bridge.calls(path: CoreAPI.shutdownPath).isEmpty)
         #expect(core.shutdownRequests.values.isEmpty)
 
-        // 对照：切到本机托管才会创建控制器并 ensureRunning；切回连接模式只 detach，不 stop。
+        // 切回连接模式前停止自己启动的核心，连接模式下不再控制该进程。
         client.session.select(mode: .local, port: core.port)
         #expect(await eventually { client.session.connected && client.spy.calls.contains("ensureRunning") })
         #expect(client.factoryCalls == 1)
         client.session.select(mode: .connect, port: core.port)
-        #expect(await eventually { client.session.connected && client.spy.calls.contains("detach") })
-        #expect(client.spy.calls.allSatisfy { ["ensureRunning", "detach"].contains($0) })
-        #expect(client.spy.calls.filter { $0 == "detach" }.count == 1)
+        #expect(await eventually { client.session.connected && client.spy.calls.contains("stop") })
+        #expect(client.spy.calls == ["ensureRunning", "stop"])
         #expect(client.factoryCalls == 1)
         #expect(core.shutdownRequests.values.isEmpty)
         #expect(client.bridge.strayCalls.isEmpty)

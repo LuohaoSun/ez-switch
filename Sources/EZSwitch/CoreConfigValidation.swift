@@ -98,6 +98,11 @@ struct CoreConfigEditPlan: Equatable {
 enum CoreConfigPlanner {
     static func plan(_ edit: CoreConfigEdit, current: AppConfig,
                      registry: ExtensionRegistry) throws -> CoreConfigEditPlan {
+        // 地址本身不合法时先报告对应接口，避免把格式问题误报为必须更换凭据。
+        let submitted = CoreConfigValidator.changedRemoteIDs(edit.config, versus: CoreConfigRedaction.redact(current))
+        if let problem = CoreConfigValidator.validate(edit.config, endpointsOf: submitted) {
+            throw CoreConfigError.invalid(problem)
+        }
         // 还原即地址绑定的执行点：占位符只会沿用给原来的地址 / 供应商，否则抛 `unresolvedPlaceholder`
         // （正文写明原因并要求重新输入），不会把真实密钥发往改过的地址。
         let restored = try CoreConfigRedaction.restore(edit.config, from: current)

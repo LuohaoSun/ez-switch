@@ -49,7 +49,7 @@ private final class SwitchHarness {
 
     init(credentials: CoreCredentialProviding? = nil) throws {
         let fixture = CoreAuthFixture()
-        let server = MockCoreServer(service: try fixture.makeService())
+        let server = MockCoreServer(service: try CoreAuthService(directory: fixture.hostDirectory))
         server.setHealth(MockCoreServer.healthJSON(port: 39001))
         var configuration = CoreSessionConfiguration()
         configuration.healthInterval = 3600
@@ -225,7 +225,7 @@ struct CoreSessionSwitchTests {
 
     @MainActor @Test func managedHooksStayOnTheirPortAndOnlyShutDownTheVerifiedProcess() async throws {
         let fixture = CoreAuthFixture()
-        let server = MockCoreServer(service: try fixture.makeService())
+        let server = MockCoreServer(service: try CoreAuthService(directory: fixture.hostDirectory))
         let context = CoreProcessContext(version: try #require(CoreVersion("2.0.0")), pid: 4242)
         let hooks = CoreFrontendSupervision.makeHooks(
             credentials: StubCredentials(server.credential), port: { 39001 }, httpClient: server)

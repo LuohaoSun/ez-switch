@@ -712,9 +712,7 @@ struct CoreUserCredentialStore: CoreCredentialProviding {
 
     /// `~/Library/Application Support/EZSwitch/auth`。纯路径计算。
     static func defaultDirectory() -> URL {
-        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
-            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
-        return base.appendingPathComponent("EZSwitch/auth", isDirectory: true)
+        ConfigStore.clientAnchorURL().deletingLastPathComponent().appendingPathComponent("auth", isDirectory: true)
     }
 
     func credential(for mode: CoreMode, port: Int) throws -> CoreAuthCredential {

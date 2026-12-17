@@ -129,23 +129,23 @@ final class MockCoreServer: CoreHTTPClient, @unchecked Sendable {
     // MARK: CoreHTTPClient
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
-        let (seen, reply) = process(request)
-        return try renderREST(reply, request, seen)
+        let (seen, reply, principal) = process(request)
+        return try renderREST(reply, principal, seen)
     }
 
     func stream(_ request: URLRequest) async throws -> (HTTPURLResponse, AsyncThrowingStream<Data, Error>) {
-        let (seen, reply) = process(request)
+        let (seen, reply, principal) = process(request)
         switch reply {
         case .transportFailure(let code):
             throw URLError(code)
         case .events(let source):
-            var headers = try proofHeaders(request, seen, status: 200, body: .stream)
+            var headers = try principal?.responseHeaders(status: 200, body: .stream) ?? [:]
             headers["Content-Type"] = "text/event-stream; charset=utf-8"
             return (try response(request, 200, headers), source.stream)
         case .unsignedEvents(let source):
             return (try response(request, 200, ["Content-Type": "text/event-stream"]), source.stream)
         case .json, .unsigned, .forged:
-            let (data, http) = try renderREST(reply, request, seen)
+            let (data, http) = try renderREST(reply, principal, seen)
             return (http, AsyncThrowingStream { continuation in
                 continuation.yield(data)
                 continuation.finish()
@@ -153,7 +153,8 @@ final class MockCoreServer: CoreHTTPClient, @unchecked Sendable {
         }
     }
 
-    private func renderREST(_ reply: Reply, _ request: URLRequest, _ seen: Seen) throws -> (Data, HTTPURLResponse) {
+    private func renderREST(_ reply: Reply, _ principal: CoreAuthAuthenticated?, _ seen: Seen) throws -> (Data, HTTPURLResponse) {
+        let request = URLRequest(url: URL(string: "http://127.0.0.1:\(seen.port ?? 0)\(seen.target)")!)
         switch reply {
         case .transportFailure(let code):
             throw URLError(code)
@@ -161,7 +162,9 @@ final class MockCoreServer: CoreHTTPClient, @unchecked Sendable {
             // REST 路径不应得到事件流；返回空 200，让断言暴露误用。
             return (Data(), try response(request, 200, [:]))
         case .json(let status, let text):
-            return try signed(request, seen, status: status, body: Data(text.utf8))
+            let data = Data(text.utf8)
+            let headers = try principal?.responseHeaders(status: status, body: .bytes(data)) ?? [:]
+            return (data, try response(request, status, headers))
         case .unsigned(let status, let text):
             return (Data(text.utf8), try response(request, status, [:]))
         case .forged(let status, let text):
@@ -172,7 +175,7 @@ final class MockCoreServer: CoreHTTPClient, @unchecked Sendable {
 
     // MARK: 内部
 
-    private func process(_ request: URLRequest) -> (Seen, Reply) {
+    private func process(_ request: URLRequest) -> (Seen, Reply, CoreAuthAuthenticated?) {
         let url = request.url!
         let seen = Seen(method: request.httpMethod ?? "", target: CoreAuthWire.target(for: url) ?? "",
                         host: url.host, port: url.port, headers: request.allHTTPHeaderFields ?? [:],
@@ -182,10 +185,10 @@ final class MockCoreServer: CoreHTTPClient, @unchecked Sendable {
         let handler = routeHandler
         lock.unlock()
         // 与真实核心一致：认证失败 → 401 且没有证明。
-        guard (try? authenticate(request, seen)) != nil else {
-            return (seen, .unsigned(401, #"{"error":"unauthorized"}"#))
+        guard let principal = try? authenticate(request, seen) else {
+            return (seen, .unsigned(401, #"{"error":"unauthorized"}"#), nil)
         }
-        return (seen, handler(seen))
+        return (seen, handler(seen), principal)
     }
 
     private func authenticate(_ request: URLRequest, _ seen: Seen) throws -> CoreAuthAuthenticated {

@@ -76,7 +76,7 @@ final class CoreSupervisorController: CoreProcessControlling {
 }
 
 enum CoreFrontendSupervision {
-    /// Release 只接受与宿主同 Team 的签名；仅 DEBUG 构建放行随 App 内置的未签名核心。
+    /// 随 App 内置的核心受代码完整性与 SHA-256 校验；开发环境也可使用临时核心。
     static var defaultSigningPolicy: CoreSigningPolicy {
         #if DEBUG
         return .developmentUnsignedBundled
