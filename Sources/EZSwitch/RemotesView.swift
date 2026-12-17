@@ -49,104 +49,11 @@ struct RemotesView: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack {
-                    Text("供应商").font(.headline)
-                    Spacer()
-                    Text("\(visibleGroups.count)").font(.caption).foregroundStyle(.secondary)
-                }.padding(.horizontal, 16).padding(.top, 20)
-                List(selection: providerSelection) {
-                    ForEach(visibleGroups) { group in
-                        HStack(spacing: 8) {
-                            if ui.query.isEmpty {
-                                Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
-                                    .help("拖动调整供应商顺序")
-                            }
-                            Text(group.provider).lineLimit(1).truncationMode(.middle)
-                                .help(group.provider)
-                            Spacer(minLength: 4)
-                            if group.remotes.contains(where: \.needsCredentials) {
-                                Image(systemName: "exclamationmark.circle.fill").foregroundStyle(.orange)
-                                    .help("存在待配置凭据")
-                            }
-                            Text("\(group.remotes.count)").font(.caption).foregroundStyle(.secondary)
-                        }
-                        .modifier(NativeListRow())
-                        .tag(group.provider)
-                        .listRowSeparator(.hidden)
-                        .moveDisabled(!ui.query.isEmpty)
-                    }
-                    .onMove { offsets, destination in
-                        guard ui.query.isEmpty else { return }
-                        let groups = visibleGroups
-                        let sources = offsets.map { groups[$0].provider }
-                        let target = destination < groups.count ? groups[destination].provider : nil
-                        store.moveProviders(sources: sources, before: target)
-                    }
-                }
-                .listStyle(.sidebar)
-                .scrollContentBackground(.hidden)
-                .scrollIndicators(.hidden)
-                .onDeleteCommand { requestDelete() }
-            }
-            .frame(width: 260)
-            .background(Color(nsColor: .windowBackgroundColor))
+            sidebar
             Divider()
-            VStack(alignment: .leading, spacing: 0) {
-                CoreConfigStatusBanner(store: store)
-                if let group = currentGroup {
-                    HStack(alignment: .top, spacing: 12) {
-                        VStack(alignment: .leading, spacing: 6) {
-                            Text(group.provider).font(.title2.bold()).lineLimit(1)
-                            Text(providerAddress).font(.caption).foregroundStyle(.secondary)
-                                .lineLimit(1).truncationMode(.middle).help(providerAddress)
-                            Text("\(group.remotes.count) 个匹配模型 / 共 \(allCurrentRemotes.count) 个")
-                                .font(.caption).foregroundStyle(.secondary)
-                        }
-                    }.padding(20)
-                    HStack(spacing: 8) {
-                        TextField("模型 ID", text: $ui.newModel)
-                            .font(.system(.body, design: .monospaced))
-                            .onSubmit { addModel(to: group.provider) }
-                            .onChange(of: ui.newModel) { _ in ui.modelError = nil }
-                        Button { addModel(to: group.provider) } label: {
-                            Image(systemName: "plus")
-                        }
-                        .help("添加模型到 \(group.provider)")
-                        .disabled(ui.newModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                                  || !store.isEditable)
-                    }
-                    .padding(.horizontal, 20)
-                    if let error = ui.modelError {
-                        Text(error).font(.caption).foregroundStyle(.red)
-                            .padding(.horizontal, 20).padding(.top, 4)
-                    }
-                    List(selection: modelSelection) {
-                        ForEach(group.remotes) { remote in
-                            EditableModelRow(store: store, remote: remote, used: usedIDs.contains(remote.id),
-                                             canReorder: ui.query.isEmpty) {
-                                ui.selection = .model(remote.id)
-                                requestDelete()
-                            }
-                            .tag(remote.id)
-                        }
-                            .onMove { offsets, destination in
-                                guard ui.query.isEmpty else { return }
-                                let sources = offsets.map { group.remotes[$0].id }
-                                let target = destination < group.remotes.count
-                                    ? group.remotes[destination].id : nil
-                                store.moveModels(provider: group.provider, sources: sources, before: target)
-                            }
-                    }.listStyle(.inset)
-                        .onDeleteCommand { requestDelete() }
-                } else {
-                    EmptyState(title: store.config.remotes.isEmpty ? "添加第一个供应商" : "没有匹配的模型",
-                               detail: store.config.remotes.isEmpty ? "点击右上角添加供应商及其第一个模型。" : "尝试其他搜索词。",
-                               symbol: "server.rack")
-                    Spacer()
-                }
-            }.frame(minWidth: 390, maxWidth: .infinity, maxHeight: .infinity)
+            detail
         }
+        .background(AppDesign.canvas)
         .onChange(of: ui.query) { _ in reconcileSelection() }
         .onChange(of: currentGroup?.provider) { _ in
             ui.newModel = ""
@@ -207,6 +114,152 @@ struct RemotesView: View {
         } message: {
             Text(deleteMessage)
         }
+    }
+
+    // MARK: 左栏：供应商列表
+
+    /// 左栏宽度上限 260pt；窄窗口下可收到 200pt，右栏优先保住可读宽度。
+    private var sidebar: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack(spacing: 8) {
+                Text("供应商").font(.headline)
+                CountBadge(count: visibleGroups.count)
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, 16).padding(.top, 20)
+            List(selection: providerSelection) {
+                ForEach(visibleGroups) { group in
+                    providerRow(group)
+                        .modifier(NativeListRow())
+                        .tag(group.provider)
+                        .listRowSeparator(.hidden)
+                        .moveDisabled(!ui.query.isEmpty)
+                }
+                .onMove { offsets, destination in
+                    guard ui.query.isEmpty else { return }
+                    let groups = visibleGroups
+                    let sources = offsets.map { groups[$0].provider }
+                    let target = destination < groups.count ? groups[destination].provider : nil
+                    store.moveProviders(sources: sources, before: target)
+                }
+            }
+            .listStyle(.sidebar)
+            .scrollContentBackground(.hidden)
+            .scrollIndicators(.hidden)
+            .onDeleteCommand { requestDelete() }
+        }
+        .frame(minWidth: 200, idealWidth: 260, maxWidth: 260)
+        .background(AppDesign.canvas)
+    }
+
+    /// 品牌图标 + 名称 + 待凭据标记 + 模型数。拖动排序由 `onMove` 提供，不再占一枚手柄图标。
+    private func providerRow(_ group: RemoteGroup) -> some View {
+        HStack(spacing: 8) {
+            ProviderBrandTile(brandKey: ProviderBrandResolver.resolve(group).iconName,
+                              label: group.provider, size: 22)
+            Text(group.provider).lineLimit(1).truncationMode(.middle)
+            Spacer(minLength: 4)
+            if group.remotes.contains(where: \.needsCredentials) {
+                Image(systemName: "exclamationmark.circle.fill")
+                    .foregroundStyle(AppDesign.warning)
+                    .help("存在待配置凭据")
+            }
+            Text("\(group.remotes.count)")
+                .font(.caption)
+                .monospacedDigit()
+                .foregroundStyle(.secondary)
+        }
+        .help(ui.query.isEmpty ? "\(group.provider)；拖动调整供应商顺序" : group.provider)
+    }
+
+    // MARK: 右栏：当前供应商
+
+    private var detail: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            CoreConfigStatusBanner(store: store)
+            if let group = currentGroup {
+                detailHeader(group)
+                addModelRow(group)
+                if let error = ui.modelError {
+                    Text(error).font(.caption).foregroundStyle(AppDesign.danger)
+                        .padding(.horizontal, 20).padding(.top, 4)
+                }
+                modelList(group)
+            } else {
+                EmptyState(title: store.config.remotes.isEmpty ? "添加第一个供应商" : "没有匹配的模型",
+                           detail: store.config.remotes.isEmpty ? "点击右上角添加供应商及其第一个模型。" : "尝试其他搜索词。",
+                           symbol: "server.rack")
+                Spacer()
+            }
+        }
+        .frame(minWidth: 340, maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    /// 标题区：品牌图标 + 名称 + 地址胶囊 + 匹配数。地址 / 名称都单行截断，窄栏不换行。
+    private func detailHeader(_ group: RemoteGroup) -> some View {
+        HStack(alignment: .center, spacing: 14) {
+            ProviderBrandTile(brandKey: ProviderBrandResolver.resolve(group).iconName,
+                              label: group.provider, size: 44)
+            VStack(alignment: .leading, spacing: 5) {
+                Text(group.provider).font(.title2.weight(.semibold)).lineLimit(1)
+                Text(providerAddress)
+                    .font(.system(.caption, design: .monospaced))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1).truncationMode(.middle)
+                    .padding(.horizontal, 7).padding(.vertical, 2)
+                    .background(AppDesign.inset,
+                                in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
+                    .help(providerAddress)
+                Text("\(group.remotes.count) 个匹配模型 / 共 \(allCurrentRemotes.count) 个")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 20).padding(.top, 20).padding(.bottom, 14)
+    }
+
+    private func addModelRow(_ group: RemoteGroup) -> some View {
+        HStack(spacing: 8) {
+            TextField("模型 ID", text: $ui.newModel)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(.body, design: .monospaced))
+                .onSubmit { addModel(to: group.provider) }
+                .onChange(of: ui.newModel) { _ in ui.modelError = nil }
+            Button { addModel(to: group.provider) } label: {
+                Image(systemName: "plus")
+            }
+            .buttonStyle(.borderedProminent)
+            .tint(AppDesign.brand)
+            .help("添加模型到 \(group.provider)")
+            .disabled(ui.newModel.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                      || !store.isEditable)
+        }
+        .padding(.horizontal, 20)
+    }
+
+    private func modelList(_ group: RemoteGroup) -> some View {
+        List(selection: modelSelection) {
+            ForEach(group.remotes) { remote in
+                EditableModelRow(store: store, remote: remote, used: usedIDs.contains(remote.id),
+                                 canReorder: ui.query.isEmpty) {
+                    ui.selection = .model(remote.id)
+                    requestDelete()
+                }
+                .tag(remote.id)
+            }
+            .onMove { offsets, destination in
+                guard ui.query.isEmpty else { return }
+                let sources = offsets.map { group.remotes[$0].id }
+                let target = destination < group.remotes.count
+                    ? group.remotes[destination].id : nil
+                store.moveModels(provider: group.provider, sources: sources, before: target)
+            }
+        }
+        .listStyle(.inset)
+        .scrollContentBackground(.hidden)
+        .onDeleteCommand { requestDelete() }
+        .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+        .padding(.horizontal, 20).padding(.top, 14).padding(.bottom, 20)
     }
 
     private var usedIDs: Set<UUID> { Set(store.config.fakes.flatMap(\.orderedRemoteIDs)) }
@@ -400,7 +453,7 @@ private struct EditableModelRow: View {
                 }
                 if remote.needsCredentials {
                     Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(.orange).help("凭据待配置")
+                        .foregroundStyle(AppDesign.warning).help("凭据待配置")
                         .accessibilityLabel("凭据待配置")
                 }
                 Button(role: .destructive, action: onDelete) {
@@ -410,7 +463,7 @@ private struct EditableModelRow: View {
                 .accessibilityLabel("删除模型 \(remote.model)")
             }
             if let error = draft.error {
-                Text(error).font(.caption).foregroundStyle(.red)
+                Text(error).font(.caption).foregroundStyle(AppDesign.danger)
             }
         }
         .modifier(NativeListRow())
@@ -500,6 +553,8 @@ struct RemoteEditSheet: View {
     private let addingModelToProvider: Bool
     /// 非 nil 时页脚显示“返回”，交回预设列表（新增供应商的第二步）。
     private let onBackToPresets: (() -> Void)?
+    /// 新增供应商时标题区展示的预设品牌图标 key；自定义供应商为 nil（显示中性图标）。
+    private let presetBrandKey: String?
 
     @StateObject private var draft: RemoteEditDraft
     @Environment(\.dismiss) private var dismiss
@@ -510,6 +565,7 @@ struct RemoteEditSheet: View {
         self.store = store
         self.source = source
         self.onBackToPresets = onBackToPresets
+        self.presetBrandKey = preset?.iconName
         self.managesConnection = source == nil && template == nil
         self.addingModelToProvider = source == nil && template != nil
         let initial = RemoteEditDraft(source: source ?? template, preset: preset,
@@ -518,8 +574,33 @@ struct RemoteEditSheet: View {
         _draft = StateObject(wrappedValue: initial)
     }
 
+    /// 标题区品牌图标：新增供应商取预设品牌；已有供应商按现有配置解析。
+    private var headerBrandKey: String? {
+        if managesConnection { return presetBrandKey }
+        let provider = draft.providerName
+        return ProviderBrandResolver.resolve(
+            provider: provider,
+            remotes: store.config.remotes.filter { splitProviderModel($0.name).provider == provider }
+        ).iconName
+    }
+
+    private var headerTitle: String {
+        guard managesConnection else { return draft.providerName }
+        let name = draft.providerName.trimmingCharacters(in: .whitespacesAndNewlines)
+        return name.isEmpty ? "添加供应商" : name
+    }
+
+    private var headerSubtitle: String? {
+        if managesConnection {
+            if let models = draft.catalogModels { return "已获取 \(models.count) 个模型，选择要添加的条目" }
+            return "新供应商 · 连接设置"
+        }
+        return source == nil ? "添加模型" : "编辑模型"
+    }
+
     var body: some View {
         VStack(spacing: 0) {
+            ProviderSheetHeader(title: headerTitle, subtitle: headerSubtitle, brandKey: headerBrandKey)
             if managesConnection, let models = draft.catalogModels {
                 catalogSelection(models)
             } else {
@@ -529,7 +610,7 @@ struct RemoteEditSheet: View {
                             TextField("名称", text: $draft.providerName)
                                 .onChange(of: draft.providerName) { _ in draft.providerTouched = true }
                             if draft.providerTouched, let error = providerError {
-                                Text(error).font(.caption).foregroundStyle(.red)
+                                Text(error).font(.caption).foregroundStyle(AppDesign.danger)
                             }
                         } else {
                             Text(draft.providerName)
@@ -544,7 +625,7 @@ struct RemoteEditSheet: View {
                                 .onChange(of: draft.model) { _ in draft.modelTouched = true }
 
                             if draft.modelTouched && draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                                Text("模型 ID 不能为空").font(.caption).foregroundStyle(.red)
+                                Text("模型 ID 不能为空").font(.caption).foregroundStyle(AppDesign.danger)
                             }
                         }
                     }
@@ -599,6 +680,7 @@ struct RemoteEditSheet: View {
                     }
                 }
                 .formStyle(.grouped)
+                .scrollContentBackground(.hidden)
                 .disabled(draft.fetchingModels)
             }
 
@@ -609,9 +691,9 @@ struct RemoteEditSheet: View {
                                          ? connectionError : nil) {
                 Text(err)
                     .font(.caption)
-                    .foregroundColor(.red)
+                    .foregroundStyle(AppDesign.danger)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(.horizontal, 16)
+                    .padding(.horizontal, 20)
                     .padding(.bottom, 4)
             }
 
@@ -620,7 +702,8 @@ struct RemoteEditSheet: View {
             footer
         }
         .frame(width: 540)
-        .frame(minHeight: managesConnection ? 760 : 340)
+        .frame(minHeight: managesConnection ? 800 : 380)
+        .background(AppDesign.canvas)
         .alert("删除这个供应商模型？", isPresented: $draft.confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
@@ -641,7 +724,7 @@ struct RemoteEditSheet: View {
             }
             if source != nil {
                 Button("删除") { draft.confirmDelete = true }
-                    .foregroundColor(.red)
+                    .foregroundStyle(AppDesign.danger)
             }
             if managesConnection, draft.catalogModels != nil {
                 Button("返回连接设置") {
@@ -660,6 +743,8 @@ struct RemoteEditSheet: View {
                 } else { save() }
             }
                 .keyboardShortcut(.defaultAction)
+                .buttonStyle(.borderedProminent)
+                .tint(AppDesign.brand)
                 .disabled(errorText != nil || draft.fetchingModels)
             if managesConnection, draft.catalogModels == nil {
                 Button("保存") { save() }
@@ -670,16 +755,22 @@ struct RemoteEditSheet: View {
         .padding(12)
     }
 
+    /// 选择阶段：标题区已说明供应商与数量，这里只留列表与已选计数。
     private func catalogSelection(_ models: [String]) -> some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text("选择模型 · \(draft.providerName)").font(.title2.bold())
-            Text("已获取 \(models.count) 个模型，选择要添加的条目。")
-                .font(.callout).foregroundStyle(.secondary)
+        VStack(alignment: .leading, spacing: 8) {
             List(models, id: \.self) { model in
                 ModelSelectionToggle(model: model, selection: $draft.selectedModels)
             }
-            Text("已选择 \(draft.selectedModels.count) 个模型").font(.caption).foregroundStyle(.secondary)
-        }.padding(20)
+            .scrollContentBackground(.hidden)
+            .ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+            Text("已选择 \(draft.selectedModels.count) 个模型")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .monospacedDigit()
+        }
+        .padding(.horizontal, 20)
+        .padding(.bottom, 12)
+        .frame(maxHeight: .infinity)
     }
 
     private var parsedHeaders: [String: String] {

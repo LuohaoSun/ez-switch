@@ -6,14 +6,67 @@ import SwiftUI
 struct RouteCandidateItem: Identifiable, Equatable {
     let id: UUID
     let label: String
+    /// 拆开展示用：模型名 / 供应商名 / 品牌图标 key。缺省（空串 / nil）时整行只显示 `label`，
+    /// 因此只有 `id` + `label` 的既有调用方不受影响。
+    var model: String = ""
+    var provider: String = ""
+    var brandKey: String? = nil
+}
+
+// MARK: - 原生行共用的语义色与色块
+
+/// 原生行（候选表 / 供应商模型表）共用：语义色全部取自 `AppDesign`，与 SwiftUI 卡片是同一套
+/// 钴蓝与状态色。动态色在需要时按视图当前外观解析，切换浅 / 深色不会残留旧值。
+@MainActor
+enum NativeRowPalette {
+    static func resolve(_ color: Color, in view: NSView) -> NSColor {
+        var resolved = NSColor(color)
+        view.effectiveAppearance.performAsCurrentDrawingAppearance {
+            resolved = NSColor(color).usingColorSpace(.sRGB) ?? resolved
+        }
+        return resolved
+    }
+}
+
+/// 圆角色块：背景 / 描边是 `AppDesign` 语义色，随外观切换重新解析；不参与命中测试，
+/// 点击与拖动照常落到表格本身。
+final class NativeTintView: NSView {
+    var fill: Color? { didSet { needsDisplay = true } }
+    var stroke: Color? { didSet { needsDisplay = true } }
+    var cornerRadius: CGFloat = AppDesign.Radius.row { didSet { needsDisplay = true } }
+
+    override init(frame frameRect: NSRect) {
+        super.init(frame: frameRect)
+        wantsLayer = true
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
+
+    override var wantsUpdateLayer: Bool { true }
+    override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    override func viewDidChangeEffectiveAppearance() { needsDisplay = true }
+
+    override func updateLayer() {
+        guard let layer else { return }
+        layer.cornerRadius = cornerRadius
+        layer.cornerCurve = .continuous
+        layer.backgroundColor = fill.map { NativeRowPalette.resolve($0, in: self).cgColor }
+        if let stroke {
+            layer.borderWidth = 1
+            layer.borderColor = NativeRowPalette.resolve(stroke, in: self).cgColor
+        } else {
+            layer.borderWidth = 0
+            layer.borderColor = nil
+        }
+    }
 }
 
 /// 用原生 `NSTableView` 承载单条路由候选：行几何、拖动发起与插入落点（固定 `.above`）都归表格；
 /// 行内容是最简 AppKit cell（删除按钮仅悬停/键盘焦点时显现、吞掉自身点击；右键菜单提供同一操作），
 /// 表格不自滚动，高度由外层 SwiftUI 滚动视图决定。
 struct NativeRouteCandidateList: NSViewRepresentable {
-    /// 默认行高：与供应商模型表 26pt 相邻时保持两侧视觉平衡。
-    static let defaultRowHeight: CGFloat = 30
+    /// 默认行高：优先级徽标 + 品牌图标 + 模型名一行排开，上下各留 1pt 给悬停 / 当前底色的行间缝。
+    static let defaultRowHeight: CGFloat = 32
 
     let items: [RouteCandidateItem]
     let activeRemoteID: UUID?
@@ -124,7 +177,7 @@ struct NativeRouteCandidateList: NSViewRepresentable {
             let item = displayedItems[row]
             let cell = (tableView.makeView(withIdentifier: RouteCandidateCell.reuseIdentifier, owner: nil)
                         as? RouteCandidateCell) ?? RouteCandidateCell()
-            cell.configure(item: item, isActive: item.id == displayedActive)
+            cell.configure(item: item, rank: row + 1, isActive: item.id == displayedActive)
             cell.onRemove = { [weak self] in self?.remove(itemID: item.id) }
             cell.onSelect = { [weak self] in self?.select(itemID: item.id) }
             return cell
@@ -163,7 +216,7 @@ struct NativeRouteCandidateList: NSViewRepresentable {
                 guard let cell = tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
                         as? RouteCandidateCell else { continue }
                 let item = displayedItems[row]
-                cell.configure(item: item, isActive: item.id == displayedActive)
+                cell.configure(item: item, rank: row + 1, isActive: item.id == displayedActive)
             }
         }
 
@@ -260,7 +313,11 @@ struct NativeRouteCandidateList: NSViewRepresentable {
             }
             suppressReload = false
             updatePlaceholderTarget(false)
-            guard pendingReload, let tableView else { return }
+            guard pendingReload, let tableView else {
+                // 拖动结束后指针多半已不在原行上：重算可见行的悬停态，避免残留底色。
+                refreshVisibleCells()
+                return
+            }
             pendingReload = false
             displayedItems = latestItems
             displayedActive = latestActive
@@ -470,20 +527,27 @@ final class CandidateTableContainer: NSScrollView {
     }
 }
 
-/// 单行 cell：拖动手柄、模型名、“当前”指示和按需显示的删除按钮。
-/// 删除按钮独立命中，其他内容的点击和拖动交给表格。
+/// 单行 cell：优先级徽标（悬停时换成拖动手柄）、品牌图标、模型名 + 供应商、“当前”标记和按需显示的删除按钮。
+/// 当前候选整行淡染钴蓝，悬停时整行铺中性底色；删除按钮独立命中，其他内容的点击和拖动交给表格。
 final class RouteCandidateCell: NSTableCellView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("RouteCandidateCell")
 
+    /// 整行底色（当前 / 悬停），上下各让 1pt，相邻行之间留出细缝。
+    private let rowFill = NativeTintView()
+    /// 尝试顺序徽标：数字；悬停时换成拖动手柄，当前候选用钴蓝实底。
+    private let rankBadge = NativeTintView()
+    private let rankLabel = PassthroughTextField(labelWithString: "")
     private let grip = PassthroughImageView()
+    private let brandIcon = PassthroughImageView()
     private let title = CandidateTitleField(labelWithString: "")
-    private let currentIcon = PassthroughImageView()
+    private let provider = PassthroughTextField(labelWithString: "")
+    private let currentPill = NativeTintView()
     private let currentText = PassthroughTextField(labelWithString: "当前")
-    private let currentStack = NSStackView()
     private let removeButton = RouteRemoveButton()
     private let contentStack = NSStackView()
     /// 悬停跟踪区：`.inVisibleRect` 让 AppKit 随尺寸/位置自动更新，无需重建。
     private var hoverTrackingArea: NSTrackingArea?
+    private var isActive = false
 
     var onRemove: (() -> Void)?
     var onSelect: (() -> Void)?
@@ -496,17 +560,24 @@ final class RouteCandidateCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func configure(item: RouteCandidateItem, isActive: Bool) {
-        title.stringValue = item.label
+    func configure(item: RouteCandidateItem, rank: Int, isActive: Bool) {
+        self.isActive = isActive
+        let split = !item.model.isEmpty
+        title.stringValue = split ? item.model : item.label
         title.setAccessibilityTitle(item.label)
+        title.accessibleLabel = "第 \(rank) 候选，\(item.label)" + (isActive ? "，当前使用" : "")
+        provider.stringValue = item.provider
+        provider.isHidden = !split || item.provider.isEmpty
+        rankLabel.stringValue = "\(rank)"
+        currentPill.isHidden = !isActive
+        applyBrand(key: item.brandKey)
         removeButton.setAccessibilityLabel("从路由移除 \(item.label)")
-        currentStack.isHidden = !isActive
-        // 复用行可能带着上一行的悬停状态：按指针实际位置重算，避免按钮假显。
+        // 复用行可能带着上一行的悬停状态：按指针实际位置重算，避免按钮和底色假显。
         isHovering = pointerIsInside()
-        updateRemoveButtonVisibility()
+        applyState()
     }
 
-    // MARK: 悬停显示删除按钮
+    // MARK: 悬停
 
     override func updateTrackingAreas() {
         super.updateTrackingAreas()
@@ -521,19 +592,42 @@ final class RouteCandidateCell: NSTableCellView {
 
     override func mouseEntered(with event: NSEvent) {
         isHovering = true
-        updateRemoveButtonVisibility()
+        applyState()
     }
 
     override func mouseExited(with event: NSEvent) {
         isHovering = false
-        updateRemoveButtonVisibility()
+        applyState()
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
     }
 
     private var isHovering = false
 
-    /// 悬停时显现删除按钮；直切状态，不做动画。隐藏只清图标，按钮仍留在可访问性树中。
-    private func updateRemoveButtonVisibility() {
+    /// 悬停 / 当前状态 → 行底色、徽标、手柄与删除按钮。直切状态，不做动画；
+    /// 隐藏删除按钮只清图标，按钮仍留在可访问性树中。
+    private func applyState() {
+        let rowColor: Color? = isActive
+            ? AppDesign.brand.opacity(isHovering ? 0.13 : 0.09)
+            : (isHovering ? AppDesign.hover : nil)
+        rowFill.fill = rowColor
+        rankBadge.fill = isActive ? AppDesign.brand : (isHovering ? AppDesign.surface : AppDesign.inset)
+        let badgeInk: NSColor = isActive ? .white : .secondaryLabelColor
+        rankLabel.textColor = badgeInk
+        grip.contentTintColor = badgeInk
+        rankLabel.alphaValue = isHovering ? 0 : 1
+        grip.alphaValue = isHovering ? 1 : 0
+        title.font = .systemFont(ofSize: NSFont.systemFontSize, weight: isActive ? .semibold : .regular)
         removeButton.setRevealed(isHovering)
+        applyColors()
+    }
+
+    /// 取自 `AppDesign` 的动态色按当前外观解析；外观切换时重新调用。
+    private func applyColors() {
+        currentText.textColor = NativeRowPalette.resolve(AppDesign.brand, in: self)
     }
 
     /// 指针是否落在本行内（复用/刷新时校准悬停状态）。
@@ -544,39 +638,80 @@ final class RouteCandidateCell: NSTableCellView {
         return bounds.contains(point)
     }
 
+    /// 品牌图标：命中 catalog 的离线图标（单色品牌按 `labelColor` 着色），否则中性 server.rack。
+    private func applyBrand(key: String?) {
+        if let key, let image = ProviderPresetIconStore.image(named: key) {
+            brandIcon.image = image
+            brandIcon.contentTintColor = ProviderPresetIconStore.isMonochrome(key) ? .labelColor : nil
+        } else {
+            brandIcon.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
+            brandIcon.contentTintColor = .secondaryLabelColor
+        }
+    }
+
     private func build() {
+        toolTip = "选择此模型用于后续请求；拖动调整尝试顺序"
+
+        rowFill.cornerRadius = AppDesign.Radius.row + 2
+        rowFill.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(rowFill)
+
+        rankBadge.cornerRadius = 10
+        rankBadge.translatesAutoresizingMaskIntoConstraints = false
+        rankLabel.font = .monospacedDigitSystemFont(ofSize: 11, weight: .semibold)
+        rankLabel.alignment = .center
+        rankLabel.translatesAutoresizingMaskIntoConstraints = false
         grip.image = NSImage(systemSymbolName: "line.3.horizontal", accessibilityDescription: "拖动调整尝试顺序")
-        grip.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
-        grip.contentTintColor = .tertiaryLabelColor
-        grip.toolTip = "拖动调整尝试顺序"
+        grip.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .semibold)
         grip.translatesAutoresizingMaskIntoConstraints = false
+        rankBadge.addSubview(rankLabel)
+        rankBadge.addSubview(grip)
         NSLayoutConstraint.activate([
-            grip.widthAnchor.constraint(equalToConstant: 16),
-            grip.heightAnchor.constraint(equalToConstant: 22),
+            rankBadge.widthAnchor.constraint(equalToConstant: 20),
+            rankBadge.heightAnchor.constraint(equalToConstant: 20),
+            rankLabel.centerXAnchor.constraint(equalTo: rankBadge.centerXAnchor),
+            rankLabel.centerYAnchor.constraint(equalTo: rankBadge.centerYAnchor),
+            grip.centerXAnchor.constraint(equalTo: rankBadge.centerXAnchor),
+            grip.centerYAnchor.constraint(equalTo: rankBadge.centerYAnchor),
         ])
 
+        brandIcon.imageScaling = .scaleProportionallyUpOrDown
+        brandIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
+        brandIcon.translatesAutoresizingMaskIntoConstraints = false
+        NSLayoutConstraint.activate([
+            brandIcon.widthAnchor.constraint(equalToConstant: 16),
+            brandIcon.heightAnchor.constraint(equalToConstant: 16),
+        ])
+
+        // 模型名优先保留，供应商名先被压缩；供应商名紧跟模型名，多余宽度也归它。
         title.font = .systemFont(ofSize: NSFont.systemFontSize)
         title.lineBreakMode = .byTruncatingMiddle
         title.textColor = .labelColor
         title.toolTip = "选择此模型用于后续请求；拖动调整尝试顺序"
-        title.setContentHuggingPriority(.defaultLow, for: .horizontal)
+        title.setContentHuggingPriority(NSLayoutConstraint.Priority(251), for: .horizontal)
         title.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
         title.onPress = { [weak self] in self?.onSelect?() }
 
-        currentIcon.image = NSImage(systemSymbolName: "checkmark.circle.fill", accessibilityDescription: "当前")
-        currentIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .semibold)
-        currentIcon.contentTintColor = .controlAccentColor
-        currentIcon.setContentHuggingPriority(.required, for: .horizontal)
+        provider.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        provider.textColor = .secondaryLabelColor
+        provider.lineBreakMode = .byTruncatingTail
+        provider.setContentHuggingPriority(NSLayoutConstraint.Priority(249), for: .horizontal)
+        provider.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(249), for: .horizontal)
 
-        currentText.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        currentText.textColor = .controlAccentColor
-        currentText.setContentHuggingPriority(.required, for: .horizontal)
-
-        currentStack.orientation = .horizontal
-        currentStack.alignment = .centerY
-        currentStack.spacing = 3
-        currentStack.setViews([currentIcon, currentText], in: .leading)
-        currentStack.setContentHuggingPriority(.required, for: .horizontal)
+        currentPill.cornerRadius = 9
+        currentPill.fill = AppDesign.brand.opacity(0.12)
+        currentPill.translatesAutoresizingMaskIntoConstraints = false
+        currentText.font = .systemFont(ofSize: 11, weight: .semibold)
+        currentText.translatesAutoresizingMaskIntoConstraints = false
+        currentPill.addSubview(currentText)
+        NSLayoutConstraint.activate([
+            currentPill.heightAnchor.constraint(equalToConstant: 18),
+            currentText.leadingAnchor.constraint(equalTo: currentPill.leadingAnchor, constant: 7),
+            currentText.trailingAnchor.constraint(equalTo: currentPill.trailingAnchor, constant: -7),
+            currentText.centerYAnchor.constraint(equalTo: currentPill.centerYAnchor),
+        ])
+        currentPill.setContentHuggingPriority(.required, for: .horizontal)
+        currentPill.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         removeButton.isBordered = false
         removeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
@@ -600,15 +735,21 @@ final class RouteCandidateCell: NSTableCellView {
         contentStack.spacing = 8
         contentStack.distribution = .fill
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.setViews([grip, title, currentStack, removeButton], in: .leading)
+        contentStack.setViews([rankBadge, brandIcon, title, provider, currentPill, removeButton], in: .leading)
+        contentStack.setCustomSpacing(6, after: title)
         addSubview(contentStack)
         NSLayoutConstraint.activate([
-            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
-            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
+            rowFill.leadingAnchor.constraint(equalTo: leadingAnchor),
+            rowFill.trailingAnchor.constraint(equalTo: trailingAnchor),
+            rowFill.topAnchor.constraint(equalTo: topAnchor, constant: 1),
+            rowFill.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -1),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             contentStack.centerYAnchor.constraint(equalTo: centerYAnchor),
             contentStack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
             contentStack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
         ])
+        applyState()
     }
 
     @objc private func removeTapped() { onRemove?() }
@@ -667,13 +808,15 @@ private final class PassthroughTextField: NSTextField {
 /// 使坐标点击与辅助功能“按下”都能选中模型；拖动仍由表格的行拖动完成。
 private final class CandidateTitleField: NSTextField {
     var onPress: (() -> Void)?
+    /// 完整的辅助功能朗读文案（优先级 + 供应商 · 模型 + 当前）；空时退回显示文本。
+    var accessibleLabel = ""
 
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     override func isAccessibilityElement() -> Bool { true }
     override func accessibilityRole() -> NSAccessibility.Role? { .button }
     override func accessibilityActionNames() -> [NSAccessibility.Action] { [.press] }
     override func accessibilityPerformPress() -> Bool { onPress?(); return true }
-    override func accessibilityLabel() -> String? { stringValue }
+    override func accessibilityLabel() -> String? { accessibleLabel.isEmpty ? stringValue : accessibleLabel }
 }
 
 /// 末尾常驻占位行“拖入模型”：追加到末尾/空路由拖入的唯一原生落点，保留虚线落点语义。
@@ -715,10 +858,15 @@ final class RouteCandidatePlaceholderCell: NSTableCellView {
         applyTint()
     }
 
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyTint()
+    }
+
     private func applyTint() {
         let tint: NSColor
         if isTargeted {
-            tint = .controlAccentColor
+            tint = NativeRowPalette.resolve(AppDesign.brand, in: self)
         } else {
             tint = isEmpty ? .secondaryLabelColor : .tertiaryLabelColor
         }
@@ -728,15 +876,19 @@ final class RouteCandidatePlaceholderCell: NSTableCellView {
 
     private func build() {
         icon.image = NSImage(systemSymbolName: "plus.circle.dashed", accessibilityDescription: "拖入模型")
-        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 11, weight: .regular)
+        icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
         icon.contentTintColor = .secondaryLabelColor
+        // 图标落在与候选行优先级徽标同一列（20pt 宽），文字紧随其后。
+        icon.imageAlignment = .alignCenter
+        icon.translatesAutoresizingMaskIntoConstraints = false
+        icon.widthAnchor.constraint(equalToConstant: 20).isActive = true
 
         label.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
         label.textColor = .secondaryLabelColor
 
         content.orientation = .horizontal
         content.alignment = .centerY
-        content.spacing = 6
+        content.spacing = 8
         content.translatesAutoresizingMaskIntoConstraints = false
         content.setViews([icon, label], in: .leading)
 
@@ -748,7 +900,7 @@ final class RouteCandidatePlaceholderCell: NSTableCellView {
             slot.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -1),
             slot.topAnchor.constraint(equalTo: topAnchor, constant: 3),
             slot.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -3),
-            content.leadingAnchor.constraint(equalTo: slot.leadingAnchor, constant: 10),
+            content.leadingAnchor.constraint(equalTo: slot.leadingAnchor, constant: 7),
             content.centerYAnchor.constraint(equalTo: slot.centerYAnchor),
             content.trailingAnchor.constraint(lessThanOrEqualTo: slot.trailingAnchor, constant: -10),
         ])
@@ -767,12 +919,14 @@ final class DashedSlotView: NSView {
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: 8, yRadius: 8)
+        let radius = AppDesign.Radius.row + 2
+        let path = NSBezierPath(roundedRect: bounds.insetBy(dx: 0.5, dy: 0.5), xRadius: radius, yRadius: radius)
         path.lineWidth = 1
         path.setLineDash([5, 4], count: 2, phase: 0)
         if isTargeted {
-            NSColor.controlAccentColor.withAlphaComponent(0.55).setStroke()
-            NSColor.controlAccentColor.withAlphaComponent(0.06).setFill()
+            let brand = NativeRowPalette.resolve(AppDesign.brand, in: self)
+            brand.withAlphaComponent(0.55).setStroke()
+            brand.withAlphaComponent(0.06).setFill()
             path.stroke()
             path.fill()
         } else {

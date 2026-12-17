@@ -6,6 +6,9 @@ struct SupplierModelItem: Identifiable, Equatable {
     let id: UUID
     let label: String
     let needsCredentials: Bool
+    /// 引用该模型的路由数：大于 0 时行尾显示“用于路由”标记。默认 0，只有 `id` / `label` /
+    /// `needsCredentials` 的既有调用方不受影响。
+    var routeCount: Int = 0
 }
 
 /// 供应商内部排序规则：只接受属于同一供应商的已知模型；去重；任一项不符即整体拒绝。
@@ -75,8 +78,8 @@ struct NativeSupplierModelList: NSViewRepresentable {
     /// 收起时内容不可交互：不参与键盘焦点循环，也不暴露辅助功能元素
     /// （SwiftUI 的裁剪与 `allowsHitTesting` 只作用于 SwiftUI 层，挡不住 Tab 焦点）。
     var isInteractive: Bool = true
-    /// 紧凑行高（约 系统字号 + 13）：圆角内缩选中更贴合单行文本，与右侧候选行节奏一致。
-    var rowHeight: CGFloat = 26
+    /// 紧凑行高（约 系统字号 + 15）：圆角内缩选中更贴合单行文本，与右侧候选行节奏一致。
+    var rowHeight: CGFloat = 28
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 
@@ -346,7 +349,7 @@ struct NativeSupplierModelList: NSViewRepresentable {
         /// 校验文案出现/消失后，把字段编辑器收缩或恢复到文本域上：文案不被遮住，平时也不挤占行宽。
         private func setFieldEditorValidationStyle(failed: Bool, row: Int) {
             guard let editor = tableView?.currentEditor() as? NSTextView else { return }
-            editor.textColor = failed ? .systemRed : .labelColor
+            editor.textColor = failed ? NativeRowPalette.resolve(AppDesign.danger, in: editor) : .labelColor
             guard let cell = cell(at: row), let field = cell.textField,
                   let host = editor.superview else { return }
             cell.layoutSubtreeIfNeeded()
@@ -485,6 +488,8 @@ struct NativeSupplierModelList: NSViewRepresentable {
             }
             suppressReload = false
             applyPendingReloadIfNeeded()
+            // 拖动结束后指针多半已不在原行上：重算可见行的悬停态，避免残留底色。
+            refreshVisibleCells()
         }
 
         /// 会话（拖动/编辑）真正结束后，才把积压的最新行数据落回表格。
@@ -765,18 +770,27 @@ final class SupplierModelTableContainer: NSScrollView {
     }
 }
 
-/// 单行 cell：模型名（等宽，编辑时就地变成 `NSTextField` 字段编辑器）+ 凭据待配置提示 +
-/// 校验文案槽位。文本与图标让出命中测试，让表格统一处理行拖动；右键菜单由表格的 `menu(for:)` 提供。
+/// 单行 cell：模型名（等宽，编辑时就地变成 `NSTextField` 字段编辑器）+ 路由引用标记 + 凭据待配置提示 +
+/// 校验文案槽位。悬停时整行铺一层半透明中性底（选中 / 编辑时不显示，叠在原生选中高亮上也不会盖掉它）。
+/// 文本与图标让出命中测试，让表格统一处理行拖动；右键菜单由表格的 `menu(for:)` 提供。
 final class SupplierModelCell: NSTableCellView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("SupplierModelCell")
 
+    private let hoverFill = NativeTintView()
     private let title = SupplierPassthroughTextField(labelWithString: "")
+    /// 路由引用标记：分支图标 + 引用该模型的路由数；未被引用时整体隐藏。
+    private let usageIcon = SupplierPassthroughImageView()
+    private let usageCount = SupplierPassthroughTextField(labelWithString: "")
+    private let usage = NSStackView()
     private let warning = SupplierPassthroughImageView()
     /// 校验文案槽位：仅在校验失败期间显示，平时完全让出宽度给模型名。
     private let validation = SupplierPassthroughTextField(labelWithString: "")
     private let stack = NSStackView()
     private var needsCredentials = false
+    private var routeCount = 0
     private var isEditingRow = false
+    private var isHovering = false
+    private var hoverTrackingArea: NSTrackingArea?
 
     override init(frame frameRect: NSRect) {
         super.init(frame: frameRect)
@@ -788,17 +802,24 @@ final class SupplierModelCell: NSTableCellView {
 
     func configure(item: SupplierModelItem) {
         needsCredentials = item.needsCredentials
+        routeCount = item.routeCount
         title.stringValue = item.label
         title.setAccessibilityTitle(item.label)
         title.setAccessibilityHelp("拖到右侧路由添加模型；在左侧拖到其他模型上方调整顺序")
         title.setAccessibilityIdentifier("supplier-model-\(item.id.uuidString)")
+        usageCount.stringValue = "\(item.routeCount)"
+        usageCount.setAccessibilityLabel("用于 \(item.routeCount) 条路由")
         // 复用中的 cell 可能是上一次编辑的残留外观；正在编辑的行不重置。
         if !isEditingRow {
             title.isEditable = false
             title.textColor = .labelColor
             validation.isHidden = true
             warning.isHidden = !item.needsCredentials
+            usage.isHidden = item.routeCount == 0
         }
+        // 复用行可能带着上一行的悬停状态：按指针实际位置重算。
+        isHovering = pointerIsInside()
+        updateHoverFill()
     }
 
     /// 进入就地编辑：文本域可编辑（预选由 `editColumn(_:row:with:select:)` 完成），不预留校验宽度。
@@ -808,9 +829,11 @@ final class SupplierModelCell: NSTableCellView {
         title.isSelectable = true
         title.textColor = .labelColor
         warning.isHidden = true
+        usage.isHidden = true
         validation.stringValue = ""
         validation.setAccessibilityHelp(nil)
         validation.isHidden = true
+        updateHoverFill()
     }
 
     /// 校验失败：显示文案（占必要宽度）并保持编辑。
@@ -827,7 +850,7 @@ final class SupplierModelCell: NSTableCellView {
         validation.isHidden = true
     }
 
-    /// 结束就地编辑：恢复只读外观与凭据提示。
+    /// 结束就地编辑：恢复只读外观、凭据提示与路由引用标记。
     func endEditing() {
         isEditingRow = false
         title.isEditable = false
@@ -835,6 +858,8 @@ final class SupplierModelCell: NSTableCellView {
         validation.stringValue = ""
         validation.isHidden = true
         warning.isHidden = !needsCredentials
+        usage.isHidden = routeCount == 0
+        updateHoverFill()
     }
 
     /// 当前就地校验文案；无错误时为空串。
@@ -846,8 +871,70 @@ final class SupplierModelCell: NSTableCellView {
     /// 文本域当前是否可编辑（正在就地编辑）。
     var isTitleEditable: Bool { title.isEditable }
 
+    // MARK: 悬停
+
+    override func updateTrackingAreas() {
+        super.updateTrackingAreas()
+        // `.inVisibleRect` 随尺寸 / 位置自动维护矩形，只需创建一次。
+        guard hoverTrackingArea == nil else { return }
+        let area = NSTrackingArea(rect: .zero,
+                                  options: [.mouseEnteredAndExited, .activeInKeyWindow, .inVisibleRect],
+                                  owner: self, userInfo: nil)
+        addTrackingArea(area)
+        hoverTrackingArea = area
+    }
+
+    override func mouseEntered(with event: NSEvent) {
+        isHovering = true
+        updateHoverFill()
+    }
+
+    override func mouseExited(with event: NSEvent) {
+        isHovering = false
+        updateHoverFill()
+    }
+
+    override func viewDidMoveToSuperview() {
+        super.viewDidMoveToSuperview()
+        updateHoverFill()
+    }
+
+    /// 行选中 / 取消选中时 AppKit 会更新背景样式：借此收起悬停底色。
+    override var backgroundStyle: NSView.BackgroundStyle {
+        didSet { updateHoverFill() }
+    }
+
+    override func viewDidChangeEffectiveAppearance() {
+        super.viewDidChangeEffectiveAppearance()
+        applyColors()
+    }
+
+    private func updateHoverFill() {
+        let selected = (superview as? NSTableRowView)?.isSelected ?? false
+        let show = isHovering && !selected && !isEditingRow
+        hoverFill.fill = show ? Color.primary.opacity(0.06) : nil
+    }
+
+    /// 取自 `AppDesign` 的动态色按当前外观解析；外观切换时重新调用。
+    private func applyColors() {
+        warning.contentTintColor = NativeRowPalette.resolve(AppDesign.warning, in: self)
+        validation.textColor = NativeRowPalette.resolve(AppDesign.danger, in: self)
+    }
+
+    private func pointerIsInside() -> Bool {
+        guard let window, window.isVisible, window.isKeyWindow else { return false }
+        let point = convert(window.mouseLocationOutsideOfEventStream, from: nil)
+        return bounds.contains(point)
+    }
+
     private func build() {
-        title.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize, weight: .regular)
+        toolTip = "拖到右侧路由添加模型；在左侧拖到其他模型上方调整顺序"
+
+        hoverFill.cornerRadius = AppDesign.Radius.row
+        hoverFill.translatesAutoresizingMaskIntoConstraints = false
+        addSubview(hoverFill)
+
+        title.font = .monospacedSystemFont(ofSize: NSFont.systemFontSize - 1, weight: .regular)
         title.lineBreakMode = .byTruncatingMiddle
         title.textColor = .labelColor
         title.toolTip = "拖到右侧路由添加模型；在左侧拖到其他模型上方调整顺序"
@@ -856,30 +943,48 @@ final class SupplierModelCell: NSTableCellView {
         // NSTableView 的就地编辑取 `textField` 作为字段编辑器宿主。
         textField = title
 
+        usageIcon.image = NSImage(systemSymbolName: "arrow.triangle.branch", accessibilityDescription: nil)
+        usageIcon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 10, weight: .medium)
+        usageIcon.contentTintColor = .tertiaryLabelColor
+        usageIcon.setAccessibilityElement(false)
+        usageCount.font = .monospacedDigitSystemFont(ofSize: NSFont.smallSystemFontSize, weight: .medium)
+        usageCount.textColor = .secondaryLabelColor
+        usage.orientation = .horizontal
+        usage.alignment = .centerY
+        usage.spacing = 3
+        usage.setViews([usageIcon, usageCount], in: .leading)
+        usage.setContentHuggingPriority(.required, for: .horizontal)
+        usage.setContentCompressionResistancePriority(.required, for: .horizontal)
+        usage.toolTip = "已有路由使用此模型"
+        usage.isHidden = true
+
         warning.image = NSImage(systemSymbolName: "exclamationmark.circle.fill",
                                 accessibilityDescription: "凭据待配置")
-        warning.contentTintColor = .systemOrange
         warning.toolTip = "凭据待配置"
         warning.setContentHuggingPriority(.required, for: .horizontal)
 
         validation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
-        validation.textColor = .systemRed
         validation.lineBreakMode = .byTruncatingTail
         validation.usesSingleLineMode = true
         validation.maximumNumberOfLines = 1
         validation.isHidden = true
         validation.setContentHuggingPriority(.defaultLow, for: .horizontal)
         validation.setContentCompressionResistancePriority(.defaultLow, for: .horizontal)
+        applyColors()
 
         stack.orientation = .horizontal
         stack.alignment = .centerY
         stack.spacing = 8
         stack.translatesAutoresizingMaskIntoConstraints = false
-        stack.setViews([title, warning, validation], in: .leading)
+        stack.setViews([title, usage, warning, validation], in: .leading)
         addSubview(stack)
         NSLayoutConstraint.activate([
-            stack.leadingAnchor.constraint(equalTo: leadingAnchor),
-            stack.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hoverFill.leadingAnchor.constraint(equalTo: leadingAnchor),
+            hoverFill.trailingAnchor.constraint(equalTo: trailingAnchor),
+            hoverFill.topAnchor.constraint(equalTo: topAnchor),
+            hoverFill.bottomAnchor.constraint(equalTo: bottomAnchor),
+            stack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 6),
+            stack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -6),
             stack.centerYAnchor.constraint(equalTo: centerYAnchor),
             stack.topAnchor.constraint(greaterThanOrEqualTo: topAnchor, constant: 2),
             stack.bottomAnchor.constraint(lessThanOrEqualTo: bottomAnchor, constant: -2),
