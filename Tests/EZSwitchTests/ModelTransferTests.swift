@@ -418,7 +418,7 @@ struct NativeRouteCandidateTableTests {
                      six: six, seven: seven)
     }
 
-    /// 空路由：表格只有末尾占位行。
+    /// 空路由：表格只有一行占位提示。
     private func makeEmptySetup() throws -> (directory: TempConfigDirectory,
                                              store: ConfigStore,
                                              coordinator: NativeRouteCandidateList.Coordinator,
@@ -445,25 +445,25 @@ struct NativeRouteCandidateTableTests {
         #expect(setup.table.dataSource === setup.coordinator)
     }
 
-    // 行数含末尾常驻占位行。
+    // 非空路由没有占位行：行数就是候选数。
     @Test func identityChangeReloadsImmediatelyWhenNoDragIsActive() throws {
         let setup = try makeSetup()
-        #expect(setup.coordinator.numberOfRows(in: setup.table) == 7)
+        #expect(setup.coordinator.numberOfRows(in: setup.table) == 6)
         setup.coordinator.apply(items: setup.seven, active: nil)
-        #expect(setup.coordinator.numberOfRows(in: setup.table) == 8)
+        #expect(setup.coordinator.numberOfRows(in: setup.table) == 7)
         #expect(setup.coordinator.displayedIDs == setup.seven.map(\.id))
     }
 
-    /// 复现“跨路由成功后目标表格仍显示旧 6 项且高度多出 34”的缺口：
+    /// 复现“跨路由成功后目标表格仍显示旧 6 项且高度多出一行”的缺口：
     /// 成功落点只由 concludeDragOperation 结束，必须在该路径解冻并应用积压刷新。
     @Test func crossTableSuccessAppliesDeferredReloadAtDestinationCompletion() throws {
         let setup = try makeSetup()
         setup.coordinator.draggingActiveChanged(true)                  // draggingEntered
         setup.coordinator.apply(items: setup.seven, active: nil)       // 落点期间 6 → 7
-        #expect(setup.coordinator.numberOfRows(in: setup.table) == 7)  // 冻结：不破坏显示快照
+        #expect(setup.coordinator.numberOfRows(in: setup.table) == 6)  // 冻结：不破坏显示快照
         #expect(setup.coordinator.displayedIDs == setup.six.map(\.id))
         setup.coordinator.draggingActiveChanged(false)                 // concludeDragOperation
-        #expect(setup.coordinator.numberOfRows(in: setup.table) == 8)
+        #expect(setup.coordinator.numberOfRows(in: setup.table) == 7)
         #expect(setup.coordinator.displayedIDs == setup.seven.map(\.id))
     }
 
@@ -472,7 +472,7 @@ struct NativeRouteCandidateTableTests {
         setup.coordinator.draggingActiveChanged(true)
         setup.coordinator.apply(items: setup.seven, active: nil)
         setup.coordinator.draggingActiveChanged(false)                 // draggingExited / draggingEnded
-        #expect(setup.coordinator.numberOfRows(in: setup.table) == 8)
+        #expect(setup.coordinator.numberOfRows(in: setup.table) == 7)
     }
 
     @Test func freezeKeepsDisplayedSnapshotForAnchorMapping() throws {
@@ -514,67 +514,200 @@ struct NativeRouteCandidateTableTests {
         #expect(setup.store.config.fakes[0].selectedRemoteID == setup.six[1].id)
     }
 
-    /// 末尾占位行不可拖、不可点选。
-    @Test func placeholderRowIsNotADragOrClickTarget() throws {
+    /// 非空路由没有占位行：候选行之外（含紧随其后的下标）既不是视图，也不可拖、不可点选。
+    @Test func nonEmptyRouteHasNoPlaceholderRowAndNothingPastTheEndIsATarget() throws {
         let setup = try makeSetup()
-        let placeholder = setup.six.count
-        #expect(setup.coordinator.numberOfRows(in: setup.table) == placeholder + 1)
-        #expect(setup.coordinator.tableView(setup.table, pasteboardWriterForRow: placeholder) == nil)
-        #expect(setup.coordinator.tableView(setup.table, shouldSelectRow: placeholder) == false)
-        #expect(setup.coordinator.handleClick(row: placeholder) == false)
+        let past = setup.six.count
+        #expect(setup.coordinator.numberOfRows(in: setup.table) == past)
+        #expect(setup.coordinator.tableView(setup.table, viewFor: nil, row: past) == nil)
+        #expect(setup.coordinator.tableView(setup.table, pasteboardWriterForRow: past) == nil)
+        #expect(setup.coordinator.tableView(setup.table, shouldSelectRow: past) == false)
+        #expect(setup.coordinator.handleClick(row: past) == false)
         #expect(setup.store.config.fakes[0].selectedRemoteID == nil)
     }
 
-    /// 空路由只有占位行，同样不是拖拽/点击来源。
+    /// 空路由只有一行占位提示，且不是拖拽/点击来源。
     @Test func emptyRouteExposesOnlyThePlaceholderRow() throws {
         let setup = try makeEmptySetup()
         #expect(setup.coordinator.numberOfRows(in: setup.table) == 1)
+        #expect(setup.coordinator.tableView(setup.table, viewFor: nil, row: 0) is RouteCandidatePlaceholderCell)
+        #expect(setup.coordinator.tableView(setup.table, viewFor: nil, row: 1) == nil)
         #expect(setup.coordinator.tableView(setup.table, pasteboardWriterForRow: 0) == nil)
         #expect(setup.coordinator.tableView(setup.table, shouldSelectRow: 0) == false)
         #expect(setup.coordinator.handleClick(row: 0) == false)
     }
 
-    /// 路由卡片内部排序拖动时，“拖入模型”占位行不高亮；仅外部（供应商/其他卡片）拖入时高亮。
-    @Test func placeholderHighlightsOnlyForExternalDragNotInternalReorder() throws {
-        let remotes = (0..<2).map { index in
+    // MARK: 末尾落点（非空路由无占位行，空路由保留提示）
+
+    private struct Hosted {
+        let directory: TempConfigDirectory
+        let store: ConfigStore
+        let ids: [UUID]
+        /// 已知远端但尚未加入该路由，可作为“外部拖入”的来源。
+        let spare: UUID
+        let list: NativeRouteCandidateList
+        let coordinator: NativeRouteCandidateList.Coordinator
+        let container: CandidateTableContainer
+        let window: NSWindow
+    }
+
+    /// 与应用一致的真实容器：窗口内容高度取 `CollapsibleMetrics.routeListHeight`（即 SwiftUI `sizeThatFits` 给出的高度）。
+    private func makeHosted(candidates: Int) throws -> Hosted {
+        let remotes = (0...candidates).map { index in
             RemoteModel(id: UUID(), name: "P · m\(index)", apiKey: "k", model: "m\(index)",
                         extraHeaders: [:], apiEndpoints: .all(baseURL: "https://example.test"))
         }
-        let route = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main",
-                              remoteID: remotes[0].id, fallbackRemoteIDs: [remotes[1].id])
-        let directory = try TempConfigDirectory(name: "placeholder-highlight")
+        let members = Array(remotes.prefix(candidates))
+        let route = FakeModel(id: UUID(), fakeModelID: "hosted", displayName: "hosted",
+                              remoteID: members.first?.id,
+                              fallbackRemoteIDs: Array(members.dropFirst().map(\.id)))
+        let directory = try TempConfigDirectory(name: "hosted")
         try JSONEncoder().encode(AppConfig(port: 8788, remotes: remotes, fakes: [route])).write(to: directory.url)
         let store = ConfigStore(configURL: directory.url)
-        let items = store.config.fakes[0].orderedRemoteIDs.map { RouteCandidateItem(id: $0, label: "P · m") }
+        let ids = members.map(\.id)
+        let items = ids.map { RouteCandidateItem(id: $0, label: "P · m") }
         let list = NativeRouteCandidateList(items: items, activeRemoteID: nil, store: store, fakeID: route.id)
         let coordinator = list.makeCoordinator()
-        let container = CandidateTableContainer(rowHeight: NativeRouteCandidateList.defaultRowHeight)
+        let container = CandidateTableContainer(rowHeight: list.rowHeight)
         list.wire(container.tableView, coordinator: coordinator)
         coordinator.apply(items: items, active: nil)
-        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: 200),
+        container.tableView.reloadData()
+        let height = CollapsibleMetrics.routeListHeight(candidateCount: candidates, rowHeight: list.rowHeight)
+        let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 320, height: height),
                               styleMask: [.borderless], backing: .buffered, defer: false)
         window.contentView = container
         container.layoutSubtreeIfNeeded()
-        let placeholderRow = items.count
+        container.layout()
+        return Hosted(directory: directory, store: store, ids: ids, spare: remotes[candidates].id,
+                      list: list, coordinator: coordinator, container: container, window: window)
+    }
+
+    /// 非空路由平时没有虚线占位空间：行数 = 候选数，总高 = 行区 + 无形落点区；
+    /// 表格 frame 覆盖落点区（落点区必须在表格内才能接收拖放），但它不是行。
+    @Test func nonEmptyRouteHasNoDashedSpaceButKeepsAnInvisibleTailDropZone() throws {
+        let hosted = try makeHosted(candidates: 3)
+        let table = hosted.container.tableView
+        let rowHeight = hosted.list.rowHeight
+        let rowsHeight = 3 * rowHeight
+        let expected = rowsHeight + CollapsibleMetrics.routeDropTail
+        #expect(table.numberOfRows == 3)
+        #expect(table.view(atColumn: 0, row: 2, makeIfNecessary: true) is RouteCandidateCell)
+        #expect(CollapsibleMetrics.routeListHeight(candidateCount: 3, rowHeight: rowHeight) == expected)
+        #expect(CollapsibleMetrics.routeBodyHeight(candidateCount: 3, rowHeight: rowHeight)
+                == CollapsibleMetrics.separator + CollapsibleMetrics.routeSeparatorTop
+                    + CollapsibleMetrics.routeListTop + expected + CollapsibleMetrics.routeListBottom)
+        #expect(hosted.container.contentSize.height == expected)
+        #expect(table.frame.height == expected)
+        #expect(table.rect(ofRow: 2).maxY == rowsHeight)
+        let tail = NSPoint(x: 20, y: rowsHeight + CollapsibleMetrics.routeDropTail / 2)
+        #expect(table.row(at: tail) == -1)
+        _ = hosted.window
+    }
+
+    /// 空路由保留提示：一行虚线占位，高度恰为一行，没有额外落点区。
+    @Test func emptyRouteKeepsASingleHintRow() throws {
+        let hosted = try makeHosted(candidates: 0)
+        let table = hosted.container.tableView
+        let rowHeight = hosted.list.rowHeight
+        #expect(CollapsibleMetrics.routeListHeight(candidateCount: 0, rowHeight: rowHeight) == rowHeight)
+        #expect(table.numberOfRows == 1)
+        #expect(table.frame.height == rowHeight)
+        #expect(table.view(atColumn: 0, row: 0, makeIfNecessary: true) is RouteCandidatePlaceholderCell)
+        _ = hosted.window
+    }
+
+    /// 指针 → 插入行：行上半部插到该行之前，下半部插到下一行之前；末行下半部与落点区都是末尾；
+    /// 不在任何行上（表格外）时退回系统提出的行并夹在合法范围内。
+    @Test func dropRowMapsPointerHalvesAndTailToInsertionLine() throws {
+        let hosted = try makeHosted(candidates: 3)
+        let rowHeight = hosted.list.rowHeight
+        func point(row: Int, _ fraction: CGFloat) -> NSPoint {
+            NSPoint(x: 20, y: (CGFloat(row) + fraction) * rowHeight)
+        }
+        let coordinator = hosted.coordinator
+        #expect(coordinator.dropRow(at: point(row: 0, 0.25), proposedRow: 9) == 0)
+        #expect(coordinator.dropRow(at: point(row: 0, 0.75), proposedRow: 9) == 1)
+        #expect(coordinator.dropRow(at: point(row: 1, 0.25), proposedRow: 9) == 1)
+        #expect(coordinator.dropRow(at: point(row: 1, 0.75), proposedRow: 9) == 2)
+        #expect(coordinator.dropRow(at: point(row: 2, 0.25), proposedRow: 0) == 2)
+        #expect(coordinator.dropRow(at: point(row: 2, 0.75), proposedRow: 0) == 3)
+        let tail = NSPoint(x: 20, y: 3 * rowHeight + CollapsibleMetrics.routeDropTail / 2)
+        #expect(coordinator.dropRow(at: tail, proposedRow: 0) == 3)
+        #expect(coordinator.dropRow(at: NSPoint(x: 20, y: -5), proposedRow: 2) == 2)
+        #expect(coordinator.dropRow(at: NSPoint(x: 20, y: -5), proposedRow: 99) == 3)
+        _ = hosted.window
+    }
+
+    /// 末尾落点（落点区 / 末行下半部）：外部模型追加到末尾，路由内模型移到末尾；`.on` 只在越过末行时才被当作追加。
+    @Test func tailDropAppendsExternalAndMovesInternalModelsToTheEnd() throws {
+        let hosted = try makeHosted(candidates: 3)
+        let rowHeight = hosted.list.rowHeight
+        let tail = NSPoint(x: 20, y: 3 * rowHeight + CollapsibleMetrics.routeDropTail / 2)
+        let end = hosted.coordinator.dropRow(at: tail, proposedRow: 0)
+        #expect(end == 3)
+
+        // 路由内第一项拖到末尾。
+        #expect(hosted.coordinator.commitDrop(row: end, operation: .above,
+                                              payload: [ModelDragItem(id: hosted.ids[0])]))
+        #expect(hosted.store.config.fakes[0].orderedRemoteIDs == [hosted.ids[1], hosted.ids[2], hosted.ids[0]])
+
+        // 外部（尚未加入的已知模型）追加到末尾。
+        #expect(hosted.coordinator.commitDrop(row: end, operation: .above,
+                                              payload: [ModelDragItem(id: hosted.spare)]))
+        #expect(hosted.store.config.fakes[0].orderedRemoteIDs
+                == [hosted.ids[1], hosted.ids[2], hosted.ids[0], hosted.spare])
+
+        // 行内的 `.on` 不是插入线：拒绝且不改动顺序。
+        let before = hosted.store.config.fakes[0].orderedRemoteIDs
+        #expect(hosted.coordinator.commitDrop(row: 1, operation: .on,
+                                              payload: [ModelDragItem(id: hosted.ids[1])]) == false)
+        #expect(hosted.store.config.fakes[0].orderedRemoteIDs == before)
+        _ = hosted.window
+    }
+
+    /// 空路由的占位提示本身就是落点：任意位置都落在行 0，追加成为第一项。
+    @Test func emptyRouteDropBecomesTheFirstCandidate() throws {
+        let hosted = try makeHosted(candidates: 0)
+        let row = hosted.coordinator.dropRow(at: NSPoint(x: 20, y: 5), proposedRow: 0)
+        #expect(row == 0)
+        #expect(hosted.coordinator.commitDrop(row: row, operation: .above,
+                                              payload: [ModelDragItem(id: hosted.spare)]))
+        #expect(hosted.store.config.fakes[0].orderedRemoteIDs == [hosted.spare])
+        _ = hosted.window
+    }
+
+    /// 空路由的虚线占位：外部拖入悬停时高亮，离开后复原；内部排序拖动不会高亮。
+    /// 非空路由没有占位行，拖动反馈交给表格原生插入线（上面的落点测试覆盖）。
+    @Test func emptyRoutePlaceholderHighlightsOnlyForExternalDrag() throws {
+        let hosted = try makeHosted(candidates: 0)
         let placeholder = try #require(
-            container.tableView.view(atColumn: 0, row: placeholderRow, makeIfNecessary: true) as? RouteCandidatePlaceholderCell
+            hosted.container.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true) as? RouteCandidatePlaceholderCell
         )
         #expect(placeholder.isTargeted == false)
 
-        // 本卡片内部发起排序拖动（即使中途触发 draggingEntered）：占位行保持不高亮。
-        coordinator.sourceDragWillBegin()
+        // 内部排序拖动（即使中途触发 draggingEntered）：保持不高亮。
+        hosted.coordinator.sourceDragWillBegin()
+        hosted.coordinator.draggingActiveChanged(true)
         #expect(placeholder.isTargeted == false)
-        coordinator.draggingActiveChanged(true)
-        #expect(placeholder.isTargeted == false)
-        coordinator.sourceDragDidEnd()
+        hosted.coordinator.sourceDragDidEnd()
         #expect(placeholder.isTargeted == false)
 
-        // 外部拖入（未经过本表 sourceDragWillBegin）：占位行高亮，离开后复原。
-        coordinator.draggingActiveChanged(true)
+        // 外部拖入（未经过本表 sourceDragWillBegin）：高亮，离开后复原。
+        hosted.coordinator.draggingActiveChanged(true)
         #expect(placeholder.isTargeted == true)
-        coordinator.draggingActiveChanged(false)
+        hosted.coordinator.draggingActiveChanged(false)
         #expect(placeholder.isTargeted == false)
-        _ = window
+        _ = hosted.window
+    }
+
+    /// 非空路由拖动进出表格不会误碰不存在的占位行（无崩溃、无高亮 cell）。
+    @Test func nonEmptyRouteDragStateChangesDoNotTouchAPlaceholder() throws {
+        let hosted = try makeHosted(candidates: 2)
+        hosted.coordinator.draggingActiveChanged(true)
+        hosted.coordinator.draggingActiveChanged(false)
+        #expect(hosted.container.tableView.numberOfRows == 2)
+        #expect(hosted.container.tableView.view(atColumn: 0, row: 0, makeIfNecessary: true) is RouteCandidateCell)
+        _ = hosted.window
     }
 }
 
@@ -1289,6 +1422,21 @@ struct NativeSupplierModelGeometryTests {
         #expect(s.container.tightContentHeight == 0)
         #expect(s.container.topInset == 0)
         #expect(s.container.contentView.bounds.minY == 0)
+    }
+
+    /// 左右两栏首行对齐：供应商模型行与路由候选行同高，分隔线到首行的留白一致，
+    /// 展开体除列表本身外的高度相同。
+    @Test func supplierAndRouteColumnsShareRowHeightAndFirstRowOffset() throws {
+        let s = try makeSetup(rows: 1)
+        #expect(s.container.tableView.rowHeight == CollapsibleMetrics.rowHeight)
+        #expect(NativeRouteCandidateList.defaultRowHeight == CollapsibleMetrics.rowHeight)
+        #expect(CollapsibleMetrics.supplierSeparatorTop == CollapsibleMetrics.routeSeparatorTop)
+        #expect(CollapsibleMetrics.supplierListTop == CollapsibleMetrics.routeListTop)
+        let supplierChrome = CollapsibleMetrics.supplierBodyHeight(tableHeight: 40) - 40
+        let routeChrome = CollapsibleMetrics.routeBodyHeight(candidateCount: 2)
+            - CollapsibleMetrics.routeListHeight(candidateCount: 2)
+            - CollapsibleMetrics.routeListBottom
+        #expect(supplierChrome == routeChrome)
     }
 }
 

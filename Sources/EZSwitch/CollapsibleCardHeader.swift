@@ -27,7 +27,7 @@ struct CollapsibleCardHeader<DragID: Hashable & Codable & Sendable, Title: View,
                         .accessibilityHidden(true)
                     title()
                 }
-                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.headerMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

@@ -64,9 +64,13 @@ final class NativeTintView: NSView {
 /// 用原生 `NSTableView` 承载单条路由候选：行几何、拖动发起与插入落点（固定 `.above`）都归表格；
 /// 行内容是最简 AppKit cell（删除按钮仅悬停/键盘焦点时显现、吞掉自身点击；右键菜单提供同一操作），
 /// 表格不自滚动，高度由外层 SwiftUI 滚动视图决定。
+///
+/// 末尾落点：空路由只有一行虚线占位提示；非空路由平时没有占位行，只在末行下方留一段无形落点区
+/// （`CollapsibleMetrics.routeDropTail`，位于表格 frame 内），拖动悬停在末行下半部或该区域时都表示追加到末尾。
 struct NativeRouteCandidateList: NSViewRepresentable {
-    /// 默认行高：优先级徽标 + 品牌图标 + 模型名一行排开，上下各留 1pt 给悬停 / 当前底色的行间缝。
-    static let defaultRowHeight: CGFloat = 32
+    /// 默认行高：优先级徽标 + 品牌图标 + 模型名一行排开，上下各留 1pt 给悬停底色的行间缝；
+    /// 与供应商模型行同高，左右两栏的首行才能对齐。
+    static let defaultRowHeight: CGFloat = CollapsibleMetrics.rowHeight
 
     let items: [RouteCandidateItem]
     let activeRemoteID: UUID?
@@ -83,7 +87,7 @@ struct NativeRouteCandidateList: NSViewRepresentable {
         let container = CandidateTableContainer(rowHeight: rowHeight)
         wire(container.tableView, coordinator: context.coordinator)
         context.coordinator.apply(items: items, active: activeRemoteID)
-        // 空路由时 apply 不会 reload；这里确保末尾占位行从首次显示起就存在。
+        // 空路由时 apply 不会 reload；这里确保占位提示行从首次显示起就存在。
         container.tableView.reloadData()
         context.coordinator.setInteractive(isInteractive)
         return container
@@ -119,9 +123,10 @@ struct NativeRouteCandidateList: NSViewRepresentable {
         context.coordinator.setInteractive(isInteractive)
     }
 
-    /// 高度含末尾常驻的占位行（“拖入模型”）。
+    /// 高度：非空 = 行数 × 行高 + 末尾无形落点区；空路由 = 一行占位提示。与 `CollapsibleMetrics.routeBodyHeight` 同源。
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: CandidateTableContainer, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? 320, height: CGFloat(items.count + 1) * rowHeight)
+        CGSize(width: proposal.width ?? 320,
+               height: CollapsibleMetrics.routeListHeight(candidateCount: items.count, rowHeight: rowHeight))
     }
 
     /// 仅在行标识变化时 reloadData，且拖动期间绝不重载；落点行号先按显示快照换算成 UUID 锚点，再对当前配置解析。
@@ -163,17 +168,17 @@ struct NativeRouteCandidateList: NSViewRepresentable {
 
         // MARK: 数据源
 
-        /// 候选行 + 1 行末尾占位（空路由时只有占位行）。
-        func numberOfRows(in tableView: NSTableView) -> Int { displayedItems.count + 1 }
+        /// 候选行；空路由时只有一行占位提示。非空路由没有占位行（末尾落点区不是行，见 `dropRow`）。
+        func numberOfRows(in tableView: NSTableView) -> Int { max(displayedItems.count, 1) }
 
         func tableView(_ tableView: NSTableView, viewFor tableColumn: NSTableColumn?, row: Int) -> NSView? {
-            guard row >= 0, row <= displayedItems.count else { return nil }
-            guard row < displayedItems.count else {
-                let cell = (tableView.makeView(withIdentifier: RouteCandidatePlaceholderCell.reuseIdentifier, owner: nil)
-                            as? RouteCandidatePlaceholderCell) ?? RouteCandidatePlaceholderCell()
-                cell.configure(isEmpty: displayedItems.isEmpty)
-                return cell
+            guard row >= 0 else { return nil }
+            if displayedItems.isEmpty {
+                guard row == 0 else { return nil }
+                return (tableView.makeView(withIdentifier: RouteCandidatePlaceholderCell.reuseIdentifier, owner: nil)
+                        as? RouteCandidatePlaceholderCell) ?? RouteCandidatePlaceholderCell()
             }
+            guard row < displayedItems.count else { return nil }
             let item = displayedItems[row]
             let cell = (tableView.makeView(withIdentifier: RouteCandidateCell.reuseIdentifier, owner: nil)
                         as? RouteCandidateCell) ?? RouteCandidateCell()
@@ -183,7 +188,7 @@ struct NativeRouteCandidateList: NSViewRepresentable {
             return cell
         }
 
-        /// 末尾占位行不可选中，因此也不能作为行拖拽的来源。
+        /// 空路由的占位提示行不可选中，因此也不能作为行拖拽的来源。
         func tableView(_ tableView: NSTableView, shouldSelectRow row: Int) -> Bool {
             interactive && row >= 0 && row < displayedItems.count
         }
@@ -324,15 +329,28 @@ struct NativeRouteCandidateList: NSViewRepresentable {
             tableView.reloadData()
         }
 
-        /// 拖动悬停在候选表上时，末尾虚线落点轻微染上强调色；离开即复原。
+        /// 拖动悬停在空路由的候选表上时，虚线占位轻微染上强调色；离开即复原。
+        /// 非空路由没有占位行：落点反馈由表格原生的插入线承担。
         private func updatePlaceholderTarget(_ targeted: Bool) {
-            guard let tableView else { return }
-            let row = displayedItems.count
-            (tableView.view(atColumn: 0, row: row, makeIfNecessary: false)
+            guard let tableView, displayedItems.isEmpty else { return }
+            (tableView.view(atColumn: 0, row: 0, makeIfNecessary: false)
                 as? RouteCandidatePlaceholderCell)?.setTargeted(targeted)
         }
 
-        // MARK: 落点（原生提出行，固定 .above）
+        // MARK: 落点（插入行固定 .above）
+
+        /// 表格坐标下的指针位置 → 插入行下标（0...count）：行上半部插到该行之前，下半部插到下一行之前；
+        /// 末行下半部与其下方的无形落点区都得到 `count`，即追加到末尾。
+        /// 指针不在任何行上（表格外、空路由）时退回系统提出的行，并夹在合法范围内。
+        func dropRow(at point: NSPoint, proposedRow row: Int) -> Int {
+            let count = displayedItems.count
+            let fallback = max(0, min(row, count))
+            guard count > 0, let tableView else { return fallback }
+            if point.y >= tableView.rect(ofRow: count - 1).maxY { return count }
+            let hit = tableView.row(at: point)
+            guard hit >= 0, hit < count else { return fallback }
+            return point.y > tableView.rect(ofRow: hit).midY ? hit + 1 : hit
+        }
 
         func tableView(_ tableView: NSTableView, validateDrop info: NSDraggingInfo,
                        proposedRow row: Int, proposedDropOperation dropOperation: NSTableView.DropOperation) -> NSDragOperation {
@@ -341,8 +359,9 @@ struct NativeRouteCandidateList: NSViewRepresentable {
                   let payload = ModelDragPayload.decode(pasteboard: info.draggingPasteboard) else { return [] }
             let valid = Set(parent.store.config.remotes.map(\.id))
             guard !RouteCandidateReorder.sources(payload, validRemoteIDs: valid).isEmpty else { return [] }
-            // 始终固定为 .above：末尾占位行（row == count）在系统提出 .on 时也转成末尾插入线。
-            let target = max(0, min(row, displayedItems.count))
+            // 始终固定为 .above：按指针在行内的上/下半部取插入行，末行下半部与末尾落点区都是末尾插入线，
+            // 不依赖系统提出的 .on / 行号，也就不需要常驻的末尾占位行。
+            let target = dropRow(at: tableView.convert(info.draggingLocation, from: nil), proposedRow: row)
             tableView.setDropRow(target, dropOperation: .above)
             let mask = info.draggingSourceOperationMask
             if mask.contains(.move) { return .move }
@@ -352,12 +371,17 @@ struct NativeRouteCandidateList: NSViewRepresentable {
 
         func tableView(_ tableView: NSTableView, acceptDrop info: NSDraggingInfo,
                        row: Int, dropOperation: NSTableView.DropOperation) -> Bool {
-            guard interactive,
-                  let payload = ModelDragPayload.decode(pasteboard: info.draggingPasteboard) else { return false }
-            // 末尾占位行：row == count（或系统仍给出 .on）都表示追加到末尾。
+            guard let payload = ModelDragPayload.decode(pasteboard: info.draggingPasteboard) else { return false }
+            return commitDrop(row: row, operation: dropOperation, payload: payload)
+        }
+
+        /// 已解码载荷的落点提交（测试直接调用）。`row >= count`（含空路由的占位行、系统仍给出 .on）一律追加末尾；
+        /// 其余必须是 `.above`，行按“显示快照”换算成锚点，提交时再对当前配置解析，锚点消失即拒绝。
+        @discardableResult
+        func commitDrop(row: Int, operation: NSTableView.DropOperation, payload: [ModelDragItem]) -> Bool {
+            guard interactive else { return false }
             if row >= displayedItems.count { return parent.commit(payload, slot: .end) }
-            guard dropOperation == .above else { return false }
-            // 行的锚点按“显示快照”换算，提交时再对当前配置解析；锚点消失即拒绝。
+            guard operation == .above else { return false }
             let slot = RouteCandidateReorder.slot(row: row, ids: displayedItems.map(\.id))
             return parent.commit(payload, slot: slot)
         }
@@ -521,18 +545,28 @@ final class CandidateTableContainer: NSScrollView {
     override func layout() {
         super.layout()
         let width = contentSize.width
-        tableView.frame = NSRect(x: 0, y: 0, width: width,
-                                 height: CGFloat(tableView.numberOfRows) * tableView.rowHeight)
+        // 表格至少铺满容器：非空路由末行下方的无形落点区（容器比行区多出的高度）必须在表格 frame 内，
+        // 才能接收拖放；其余情况高度就是 行数 × 行高。
+        let rowsHeight = CGFloat(tableView.numberOfRows) * tableView.rowHeight
+        tableView.frame = NSRect(x: 0, y: 0, width: width, height: max(rowsHeight, contentSize.height))
         tableView.sizeLastColumnToFit()
     }
 }
 
 /// 单行 cell：优先级徽标（悬停时换成拖动手柄）、品牌图标、模型名 + 供应商、“当前”标记和按需显示的删除按钮。
-/// 当前候选整行淡染钴蓝，悬停时整行铺中性底色；删除按钮独立命中，其他内容的点击和拖动交给表格。
+/// 当前候选只有一处蓝色：优先级徽标的钴蓝实底；整行不染色，“当前”是次要色文字，模型名只加一档字重。
+/// 悬停时整行铺中性底色；删除按钮独立命中，其他内容的点击和拖动交给表格。
 final class RouteCandidateCell: NSTableCellView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("RouteCandidateCell")
 
-    /// 整行底色（当前 / 悬停），上下各让 1pt，相邻行之间留出细缝。
+    /// 当前候选徽标上的数字 / 手柄：浅色外观用白，深色外观的钴蓝偏亮，改用深色保证对比。
+    private static let activeBadgeInk = NSColor(name: nil) { appearance in
+        appearance.bestMatch(from: [.darkAqua, .aqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.09, green: 0.10, blue: 0.12, alpha: 1)
+            : NSColor.white
+    }
+
+    /// 悬停底色，上下各让 1pt，相邻行之间留出细缝。
     private let rowFill = NativeTintView()
     /// 尝试顺序徽标：数字；悬停时换成拖动手柄，当前候选用钴蓝实底。
     private let rankBadge = NativeTintView()
@@ -541,7 +575,6 @@ final class RouteCandidateCell: NSTableCellView {
     private let brandIcon = PassthroughImageView()
     private let title = CandidateTitleField(labelWithString: "")
     private let provider = PassthroughTextField(labelWithString: "")
-    private let currentPill = NativeTintView()
     private let currentText = PassthroughTextField(labelWithString: "当前")
     private let removeButton = RouteRemoveButton()
     private let contentStack = NSStackView()
@@ -569,8 +602,10 @@ final class RouteCandidateCell: NSTableCellView {
         provider.stringValue = item.provider
         provider.isHidden = !split || item.provider.isEmpty
         rankLabel.stringValue = "\(rank)"
-        currentPill.isHidden = !isActive
-        applyBrand(key: item.brandKey)
+        currentText.isHidden = !isActive
+        // 有品牌图标时供应商名与图标重复：退成三级色；无品牌（中性图标）时它是唯一的来源信息，保持次要色。
+        let hasBrand = applyBrand(key: item.brandKey)
+        provider.textColor = hasBrand ? .tertiaryLabelColor : .secondaryLabelColor
         removeButton.setAccessibilityLabel("从路由移除 \(item.label)")
         // 复用行可能带着上一行的悬停状态：按指针实际位置重算，避免按钮和底色假显。
         isHovering = pointerIsInside()
@@ -600,34 +635,20 @@ final class RouteCandidateCell: NSTableCellView {
         applyState()
     }
 
-    override func viewDidChangeEffectiveAppearance() {
-        super.viewDidChangeEffectiveAppearance()
-        applyColors()
-    }
-
     private var isHovering = false
 
     /// 悬停 / 当前状态 → 行底色、徽标、手柄与删除按钮。直切状态，不做动画；
     /// 隐藏删除按钮只清图标，按钮仍留在可访问性树中。
     private func applyState() {
-        let rowColor: Color? = isActive
-            ? AppDesign.brand.opacity(isHovering ? 0.13 : 0.09)
-            : (isHovering ? AppDesign.hover : nil)
-        rowFill.fill = rowColor
+        rowFill.fill = isHovering ? AppDesign.hover : nil
         rankBadge.fill = isActive ? AppDesign.brand : (isHovering ? AppDesign.surface : AppDesign.inset)
-        let badgeInk: NSColor = isActive ? .white : .secondaryLabelColor
+        let badgeInk: NSColor = isActive ? Self.activeBadgeInk : .secondaryLabelColor
         rankLabel.textColor = badgeInk
         grip.contentTintColor = badgeInk
         rankLabel.alphaValue = isHovering ? 0 : 1
         grip.alphaValue = isHovering ? 1 : 0
-        title.font = .systemFont(ofSize: NSFont.systemFontSize, weight: isActive ? .semibold : .regular)
+        title.font = .systemFont(ofSize: NSFont.systemFontSize, weight: isActive ? .medium : .regular)
         removeButton.setRevealed(isHovering)
-        applyColors()
-    }
-
-    /// 取自 `AppDesign` 的动态色按当前外观解析；外观切换时重新调用。
-    private func applyColors() {
-        currentText.textColor = NativeRowPalette.resolve(AppDesign.brand, in: self)
     }
 
     /// 指针是否落在本行内（复用/刷新时校准悬停状态）。
@@ -639,14 +660,17 @@ final class RouteCandidateCell: NSTableCellView {
     }
 
     /// 品牌图标：命中 catalog 的离线图标（单色品牌按 `labelColor` 着色），否则中性 server.rack。
-    private func applyBrand(key: String?) {
+    /// 返回是否显示了真实品牌图标。
+    @discardableResult
+    private func applyBrand(key: String?) -> Bool {
         if let key, let image = ProviderPresetIconStore.image(named: key) {
             brandIcon.image = image
             brandIcon.contentTintColor = ProviderPresetIconStore.isMonochrome(key) ? .labelColor : nil
-        } else {
-            brandIcon.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
-            brandIcon.contentTintColor = .secondaryLabelColor
+            return true
         }
+        brandIcon.image = NSImage(systemSymbolName: "server.rack", accessibilityDescription: nil)
+        brandIcon.contentTintColor = .secondaryLabelColor
+        return false
     }
 
     private func build() {
@@ -698,20 +722,11 @@ final class RouteCandidateCell: NSTableCellView {
         provider.setContentHuggingPriority(NSLayoutConstraint.Priority(249), for: .horizontal)
         provider.setContentCompressionResistancePriority(NSLayoutConstraint.Priority(249), for: .horizontal)
 
-        currentPill.cornerRadius = 9
-        currentPill.fill = AppDesign.brand.opacity(0.12)
-        currentPill.translatesAutoresizingMaskIntoConstraints = false
-        currentText.font = .systemFont(ofSize: 11, weight: .semibold)
-        currentText.translatesAutoresizingMaskIntoConstraints = false
-        currentPill.addSubview(currentText)
-        NSLayoutConstraint.activate([
-            currentPill.heightAnchor.constraint(equalToConstant: 18),
-            currentText.leadingAnchor.constraint(equalTo: currentPill.leadingAnchor, constant: 7),
-            currentText.trailingAnchor.constraint(equalTo: currentPill.trailingAnchor, constant: -7),
-            currentText.centerYAnchor.constraint(equalTo: currentPill.centerYAnchor),
-        ])
-        currentPill.setContentHuggingPriority(.required, for: .horizontal)
-        currentPill.setContentCompressionResistancePriority(.required, for: .horizontal)
+        // “当前”只是次要色文字：不再有蓝色胶囊，颜色之外仍由文字、字重与可访问性文案表达。
+        currentText.font = .systemFont(ofSize: NSFont.smallSystemFontSize)
+        currentText.textColor = .secondaryLabelColor
+        currentText.setContentHuggingPriority(.required, for: .horizontal)
+        currentText.setContentCompressionResistancePriority(.required, for: .horizontal)
 
         removeButton.isBordered = false
         removeButton.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 13, weight: .regular)
@@ -735,7 +750,7 @@ final class RouteCandidateCell: NSTableCellView {
         contentStack.spacing = 8
         contentStack.distribution = .fill
         contentStack.translatesAutoresizingMaskIntoConstraints = false
-        contentStack.setViews([rankBadge, brandIcon, title, provider, currentPill, removeButton], in: .leading)
+        contentStack.setViews([rankBadge, brandIcon, title, provider, currentText, removeButton], in: .leading)
         contentStack.setCustomSpacing(6, after: title)
         addSubview(contentStack)
         NSLayoutConstraint.activate([
@@ -819,17 +834,16 @@ private final class CandidateTitleField: NSTextField {
     override func accessibilityLabel() -> String? { accessibleLabel.isEmpty ? stringValue : accessibleLabel }
 }
 
-/// 末尾常驻占位行“拖入模型”：追加到末尾/空路由拖入的唯一原生落点，保留虚线落点语义。
-/// 行高恒等于候选表行高；仅调整虚线/图标/文字的视觉权重（空路由强调、非空路由弱化），不影响落点与总高。
-/// 它不可选中，也不作为拖拽来源（bounds guard 在 pasteboardWriterForRow / shouldSelectRow / handleClick）。
+/// 空路由唯一的一行：虚线“拖入第一个模型”提示，同时是空路由的落点（追加到末尾）。
+/// 非空路由没有这一行，不占布局空间。它不可选中，也不作为拖拽来源
+/// （bounds guard 在 pasteboardWriterForRow / shouldSelectRow / handleClick）。
 final class RouteCandidatePlaceholderCell: NSTableCellView {
     static let reuseIdentifier = NSUserInterfaceItemIdentifier("RouteCandidatePlaceholderCell")
 
     private let slot = DashedSlotView()
     private let content = NSStackView()
     private let icon = NSImageView()
-    private let label = NSTextField(labelWithString: "拖入模型")
-    private var isEmpty = true
+    private let label = NSTextField(labelWithString: "拖入第一个模型")
     private(set) var isTargeted = false
 
     override init(frame frameRect: NSRect) {
@@ -840,17 +854,7 @@ final class RouteCandidatePlaceholderCell: NSTableCellView {
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    /// 非空路由：常态弱化虚线/图标/文字，仅保留落点语义；空路由：强调为明确的拖入邀请。
-    /// 行高始终等于 `rowHeight`，因此 `(行数 × rowHeight)` 的总高与落点映射不变。
-    func configure(isEmpty: Bool) {
-        self.isEmpty = isEmpty
-        slot.emphasis = isEmpty ? 1 : 0.62
-        label.stringValue = isEmpty ? "拖入第一个模型" : "拖入模型"
-        setAccessibilityLabel(isEmpty ? "拖入第一个模型" : "拖入模型")
-        applyTint()
-    }
-
-    /// 拖动悬停到候选表上：落点轻微染上强调色，提示可放置；离开即复原。
+    /// 拖动悬停到空路由上：落点轻微染上强调色，提示可放置；离开即复原。
     func setTargeted(_ targeted: Bool) {
         guard isTargeted != targeted else { return }
         isTargeted = targeted
@@ -864,17 +868,15 @@ final class RouteCandidatePlaceholderCell: NSTableCellView {
     }
 
     private func applyTint() {
-        let tint: NSColor
-        if isTargeted {
-            tint = NativeRowPalette.resolve(AppDesign.brand, in: self)
-        } else {
-            tint = isEmpty ? .secondaryLabelColor : .tertiaryLabelColor
-        }
+        let tint: NSColor = isTargeted
+            ? NativeRowPalette.resolve(AppDesign.brand, in: self)
+            : .secondaryLabelColor
         icon.contentTintColor = tint
         label.textColor = tint
     }
 
     private func build() {
+        setAccessibilityLabel("拖入第一个模型")
         icon.image = NSImage(systemSymbolName: "plus.circle.dashed", accessibilityDescription: "拖入模型")
         icon.symbolConfiguration = NSImage.SymbolConfiguration(pointSize: 12, weight: .regular)
         icon.contentTintColor = .secondaryLabelColor
@@ -907,13 +909,9 @@ final class RouteCandidatePlaceholderCell: NSTableCellView {
     }
 }
 
-/// 只画一个虚线圆角边框，作为占位行背景。
-/// `emphasis` 控制线条强度：空路由（1）清晰可辨，非空路由（0.62）保留低调落点提示；
-/// `isTargeted` 时改用强调色轻染，提示当前拖动可落在末尾。
+/// 只画一个虚线圆角边框，作为空路由占位行背景；
+/// `isTargeted` 时改用强调色轻染，提示当前拖动可落在这里。
 final class DashedSlotView: NSView {
-    var emphasis: CGFloat = 1 {
-        didSet { if emphasis != oldValue { needsDisplay = true } }
-    }
     var isTargeted = false {
         didSet { if isTargeted != oldValue { needsDisplay = true } }
     }
@@ -930,7 +928,7 @@ final class DashedSlotView: NSView {
             path.stroke()
             path.fill()
         } else {
-            NSColor.labelColor.withAlphaComponent(0.12 * max(0, min(1, emphasis))).setStroke()
+            NSColor.labelColor.withAlphaComponent(0.16).setStroke()
             path.stroke()
         }
     }

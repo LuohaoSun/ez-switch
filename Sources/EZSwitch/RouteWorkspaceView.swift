@@ -155,36 +155,14 @@ struct RouteWorkspaceView: View {
 
     // MARK: 页面头
 
-    /// 页面头 + 轻量配置摘要：供应商 / 模型 / 待凭据。
-    /// 只读现有配置，不新增状态；服务运行状态由侧栏 单独负责，这里不重复。
-    /// 窄窗口放不下一行时，摘要自动换到标题下方，而不是挤压标题。
+    /// 页面头只放标题：数量由两个面板的标题胶囊与供应商卡片状态行（模型数 / 待凭据）承担，
+    /// 这里不再重复统计；操作说明也不常驻，空路由 / 空供应商在需要时才就地提示。
+    /// 服务运行状态由侧栏单独负责。
     private var pageHeader: some View {
-        let counts = configurationCounts
-        return ViewThatFits(in: .horizontal) {
-            HStack(alignment: .center, spacing: AppDesign.Space.section) {
-                headerTitle
-                summaryStrip(counts)
-            }
-            VStack(alignment: .leading, spacing: 8) {
-                headerTitle
-                summaryStrip(counts)
-            }
-        }
-        .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 14)
-        .padding(.bottom, 12)
-    }
-
-    private var headerTitle: some View {
-        AppPageHeader(title: "供应商与路由",
-                      subtitle: "拖入模型即可添加候选项。")
-    }
-
-    private var configurationCounts: (providers: Int, models: Int, pendingCredentials: Int) {
-        let remotes = store.config.remotes
-        let providers = Set(remotes.map { splitProviderModel($0.name).provider }).count
-        let models = remotes.filter { !$0.isProviderShell }
-        return (providers, models.count, models.filter(\.needsCredentials).count)
+        AppPageHeader(title: "供应商与路由")
+            .padding(.horizontal, AppDesign.Space.page)
+            .padding(.top, 14)
+            .padding(.bottom, 12)
     }
 
     /// 真实模型数：供应商空壳只承载连接配置，不计入「模型」。与供应商卡片内的行数一致。
@@ -192,65 +170,41 @@ struct RouteWorkspaceView: View {
         store.config.remotes.filter { !$0.isProviderShell }.count
     }
 
-    private func summaryStrip(_ counts: (providers: Int, models: Int, pendingCredentials: Int)) -> some View {
-        HStack(spacing: 16) {
-            summaryItem("供应商", count: counts.providers, help: "已配置的供应商数量")
-            summaryItem("模型", count: counts.models, help: "所有供应商下的模型总数")
-            if counts.pendingCredentials > 0 {
-                summaryItem("待凭据", count: counts.pendingCredentials,
-                            help: "仍使用占位密钥 sk-REPLACE-ME 的模型数量",
-                            warning: true)
-            }
-        }
-        .fixedSize()
-    }
-
-    /// 数字在前、名称在后：数字用等宽数字 + 半粗，名称退到次要色，一眼扫到数量。
-    private func summaryItem(_ title: String, count: Int, help: String,
-                             warning: Bool = false) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 4) {
-            if warning {
-                Image(systemName: "exclamationmark.circle.fill")
-                    .font(.caption)
-                    .foregroundStyle(AppDesign.warning)
-            }
-            Text("\(count)")
-                .font(.title3.weight(.semibold))
-                .monospacedDigit()
-                .foregroundStyle(warning ? AppDesign.warning : Color.primary)
-            Text(title)
-                .font(.caption)
-                .foregroundStyle(warning ? AppDesign.warning : Color.secondary)
-        }
-        .lineLimit(1)
-        .help(help)
-        .accessibilityElement(children: .combine)
-        .accessibilityLabel("\(title) \(count)")
-    }
-
-    /// 两个面板共用的小节标题：标题 + 数量胶囊。
+    /// 两个面板共用的标题 + 数量胶囊；不含 Spacer，由各面板首行自己决定尾部。
     private func panelTitle(_ title: String, count: Int, help: String) -> some View {
         HStack(spacing: 8) {
-            Text(title).font(.headline)
+            Text(title)
+                .font(.headline)
+                .lineLimit(1)
+                .accessibilityAddTraits(.isHeader)
             CountBadge(count: count)
                 .help(help)
-            Spacer(minLength: 0)
         }
+        .fixedSize(horizontal: true, vertical: false)
     }
 
     // MARK: 供应商面板
+
+    /// 首行 = 标题 + 数量 + 搜索 + 全部收起，与路由面板的首行同高（`panelHeaderHeight`），
+    /// 因此两栏第一张卡片同高起笔。搜索框排在“全部收起”按钮之前：键盘焦点环的起点仍是搜索框。
+    private var supplierPanelHeader: some View {
+        HStack(spacing: 8) {
+            panelTitle("供应商与模型", count: configuredModelCount, help: "共 \(configuredModelCount) 个模型")
+            Spacer(minLength: 8)
+            TextField("搜索供应商或模型", text: $ui.query, prompt: Text("搜索"))
+                .textFieldStyle(.roundedBorder)
+                .frame(minWidth: 88, idealWidth: 160, maxWidth: 220)
+                .help("搜索供应商或模型")
+            collapseAllButton
+        }
+        .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.panelHeaderHeight, alignment: .leading)
+    }
 
     private var supplierPanel: some View {
         let usage = routeUsageCounts
         let brands = brandKeys
         return VStack(alignment: .leading, spacing: 12) {
-            panelTitle("供应商与模型", count: configuredModelCount, help: "共 \(configuredModelCount) 个模型")
-            // 搜索框排在“全部收起”按钮之前：键盘焦点环的起点仍是搜索框，而不是这个次要按钮。
-            HStack(spacing: 8) {
-                TextField("搜索供应商或模型", text: $ui.query)
-                    .textFieldStyle(.roundedBorder)
-                collapseAllButton
-            }
+            supplierPanelHeader
             if store.config.remotes.isEmpty {
                 EmptyState(title: "添加第一个供应商",
                            detail: "填写接口地址和凭据，添加模型。",
@@ -408,7 +362,8 @@ struct RouteWorkspaceView: View {
                 EmptyView()
             }
         }
-        .padding(.horizontal, 12).padding(.vertical, 10)
+        .padding(.horizontal, CollapsibleMetrics.cardInsetX)
+        .padding(.vertical, CollapsibleMetrics.cardInsetTop)
         .ezsCardSurface()
     }
 
@@ -460,8 +415,13 @@ struct RouteWorkspaceView: View {
         let modelsByID = remoteByID
         let brands = brandKeys
         return VStack(alignment: .leading, spacing: 12) {
-            panelTitle("路由 ID", count: store.config.fakes.count,
-                       help: "共 \(store.config.fakes.count) 条路由")
+            // 与供应商面板的首行同高：两栏第一张卡片同高起笔。
+            HStack(spacing: 8) {
+                panelTitle("路由 ID", count: store.config.fakes.count,
+                           help: "共 \(store.config.fakes.count) 条路由")
+                Spacer(minLength: 0)
+            }
+            .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.panelHeaderHeight, alignment: .leading)
             if store.config.fakes.isEmpty {
                 EmptyState(title: "添加第一条路由",
                            detail: "设置路由 ID，再从左侧拖入模型。",
@@ -496,7 +456,7 @@ struct RouteWorkspaceView: View {
                 help: "展开或收起；拖动标题调整路由顺序"
             ) {
                 Text(fake.fakeModelID)
-                    .font(.system(.headline, design: .monospaced))
+                    .font(.system(.subheadline, design: .monospaced).weight(.semibold))
                     .lineLimit(1)
                     .truncationMode(.middle)
             } accessory: {
@@ -523,17 +483,17 @@ struct RouteWorkspaceView: View {
             .contentShape(Rectangle())
             .contextMenu { routeMenu(fake) }
             .providerHoverFill()
-            .padding(.horizontal, 14)
-            .padding(.top, 10)
             CollapsibleBody(isExpanded: expanded,
                             expandedHeight: CollapsibleMetrics.routeBodyHeight(
                                 candidateCount: fake.orderedRemoteIDs.count,
                                 rowHeight: NativeRouteCandidateList.defaultRowHeight),
                             collapsedHeight: CollapsibleMetrics.routeSummaryHeight) {
-                Divider().padding(.top, CollapsibleMetrics.routeSeparatorTop).padding(.horizontal, 14)
+                Divider()
+                    .padding(.horizontal, CollapsibleMetrics.listInsetX)
+                    .padding(.top, CollapsibleMetrics.routeSeparatorTop)
                 RouteCandidateList(store: store, fake: fake, modelsByID: modelsByID,
                                    brandKeys: brandKeys, isInteractive: expanded)
-                    .padding(.horizontal, 14)
+                    .padding(.horizontal, CollapsibleMetrics.listInsetX)
                     .padding(.bottom, CollapsibleMetrics.routeListBottom)
             } collapsed: {
                 TimelineView(.periodic(from: .now, by: 2)) { _ in
@@ -541,30 +501,35 @@ struct RouteWorkspaceView: View {
                                    brandKeys: brandKeys)
                 }
                 .frame(height: CollapsibleMetrics.routeSummaryLine, alignment: .leading)
-                .padding(.leading, 34).padding(.trailing, 14)
+                .padding(.leading, CollapsibleMetrics.headerTitleInset)
                 .padding(.top, CollapsibleMetrics.routeSummaryTop)
                 .padding(.bottom, CollapsibleMetrics.routeSummaryBottom)
             }
         }
+        // 与供应商卡片同一套外圈内缩；底部留白在 `CollapsibleBody` 内（展开时由表格的末尾落点区承担）。
+        .padding(.horizontal, CollapsibleMetrics.cardInsetX)
+        .padding(.top, CollapsibleMetrics.cardInsetTop)
         .ezsCardSurface()
     }
 
     /// 收起后的一行摘要：当前使用的模型（品牌图标 + 模型名 + 供应商）。固定一行高，不随内容跳动。
+    /// “当前”只是次要色文字；有品牌图标时供应商名与图标重复，退成三级色。
     private func currentSummary(current: RemoteModel?, brandKeys: [String: String]) -> some View {
         HStack(spacing: 6) {
             if let current {
                 let parts = splitProviderModel(current.name)
+                let brandKey = brandKeys[parts.provider]
                 Text("当前")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(AppDesign.brand)
-                ProviderGlyph(brandKey: brandKeys[parts.provider], label: parts.provider, size: 14)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                ProviderGlyph(brandKey: brandKey, label: parts.provider, size: 14)
                 Text(current.model)
                     .font(.caption.weight(.medium))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(parts.provider)
                     .font(.caption)
-                    .foregroundStyle(.secondary)
+                    .foregroundStyle(brandKey == nil ? HierarchicalShapeStyle.secondary : .tertiary)
                     .lineLimit(1)
                     .truncationMode(.tail)
                 Spacer(minLength: 0)
@@ -580,7 +545,7 @@ struct RouteWorkspaceView: View {
 }
 
 /// 单条路由的候选项列表：行几何、拖动发起与插入落点全部交给原生 `NSTableView`（见 `NativeRouteCandidateList`），
-/// 末尾占位行也由该表格提供；这里只把当前配置映射成行模型。
+/// 空路由的占位提示与非空路由的末尾落点区也由该表格提供；这里只把当前配置映射成行模型。
 private struct RouteCandidateList: View {
     @ObservedObject var store: ConfigStore
     let fake: FakeModel
