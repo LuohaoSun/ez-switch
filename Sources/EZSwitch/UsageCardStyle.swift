@@ -696,9 +696,6 @@ struct UsagePageState<Actions: View>: View {
     let symbol: String
     private let actions: Actions
 
-    /// `AppPageState` 自带 44pt 的纵向留白；有操作时把底部留白收回一截，让按钮贴近说明文字。
-    private static var actionPullUp: CGFloat { 30 }
-
     init(kind: UsagePageStateKind,
          title: String,
          detail: String,
@@ -715,8 +712,8 @@ struct UsagePageState<Actions: View>: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            AppPageState(title: title, detail: detail, symbol: symbol, tone: kind.tone)
-                .padding(.bottom, hasActions ? -Self.actionPullUp : 0)
+            AppPageState(title: title, detail: detail, symbol: symbol, tone: kind.tone,
+                         bottomInset: hasActions ? 14 : 44)
             actions
         }
         .padding(.horizontal, AppDesign.Space.page)

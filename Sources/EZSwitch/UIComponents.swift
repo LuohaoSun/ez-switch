@@ -201,23 +201,7 @@ struct EmptyState: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            Image(systemName: symbol)
-                .font(.system(size: 22, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 52, height: 52)
-                .background(
-                    AppDesign.inset,
-                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
-                )
-                .accessibilityHidden(true)
-            VStack(spacing: 4) {
-                Text(title).font(.headline)
-                Text(detail)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
+            AppPageState(title: title, detail: detail, symbol: symbol, bottomInset: 0)
             if let actionTitle, let action {
                 Button(actionTitle, action: action)
                     .buttonStyle(.borderedProminent)

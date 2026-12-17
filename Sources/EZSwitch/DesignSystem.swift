@@ -22,8 +22,18 @@ enum AppDesign {
     /// 卡片描边：比 `border` 更淡，配合 0.5pt 描边与极轻投影，避免边框压过卡片内容。
     static let cardBorder: Color = adaptiveColor(light: 0xDDE3ED, dark: 0x383D49)
     static let success: Color = adaptiveColor(light: 0x107C60, dark: 0x56D4AD)
-    static let warning: Color = adaptiveColor(light: 0xB26B00, dark: 0xE0A84E)
+    static let warning: Color = adaptiveColor(light: 0x995800, dark: 0xE0A84E)
     static let danger: Color = adaptiveColor(light: 0xC43C33, dark: 0xF0736A)
+    // Fixed sRGB backgrounds keep white initials legible in both appearances.
+    static let monogramColors: [UInt32] = [
+        0x365998, 0x48519C, 0x6B4997, 0x8C416F, 0x934555, 0x914C36,
+        0x795821, 0x52662F, 0x246949, 0x186A6A, 0x246284, 0x505C72
+    ]
+    static func monogram(_ name: String) -> Color {
+        let index = name.utf8.reduce(0) { ($0 * 31 + Int($1)) % monogramColors.count }
+        return Color(nsColor: NSColor(srgbRGB: monogramColors[index]))
+    }
+
     /// 图表输入序列色。
     static let chartInput: Color = adaptiveColor(light: 0x396DE4, dark: 0x7BA3EE)
     /// 图表输出序列色。
@@ -156,13 +166,15 @@ struct AppPageState: View {
     let title: String
     let detail: String
     let symbol: String
+    var tone: Color = .secondary
+    var bottomInset: CGFloat = 44
 
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: symbol)
                 .font(.system(size: 24, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 60, height: 60)
+                .foregroundStyle(tone)
+                .frame(width: 52, height: 52)
                 .background(
                     AppDesign.inset,
                     in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
@@ -184,7 +196,8 @@ struct AppPageState: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 44)
+        .padding(.top, 44)
+        .padding(.bottom, bottomInset)
         .accessibilityElement(children: .combine)
     }
 }

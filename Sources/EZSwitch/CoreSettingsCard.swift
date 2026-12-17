@@ -142,8 +142,8 @@ struct CoreSettingsCard: View {
             statusRow
             PaneDivider()
             versionRow
-            PaneDivider()
             if draft.editingConnection {
+                PaneDivider()
                 CoreModeEditor(draft: draft, onSubmit: { request(.apply) })
             }
             if draft.validPort == nil || draft.canApply(to: preferences) {
@@ -196,7 +196,7 @@ struct CoreSettingsCard: View {
             Button { copyText(endpointURL) } label: {
                 Label("复制地址", systemImage: "doc.on.doc")
             }
-            .help("复制核心地址")
+            .help("复制地址")
         }
         .panePadding(vertical: 14)
     }
@@ -221,7 +221,7 @@ struct CoreSettingsCard: View {
             Image(systemName: "exclamationmark.circle.fill")
                 .foregroundStyle(AppDesign.warning)
                 .accessibilityHidden(true)
-            Text(preferences.hasChosenMode ? "更改尚未应用。" : "尚未确认运行模式，请确认后应用。")
+            Text(preferences.hasChosenMode ? "更改尚未应用。" : "请选择运行模式。")
                 .font(.caption)
                 .foregroundStyle(AppDesign.warning)
                 .fixedSize(horizontal: false, vertical: true)

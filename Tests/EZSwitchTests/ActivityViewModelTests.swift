@@ -143,7 +143,7 @@ struct ActivityViewModelTests {
         #expect(row(phase: .succeeded).statusText == "✓ 已完成")
         #expect(row(phase: .succeeded).tone == .ok)
 
-        #expect(row(phase: .succeeded, didFallback: true).statusText == "✓ 回退成功")
+        #expect(row(phase: .succeeded, didFallback: true).statusText == "✓ 切换成功")
         #expect(row(phase: .succeeded, didFallback: true).tone == .warn)
 
         #expect(row(phase: .failed).statusText == "! 失败")
@@ -153,8 +153,8 @@ struct ActivityViewModelTests {
         #expect(row(phase: .cancelled).tone == .neutral)
 
         // 逐次尝试行：旧尝试保留并标记为已回退，能带出 HTTP 状态码。
-        #expect(row(phase: .fallenBack, statusCode: 429).statusText == "429 已回退")
-        #expect(row(phase: .fallenBack).statusText == "↩ 已回退")
+        #expect(row(phase: .fallenBack, statusCode: 429).statusText == "429 已切换")
+        #expect(row(phase: .fallenBack).statusText == "↩ 已切换")
         #expect(row(phase: .fallenBack, attemptResult: .networkError).statusText == "↩ 连接失败")
         #expect(row(phase: .fallenBack).tone == .warn)
     }
@@ -175,11 +175,11 @@ struct ActivityViewModelTests {
     func graphStatusTextFollowsSnapshotEvidence() {
         #expect(row(phase: .inFlight).graphStatusText == "等待响应")
         #expect(row(phase: .receiving).graphStatusText == "接收响应")
-        #expect(row(phase: .inFlight, didFallback: true).graphStatusText == "回退后等待")
-        #expect(row(phase: .receiving, didFallback: true).graphStatusText == "回退后接收")
-        // 快照没有「切换中」这一阶段，任何文案都不应出现「切换」。
+        #expect(row(phase: .inFlight, didFallback: true).graphStatusText == "切换后等待")
+        #expect(row(phase: .receiving, didFallback: true).graphStatusText == "切换后接收")
+        // 快照没有「正在切换」这一阶段，因此不出现进度式切换文案。
         for phase in [ActivityPhase.inFlight, .receiving] {
-            #expect(!row(phase: phase, didFallback: true).graphStatusText.contains("切换"))
+            #expect(!row(phase: phase, didFallback: true).graphStatusText.contains("正在切换"))
         }
     }
 
@@ -188,7 +188,7 @@ struct ActivityViewModelTests {
         #expect(row(shortID: "AB12", phase: .receiving, elapsedMS: 2_400)
             .graphNodeSubtitle == "#AB12 · 接收响应 · 2.4 s")
         #expect(row(shortID: "CD34", phase: .inFlight, didFallback: true, elapsedMS: 12_000)
-            .graphNodeSubtitle == "#CD34 · 回退后等待 · 12.0 s")
+            .graphNodeSubtitle == "#CD34 · 切换后等待 · 12.0 s")
         // 超过 1 分钟沿用现有 m:ss 格式。
         #expect(row(shortID: "EF56", phase: .inFlight, elapsedMS: 65_000)
             .graphNodeSubtitle == "#EF56 · 等待响应 · 1:05")
@@ -846,7 +846,7 @@ struct ActivityViewModelTests {
         #expect(older.attemptCount == 2)
         #expect(older.attemptProgressText == "1/2")
         #expect(older.phase == .fallenBack)
-        #expect(older.statusText == "429 已回退")
+        #expect(older.statusText == "429 已切换")
         #expect(older.identityModelText == "OpenAI · gpt-5")
         #expect(older.elapsedMS == 800)
         #expect(older.ttftText == "—")
@@ -909,7 +909,7 @@ struct ActivityViewModelTests {
         #expect(Array(model.rows[1...3]).map(\.groupID) == [a, a, a])
         let aRows = model.rows.filter { $0.groupID == a }
         #expect(aRows.map(\.attemptIndex) == [3, 2, 1])
-        #expect(aRows.map(\.statusText) == ["✓ 已完成", "503 已回退", "429 已回退"])
+        #expect(aRows.map(\.statusText) == ["✓ 已完成", "503 已切换", "429 已切换"])
         #expect(aRows.allSatisfy { $0.attemptCount == 3 })
         #expect(aRows[1].detailLines.contains(where: { $0.contains("已切换到 Antigravity · gemini-3-pro") }))
         #expect(model.requestRows.count == 2)

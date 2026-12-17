@@ -45,6 +45,7 @@ enum ActivityTheme {
     static let hover = AppDesign.hover.opacity(0.55)
 
     static let brand = AppDesign.brand
+    static let cobalt = AppDesign.chartInput
     static let success = AppDesign.success
     static let warning = AppDesign.warning
     static let danger = AppDesign.danger

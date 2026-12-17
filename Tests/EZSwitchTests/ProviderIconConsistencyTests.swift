@@ -19,6 +19,28 @@ struct ProviderIconConsistencyTests {
         #expect(ProviderGlyphLabel.monogramName(" \t\n") == nil)
     }
 
+    @Test func missingBundledBrandImageFallsBackToTheWebsiteGlyph() {
+        #expect(ProviderGlyphStyle.usesOfflineAsset("openai"))
+        #expect(!ProviderGlyphStyle.usesOfflineAsset("pypi"))
+        #expect(!ProviderGlyphStyle.usesOfflineAsset(nil))
+    }
+
+    @Test func monogramPaletteKeepsWhiteTextReadable() {
+        func luminance(_ color: UInt32) -> Double {
+            let channels = [Double((color >> 16) & 0xFF), Double((color >> 8) & 0xFF), Double(color & 0xFF)]
+                .map { value -> Double in
+                    let channel = value / 255
+                    return channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+                }
+            return 0.2126 * channels[0] + 0.7152 * channels[1] + 0.0722 * channels[2]
+        }
+
+        for color in AppDesign.monogramColors {
+            let ratio = 1.05 / (luminance(color) + 0.05)
+            #expect(ratio >= 4.5, "#\(String(color, radix: 16)) needs stronger contrast")
+        }
+    }
+
     @Test func headerGlyphFollowsProviderNameNotSheetTitle() {
         // 弹窗标题是“添加供应商”“编辑路由”这类操作名，不能成为首字。
         #expect(ProviderGlyphLabel.headerName(provider: "Acme", title: "添加供应商") == "Acme")

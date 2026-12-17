@@ -38,7 +38,7 @@ struct ProviderGlyph: View {
 
     var body: some View {
         Group {
-            if let brandKey {
+            if let brandKey, ProviderGlyphStyle.usesOfflineAsset(brandKey) {
                 ProviderPresetIcon(brandKey: brandKey, label: label)
             } else if let name = ProviderGlyphLabel.monogramName(label) {
                 // 首字只取自供应商名（见 `ProviderGlyphLabel`）；站点图标加载前 / 失败时都显示同一个首字。
@@ -53,6 +53,13 @@ struct ProviderGlyph: View {
             }
         }
         .frame(width: size, height: size)
+    }
+}
+
+enum ProviderGlyphStyle {
+    static func usesOfflineAsset(_ brandKey: String?) -> Bool {
+        guard let brandKey else { return false }
+        return ProviderPresetIconStore.image(named: brandKey) != nil
     }
 }
 

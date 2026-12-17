@@ -33,7 +33,7 @@ struct ProxySettingsSection: View {
                 connectorList
 
                 if let error = draft.error {
-                    Text(error).font(.caption).foregroundStyle(.red).textSelection(.enabled)
+                    Text(error).font(.caption).foregroundStyle(AppDesign.danger).textSelection(.enabled)
                 }
 
                 footnotes
@@ -119,7 +119,7 @@ struct ProxySettingsSection: View {
             if unsupported {
                 Text("该连接器不支持出站代理")
                     .font(.caption)
-                    .foregroundStyle(selected ? Color.orange : Color.secondary)
+                    .foregroundStyle(selected ? AppDesign.warning : Color.secondary)
             }
         }
     }

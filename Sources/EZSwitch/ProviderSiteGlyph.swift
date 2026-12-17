@@ -41,9 +41,8 @@ struct ProviderSiteGlyph: View {
             if let (key, image) = icon.result, key == source {
                 Image(nsImage: image).resizable().scaledToFit()
             } else {
-                let hue = label.utf8.reduce(0) { ($0 * 31 + Int($1)) % 360 }
                 ZStack {
-                    RoundedRectangle(cornerRadius: 4).fill(Color(hue: Double(hue) / 360, saturation: 0.6, brightness: 0.68))
+                    RoundedRectangle(cornerRadius: 4).fill(AppDesign.monogram(label))
                     Text(String(label.prefix(1)).uppercased()).font(.system(size: 11, weight: .bold))
                         .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
                 }

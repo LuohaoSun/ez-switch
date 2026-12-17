@@ -229,22 +229,22 @@ struct GeneralPane: View {
 
     private var harnessPanel: some View {
         PaneGroup("接入工具") {
-            PaneRow("工具", symbol: "wrench.and.screwdriver") {
-                Picker("工具", selection: $draft.harness) {
-                    ForEach(HarnessTarget.allCases) { harness in
-                        Text(harness.displayName).tag(harness)
-                    }
+            HStack {
+                Spacer(minLength: 0)
+                Picker("接入工具", selection: $draft.harness) {
+                    ForEach(HarnessTarget.allCases) { harness in Text(harness.displayName).tag(harness) }
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
                 .fixedSize()
             }
+            .panePadding(vertical: 12)
             PaneDivider()
             if core.mode == .local && compatibleFakes.isEmpty {
                 PaneNote(
                     text: store.config.fakes.isEmpty
                         ? "请先添加路由。"
-                        : "暂无可用路由，请检查接口协议和凭据。",
+                        : "暂无兼容路由，请检查接口协议和凭据。",
                     tone: .warning
                 )
                 .panePadding()

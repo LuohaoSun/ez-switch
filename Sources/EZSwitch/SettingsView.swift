@@ -145,7 +145,7 @@ struct SettingsView: View {
                 .navigationSplitViewStyle(.automatic)
             }
         }
-        .navigationTitle(navigationTitle)
+        .navigationTitle("")
         .background(WindowActivator().frame(width: 0, height: 0))
         .frame(minWidth: 1000, minHeight: 640)
         .task {
@@ -288,17 +288,6 @@ struct SettingsView: View {
         }
     }
 
-    private var navigationTitle: String {
-        switch nav.section {
-        case .models, .remotes: return "供应商与路由"
-        case .activity: return "活动"
-        case .usage: return "用量"
-        case .performance: return "性能"
-        case .extensions: return "扩展"
-        case .general: return "通用"
-        }
-    }
-
     private var columnVisibility: Binding<NavigationSplitViewVisibility> {
         Binding(
             get: { nav.sidebarVisible ? .all : .detailOnly },
@@ -315,7 +304,7 @@ private struct SettingsSidebarServiceStatus: View {
 
     private var statusColor: Color {
         if store.serverError != nil { return AppDesign.danger }
-        return store.runningPort == nil ? AppDesign.warning : AppDesign.success
+        return store.runningPort == nil ? Color.secondary : AppDesign.success
     }
 
     let openSettings: () -> Void
@@ -328,9 +317,8 @@ private struct SettingsSidebarServiceStatus: View {
     }
 
     private var title: String {
-        if store.serverError != nil { return "核心异常" }
-        if store.runningPort == nil { return "等待连接" }
-        return preferences.mode == .local ? "核心运行中" : "已连接核心"
+        CoreStatusPresentation.make(mode: preferences.mode, connected: store.runningPort != nil,
+                                    busy: false, message: "", failed: store.serverError != nil).title
     }
 
     var body: some View {
@@ -358,7 +346,7 @@ private struct SettingsSidebarServiceStatus: View {
                         .foregroundStyle(feedback.copied ? AppDesign.success : Color.secondary)
                         .opacity(feedback.hovered || feedback.copied ? 1 : 0.42)
                         .frame(width: 24, height: 28).contentShape(Rectangle())
-                }.buttonStyle(.borderless).help("复制服务地址").accessibilityLabel("复制服务地址")
+                }.buttonStyle(.borderless).help("复制地址").accessibilityLabel("复制地址")
                 .task(id: feedback.copied) {
                     guard feedback.copied else { return }
                     try? await Task.sleep(nanoseconds: 1_500_000_000)
