@@ -5,7 +5,6 @@ import SwiftUI
 
 @MainActor
 final class GeneralDraft: ObservableObject {
-    @Published var port = ""
     @Published var harness: HarnessTarget = .codex
 }
 
@@ -164,23 +163,25 @@ struct GeneralPane: View {
     @StateObject private var loginItem = LoginItemDraft()
     @ObservedObject private var updater = UpdateChecker.shared
     @ObservedObject private var notifications = AutoFallbackNotificationService.shared
+    @ObservedObject private var core = CorePreferences.shared
 
-    private var validPort: Int? {
-        guard let port = Int(draft.port), (1...65535).contains(port) else { return nil }
-        return port
+    private var appVersion: String { CoreVersionText.app() }
+
+    /// 连接已有核心时以核心端口为准；本机托管沿用 1.x 本地服务地址。
+    private var endpointURL: String {
+        CoreSettingsPolicy.endpointURL(mode: core.mode, corePort: core.port, localURL: store.connectionURL)
     }
 
-    private var appVersion: String {
-        let short = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "0"
-        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "0"
-        return "\(short) (\(build))"
+    /// 连接已有核心时模型 ID 以所连核心为准，不读取本地供应商配置。
+    private var promptModelIDs: [String] {
+        core.mode == .connect ? [] : compatibleFakes.map(\.fakeModelID)
     }
 
     private var promptText: String {
         HarnessPrompt.make(
             harness: draft.harness,
-            endpoint: store.connectionURL + draft.harness.endpointPath,
-            modelIDs: compatibleFakes.map(\.fakeModelID)
+            endpoint: endpointURL + draft.harness.endpointPath,
+            modelIDs: promptModelIDs
         )
     }
 
@@ -194,27 +195,15 @@ struct GeneralPane: View {
 
     var body: some View {
         Form {
-            Section("本地服务") {
-                ServiceSummary(store: store, embeddedInForm: true)
-                if let error = store.serverError {
+            Section("核心") {
+                CoreSettingsCard(
+                    endpointURL: endpointURL,
+                    appVersion: appVersion,
+                    legacyPort: store.config.port,
+                    onLocalPortSaved: { store.setPort($0) }
+                )
+                if core.mode == .local, let error = store.serverError {
                     Text(error).font(.callout).foregroundStyle(AppDesign.danger).textSelection(.enabled)
-                }
-                HStack {
-                    TextField("监听端口", text: $draft.port)
-                        .font(.system(.body, design: .monospaced))
-                        .onSubmit { savePort() }
-                    Button("保存端口") { savePort() }
-                        .disabled(validPort == nil || validPort == store.config.port)
-                }
-                if validPort == nil {
-                    Text("请输入 1–65535 之间的整数端口。").font(.caption).foregroundStyle(AppDesign.danger)
-                }
-                if let running = store.runningPort, running != store.config.port {
-                    Label("当前使用 \(String(running))；已保存的端口 \(String(store.config.port)) 将在重启后生效。", systemImage: "arrow.clockwise")
-                        .font(.caption).foregroundStyle(AppDesign.warning)
-                } else {
-                    Text("修改端口后需要重启应用。路由切换即时生效。")
-                        .font(.caption).foregroundStyle(.secondary)
                 }
             }
             Section("接入工具") {
@@ -223,7 +212,7 @@ struct GeneralPane: View {
                         Text(harness.displayName).tag(harness)
                     }
                 }
-                if compatibleFakes.isEmpty {
+                if core.mode == .local && compatibleFakes.isEmpty {
                     Text(store.config.fakes.isEmpty ? "请先在“供应商与路由”页添加本机模型 ID。" : "请先绑定支持所选工具协议的上游，并检查凭据。")
                         .foregroundStyle(AppDesign.warning)
                 } else {
@@ -234,7 +223,9 @@ struct GeneralPane: View {
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     HStack {
-                        Text("将提示词交给 \(draft.harness.displayName) 完成接入。")
+                        Text(core.mode == .connect
+                             ? "模型 ID 以所连核心为准，请把提示词中的 <model-id> 换成核心里已配置的模型 ID。"
+                             : "将提示词交给 \(draft.harness.displayName) 完成接入。")
                             .font(.caption).foregroundStyle(.secondary)
                         Spacer()
                         Button { copyText(promptText) } label: {
@@ -269,11 +260,6 @@ struct GeneralPane: View {
                 }
             }
             Section("应用") {
-                HStack {
-                    Text("版本")
-                    Spacer()
-                    Text(appVersion).foregroundStyle(.secondary)
-                }
                 Toggle("自动检查更新", isOn: Binding(
                     get: { updater.automaticallyChecksForUpdates },
                     set: { updater.setAutomaticallyChecksForUpdates($0) }
@@ -302,7 +288,7 @@ struct GeneralPane: View {
         .formStyle(.grouped)
         .scrollContentBackground(.hidden)
         .safeAreaInset(edge: .top, spacing: 0) {
-            AppPageHeader(title: "通用", subtitle: "本地服务、接入工具与启动设置")
+            AppPageHeader(title: "通用", subtitle: "核心、接入工具与启动设置")
                 .padding(.horizontal, AppDesign.Space.page)
                 .padding(.top, AppDesign.Space.page)
                 .padding(.bottom, AppDesign.Space.section)
@@ -311,11 +297,9 @@ struct GeneralPane: View {
         }
         .background(AppDesign.canvas)
         .onAppear {
-            draft.port = String(store.config.port)
             refreshLoginItemState()
             Task { await notifications.refreshAuthorization() }
         }
-        .onChange(of: store.config.port) { port in draft.port = String(port) }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             refreshLoginItemState()
             Task { await notifications.refreshAuthorization() }
@@ -337,11 +321,6 @@ struct GeneralPane: View {
     private func openNotificationSettings() {
         guard let url = URL(string: "x-apple.systempreferences:com.apple.Notifications-Settings.extension") else { return }
         NSWorkspace.shared.open(url)
-    }
-
-    private func savePort() {
-        guard let port = validPort, port != store.config.port else { return }
-        store.setPort(port)
     }
 
     private func setLoginItemEnabled(_ enabled: Bool) {
