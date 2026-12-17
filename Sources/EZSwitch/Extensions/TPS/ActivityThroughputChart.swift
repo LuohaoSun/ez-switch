@@ -27,7 +27,13 @@ struct ActivityThroughputChart: View, Equatable {
     let samples: [ActivityThroughput.Sample]
     var rolling: UsageStore.SecondTotals? = nil
 
-    private let help = "读数统计最近 60 秒，每 2 秒刷新。曲线按已结束的自然分钟汇总。蓝色输入含缓存，看左轴。绿色输出看右轴，流式输出按事件估算并在结束后校准，历史输出按生成时长分摊。"
+    private let help = "读数为近 60 秒，每 2 秒刷新；曲线按已结束的自然分钟汇总。\n蓝色输入（含缓存）看左轴，绿色输出看右轴。流式输出先按事件估算，结束后校准；历史输出按生成时长分摊。"
+
+    /// 图高固定：有无数据、坐标标签宽窄变化时，弹窗尺寸不跳。
+    private let chartHeight: CGFloat = 100
+    /// 读数值与纵轴标签的最小宽度：覆盖常见读数（≤ 99.9k），位数变化不推动邻近元素与绘图区。
+    private let readingValueWidth: CGFloat = 66
+    private let axisLabelWidth: CGFloat = 26
 
     /// 输入用钴蓝、输出用青绿，与活动页的状态色同一组；图例、读数、曲线、轴标签共用。
     private var inputColor: Color { ActivityTheme.cobalt }
@@ -51,7 +57,7 @@ struct ActivityThroughputChart: View, Equatable {
             if samples.isEmpty {
                 Text("正在读取用量…")
                     .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).frame(height: 54)
+                    .frame(maxWidth: .infinity).frame(height: chartHeight)
             } else {
                 Chart(samples, id: \.minute) { sample in
                     let minute = sample.minute - end
@@ -107,17 +113,19 @@ struct ActivityThroughputChart: View, Equatable {
                             .foregroundStyle(ActivityTheme.hairline)
                         if let n = value.as(Double.self) {
                             AxisValueLabel { Text(tick(n * scale.leftMax))
-                                .font(.caption2).foregroundStyle(inputColor) }
+                                .font(.caption2).monospacedDigit().foregroundStyle(inputColor)
+                                .frame(minWidth: axisLabelWidth, alignment: .trailing) }
                         }
                     }
                     AxisMarks(position: .trailing, values: [0.0, 0.5, 1.0]) { value in
                         if let n = value.as(Double.self) {
                             AxisValueLabel { Text(tick(n * scale.rightMax))
-                                .font(.caption2).foregroundStyle(outputColor) }
+                                .font(.caption2).monospacedDigit().foregroundStyle(outputColor)
+                                .frame(minWidth: axisLabelWidth, alignment: .leading) }
                         }
                     }
                 }
-                .frame(height: 100)
+                .frame(height: chartHeight)
             }
         }
         .help(help)
@@ -134,6 +142,7 @@ struct ActivityThroughputChart: View, Equatable {
             Circle().fill(color).frame(width: 7, height: 7)
             Text(label).foregroundStyle(.secondary)
             Text(value.map(rate) ?? "—").fontWeight(.semibold)
+                .frame(minWidth: readingValueWidth, alignment: .trailing)
         }
         .padding(.horizontal, 8).padding(.vertical, 2)
         .background(color.opacity(0.10), in: Capsule())

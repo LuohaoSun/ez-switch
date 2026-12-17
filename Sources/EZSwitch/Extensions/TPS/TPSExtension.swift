@@ -108,6 +108,36 @@ final class TPSMirror: ObservableObject {
     }
 }
 
+/// 菜单栏图标的固定版式。图形固定在左、数字右对齐在固定列内：读数位数变化时
+/// 图形与数字右缘都不移动，字号也固定，只有超出列宽的极端读数（如 99.9M）才逐级缩小。
+/// 独立于 `@MainActor` 的 `TPSExtension`，绘制回调可直接取用。
+private enum TPSIndicatorLayout {
+    static let size = NSSize(width: 42, height: 22)
+    static let inset: CGFloat = 1
+    static let glyphWidth: CGFloat = 11.5
+    static let fontSizes: [CGFloat] = [9, 8.5, 8]
+    /// 两行数字的垂直中线：上行对齐箭头组，下行对齐令牌图形。
+    static let rowCenters: [CGFloat] = [16.5, 5.5]
+
+    static func font(size: CGFloat) -> NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+    }
+
+    static func rows(concurrent: Int, output: String) -> [String] {
+        [concurrent > 999 ? "999+" : String(max(concurrent, 0)), output]
+    }
+
+    static func fontSize(for rows: [String]) -> CGFloat {
+        let column = size.width - inset * 2 - glyphWidth
+        for candidate in fontSizes {
+            let attrs: [NSAttributedString.Key: Any] = [.font: font(size: candidate)]
+            let width = rows.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 0
+            if width <= column { return candidate }
+        }
+        return fontSizes[fontSizes.count - 1]
+    }
+}
+
 @MainActor
 final class TPSExtension: NSObject, NSPopoverDelegate {
     static let shared = TPSExtension()
@@ -147,7 +177,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         self.mirror = mirror
         usage = MenuUsageSummary(store: store)
         usage?.invalidate()
-        let item = NSStatusBar.system.statusItem(withLength: Self.indicatorSize.width + 1)
+        let item = NSStatusBar.system.statusItem(withLength: TPSIndicatorLayout.size.width + 1)
         self.item = item
         item.autosaveName = "EZSwitch.Throughput"
         if let button = item.button {
@@ -169,7 +199,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     private func refreshLabel() {
         guard let mirror, let button = item?.button else { return }
         let output = mirror.rolling.map { TPSFormat.compact($0.output) } ?? "—"
-        let label = "当前并发 \(mirror.concurrent) 个请求\n最近 60 秒输出约 \(output) TPM"
+        let label = "并发 \(mirror.concurrent) 个请求\n近 60 秒输出约 \(output) TPM"
         guard button.toolTip != label else { return }
         let view = button.subviews.compactMap { $0 as? TPSLabel }.first
         view?.image = Self.indicator(concurrent: mirror.concurrent, output: output)
@@ -177,22 +207,19 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         button.setAccessibilityLabel(label)
     }
 
-    private static let indicatorSize = NSSize(width: 39, height: 22)
+    /// 能放进数字列的最大字号。常见读数（≤ 5 个字符）恒为 9pt。
+    static func indicatorFontSize(concurrent: Int, output: String) -> CGFloat {
+        TPSIndicatorLayout.fontSize(for: TPSIndicatorLayout.rows(concurrent: concurrent, output: output))
+    }
 
     static func indicator(concurrent: Int, output: String) -> NSImage {
-        let image = NSImage(size: indicatorSize, flipped: false) { bounds in
-            let count = concurrent > 999 ? "999+" : String(concurrent)
-            let rows = [count as NSString, output as NSString]
-            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.black]
-            var width = CGFloat.zero
-            for size in stride(from: CGFloat(10), through: 8, by: -0.5) {
-                attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
-                width = rows.map { $0.size(withAttributes: attrs).width }.max() ?? 0
-                if width <= bounds.width - 13 { break }
-            }
-            // 双行作为一组居中，空闲时避免图形和单个 0 之间留下大片空白。
-            let left = floor((bounds.width - 13 - width) / 2)
-            let right = bounds.width - left
+        let rows = TPSIndicatorLayout.rows(concurrent: concurrent, output: output)
+        let fontSize = TPSIndicatorLayout.fontSize(for: rows)
+        let image = NSImage(size: TPSIndicatorLayout.size, flipped: false) { bounds in
+            let font = TPSIndicatorLayout.font(size: fontSize)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+            let left = TPSIndicatorLayout.inset
+            let right = bounds.width - TPSIndicatorLayout.inset
             let ink = NSColor.black.withAlphaComponent(0.9)
             ink.setStroke()
             let arrows = NSBezierPath()
@@ -222,9 +249,13 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
             token.appendRect(NSRect(x: left + 4.3, y: 2.75, width: 1.4, height: 4.25))
             ink.setFill()
             token.fill()
-            for (i, text) in rows.enumerated() {
-                let x = right - text.size(withAttributes: attrs).width
-                text.draw(at: NSPoint(x: x, y: i == 0 ? 10 : -1), withAttributes: attrs)
+
+            // 按字体度量把数字的视觉中线落在固定位置，字号变化也不上下跳。
+            for (text, center) in zip(rows, TPSIndicatorLayout.rowCenters) {
+                let string = text as NSString
+                let x = right - string.size(withAttributes: attrs).width
+                let y = center - font.capHeight / 2 + font.descender
+                string.draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
             }
             return true
         }
@@ -271,13 +302,13 @@ private struct TPSPane: View {
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
-                      summary: "菜单栏显示并发请求数和输出 TPM，点击查看趋势、活动和今日用量。",
+                      summary: "菜单栏显示并发数与输出 TPM，点击查看趋势、活动和今日用量。",
                       isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
                 Image(nsImage: TPSExtension.indicator(concurrent: 3, output: "8.3k"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                Text("上行显示正在处理的请求数，下行显示最近 60 秒的输出量。\n输出 TPM 每 2 秒刷新，曲线按自然分钟汇总。\n此开关只影响当前 macOS 账户的菜单栏显示，关闭后后台仍持续采集。")
+                Text("上行为并发请求数，下行为近 60 秒输出 TPM。\n数字每 2 秒刷新，曲线按自然分钟汇总。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -312,7 +343,22 @@ private struct TPSLinkRow<Content: View>: View {
     }
 }
 
-/// 菜单栏 Token 监控面板：冷灰画布上两张卡片——吞吐曲线卡与今日用量卡，标题行在画布上。
+/// 弹窗里统一的单色图标：同一字号、同一方框、次色，不加底座。
+private struct TPSIcon: View {
+    let name: String
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 12, weight: .medium))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(.secondary)
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 菜单栏 Token 监控面板：冷灰画布上两张卡片——吞吐曲线卡与入口卡，标题行在画布上。
+/// 入口卡把「活动」「今日用量」放在同一组：图标、标题、数值、箭头逐列对齐，行高相同。
 struct TPSPopover: View {
     @ObservedObject var mirror: TPSMirror
     @ObservedObject var usage: MenuUsageSummary
@@ -324,9 +370,13 @@ struct TPSPopover: View {
             ActivityThroughputChart(samples: mirror.samples, rolling: mirror.rolling)
                 .padding(12)
                 .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
-            usageRow
-                .padding(4)
-                .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
+            VStack(spacing: 0) {
+                activityRow
+                Divider().padding(.horizontal, 8)
+                usageRow
+            }
+            .padding(4)
+            .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
         }
         .padding(12)
         .frame(width: 384)
@@ -334,49 +384,69 @@ struct TPSPopover: View {
     }
 
     private var header: some View {
-        HStack(spacing: 7) {
-            Image(systemName: "chart.xyaxis.line")
-                .font(.system(size: 12, weight: .semibold))
-                .foregroundStyle(ActivityTheme.cobalt)
-                .frame(width: 22, height: 22)
-                .background(ActivityTheme.cobalt.opacity(0.12),
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .accessibilityHidden(true)
+        HStack(spacing: 8) {
+            TPSIcon(name: "chart.xyaxis.line")
             Text("Token 监控").font(.headline)
             Text(mirror.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
-            Spacer()
-            Button { openSection(.activity) } label: {
-                TPSLinkRow(horizontalPadding: 8, verticalPadding: 4) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "waveform.path.ecg").foregroundStyle(ActivityTheme.cobalt)
-                        Text("活动").fontWeight(.medium)
-                        // 有并发请求时数字用青绿胶囊，空闲时退回次色。
-                        Text("并发 \(mirror.concurrent)").monospacedDigit()
-                            .foregroundStyle(mirror.concurrent > 0 ? ActivityTheme.teal : Color.secondary)
-                            .padding(.horizontal, 6).padding(.vertical, 1)
-                            .background((mirror.concurrent > 0 ? ActivityTheme.teal : ActivityTheme.slate).opacity(0.12),
-                                        in: Capsule())
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                    }.font(.callout)
-                }
-            }
-            .buttonStyle(.plain).help("打开活动页面，查看请求时间线")
-            .accessibilityLabel("打开活动，当前并发 \(mirror.concurrent) 个请求")
+            Spacer(minLength: 0)
         }
-        .padding(.leading, 2)
+        .lineLimit(1)
+        .padding(.horizontal, 2)
     }
 
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .frame(width: 10)
+            .accessibilityHidden(true)
+    }
+
+    /// 并发数用定宽等宽数字：0…99 之间变化不改变行内布局；有并发时数字转青绿，空闲退回次色。
+    private var activityRow: some View {
+        Button { openSection(.activity) } label: {
+            TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
+                HStack(spacing: 8) {
+                    TPSIcon(name: "waveform.path.ecg")
+                    Text("活动")
+                    Spacer(minLength: 8)
+                    HStack(spacing: 4) {
+                        Text("并发").foregroundStyle(.secondary)
+                        Text("\(mirror.concurrent)")
+                            .fontWeight(.semibold).monospacedDigit()
+                            .foregroundStyle(mirror.concurrent > 0 ? ActivityTheme.teal : Color.secondary)
+                            .frame(minWidth: 18, alignment: .trailing)
+                    }
+                    chevron
+                }
+                .font(.callout).lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .help("打开活动页面，查看请求时间线")
+        .accessibilityLabel("打开活动，当前并发 \(mirror.concurrent) 个请求")
+    }
+
+    private var usageValue: String {
+        guard usage.isAvailable else { return "暂不可用" }
+        return usage.todayTokens.map { UsageFormat.compact($0) + " Tokens" } ?? "读取中…"
+    }
+
+    /// 缓存率列取定宽（容纳「缓存率 100.0%」），数值左右变化时右侧箭头不动。
     private var usageRow: some View {
         Button { openSection(.usage) } label: {
             TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
-                HStack(spacing: 6) {
+                HStack(spacing: 8) {
+                    TPSIcon(name: "chart.bar")
                     Text("今日用量")
-                    Text(usage.isAvailable ? (usage.todayTokens.map { UsageFormat.compact($0) + " Tokens" } ?? "读取中…") : "暂不可用")
-                        .fontWeight(.semibold).monospacedDigit()
-                    Spacer()
-                    Text("缓存率 \(UsageFormat.cacheRateText(usage.cacheRate))").foregroundStyle(.secondary)
-                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                }.font(.callout)
+                    Text(usageValue).fontWeight(.semibold).monospacedDigit()
+                    Spacer(minLength: 8)
+                    Text("缓存率 \(UsageFormat.cacheRateText(usage.cacheRate))")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                        .frame(minWidth: 82, alignment: .trailing)
+                    chevron
+                }
+                .font(.callout).lineLimit(1)
             }
         }
         .buttonStyle(.plain)
