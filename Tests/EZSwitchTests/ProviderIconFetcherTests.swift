@@ -130,17 +130,49 @@ struct ProviderIconFetcherTests {
         """
         let paths = Fetcher.iconPaths(inHTML: html, host: "api.example.com")
         // 64 最优 → 96 → 180(touch) → 512 → 32（≥64 越近越好，<64 越大越好）。
-        #expect(paths == ["/proto-relative.png", "/abs.png", "/touch.png", "/big.png", "/favicon-32.png"])
+        #expect(paths.map(\.path) == ["/proto-relative.png", "/abs.png", "/touch.png", "/big.png", "/favicon-32.png", "/x.png"])
+        #expect(paths.last?.host == "cdn.other.com")
     }
 
-    @Test func sameOriginPathDropsQueryAndRejectsOtherOrigins() {
-        #expect(Fetcher.sameOriginPath("icons/a.png?x=1", host: "example.com") == "/icons/a.png")
-        #expect(Fetcher.sameOriginPath("/a.png", host: "example.com") == "/a.png")
-        #expect(Fetcher.sameOriginPath("HTTPS://EXAMPLE.COM/a.png", host: "example.com") == "/a.png")
-        #expect(Fetcher.sameOriginPath("http://example.com/a.png", host: "example.com") == nil)
-        #expect(Fetcher.sameOriginPath("https://www.example.com/a.png", host: "example.com") == nil)
-        #expect(Fetcher.sameOriginPath("/", host: "example.com") == nil)
-        #expect(Fetcher.sameOriginPath("   ", host: "example.com") == nil)
+    @Test func iconTargetsDropQueriesAndValidateHosts() {
+        for href in ["icons/a.png?x=1", "/icons/a.png", "HTTPS://EXAMPLE.COM/icons/a.png"] {
+            #expect(Fetcher.iconTarget(href, host: "example.com") == .init(host: "example.com", path: "/icons/a.png"))
+        }
+        for href in ["http://example.com/a.png", "//localhost/a.png", "//127.0.0.1/a.png", "//cdn.org:443/a", "//user@cdn.org/a", "/", "   "] {
+            #expect(Fetcher.iconTarget(href, host: "example.com") == nil)
+        }
+    }
+
+    @Test func crossOriginIconUsesItsOwnPinsAndOmitsQueries() async {
+        let stub = Stub(routes: ["/": html(#"<link rel="shortcut icon" href="//cdn.other.com/site/favicon.ico?t=123#x">"#),
+                                 "/site/favicon.ico": png(makeICO([image(32, 32, red: 255)]))])
+        let result = await Fetcher.fetch(from: URL(string: "https://example.com/path?key=SECRET")!, resolver: {
+            [ip($0 == "example.com" ? "93.184.216.34" : "1.1.1.1")]
+        }, transport: stub.transport)
+        #expect(result.flatMap(size(of:))?.0 == 64)
+        #expect(stub.paths == ["/", "/site/favicon.ico"])
+        #expect(stub.requests.last?.host == "cdn.other.com")
+        #expect(stub.requests.last?.pins == ["1.1.1.1"])
+    }
+
+    @Test func blockedCDNDoesNotSuppressSamePathOnOrigin() async {
+        let stub = Stub(routes: ["/": html(#"<link rel="icon" href="https://cdn.other.com/favicon.ico">"#),
+                                 "/favicon.ico": png(image(32, 32, blue: 255))])
+        let result = await Fetcher.fetch(from: URL(string: "https://example.com")!, resolver: {
+            $0 == "example.com" ? [ip("93.184.216.34")] : [ip("1.1.1.1"), ip("10.0.0.1")]
+        }, transport: stub.transport)
+        #expect(result != nil)
+        #expect(stub.requests.map(\.host) == ["example.com", "example.com"])
+        #expect(stub.paths == ["/", "/favicon.ico"])
+    }
+
+    @Test func deniedCDNFallsBackToOriginalHost() async {
+        let stub = Stub(routes: ["/": html(#"<link rel="icon" href="https://cdn.other.com/site.ico">"#),
+                                 "/site.ico": .init(status: 403, contentType: nil, body: Data(), truncated: false),
+                                 "/favicon.ico": png(image(32, 32, blue: 255))])
+        let result = await Fetcher.fetch(from: URL(string: "https://example.com")!, resolver: stub.resolver, transport: stub.transport)
+        #expect(result != nil)
+        #expect(stub.requests.map(\.host) == ["example.com", "cdn.other.com", "example.com"])
     }
 
     // MARK: - 图像净化

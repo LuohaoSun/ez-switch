@@ -11,7 +11,7 @@ import ImageIO
 /// - 先用 getaddrinfo 解析并要求**全部**地址为公网，再用 `curl --resolve` 把后续所有请求固定到已校验 IP（防 DNS 重绑定）。
 /// - curl 以绝对路径直接 exec（不经 shell）：`-q` 禁读配置、空环境、`--noproxy *`、无 cookie、不跟随重定向、
 ///   不请求压缩；严格连接/总超时；响应体另在进程内限字节，超限即杀进程。
-/// - 只取同源图标：HTML `<link rel=icon|apple-touch-icon>` 优先，再回退 `/favicon.ico`；图标 URL 的 query 同样丢弃。
+/// - 优先同源图标，其次为网页声明的 HTTPS CDN 图标，最后回退本站 `/favicon.ico`。每个域名独立校验并固定地址。
 /// - 仅 PNG / JPEG / GIF / ICO（魔数 + ImageIO 类型双重确认），先限尺寸再解码，重新编码为 64px PNG，永不原样返回上游字节。
 ///
 /// 缓存与并发限制由调用方负责。
@@ -57,27 +57,31 @@ enum ProviderIconFetcher {
 
     /// 可注入解析与传输，供测试覆盖整条流程而不触网。
     static func fetch(from url: URL, resolver: Resolver, transport: Transport) async -> Data? {
-        guard let host = validatedHost(of: url),
-              let addresses = await resolver(host), !addresses.isEmpty,
-              addresses.allSatisfy(\.isPublic) else { return nil }
-        let pins = addresses.prefix(maxPins).map(\.text)
+        guard let host = validatedHost(of: url) else { return nil }
         let deadline = Date().addingTimeInterval(totalBudget)
+        var resolved: [String: [String]] = [:]
 
-        func get(_ path: String, accept: String, maxBody: Int) async -> Response? {
+        func get(_ target: IconTarget, accept: String, maxBody: Int) async -> Response? {
+            if resolved[target.host] == nil {
+                guard !Task.isCancelled, deadline.timeIntervalSinceNow >= 1 else { return nil }
+                let addresses = await resolver(target.host) ?? []
+                resolved[target.host] = addresses.allSatisfy(\.isPublic) ? addresses.prefix(maxPins).map(\.text) : []
+            }
             let remaining = deadline.timeIntervalSinceNow
-            guard !Task.isCancelled, remaining >= 1 else { return nil }
-            let request = Request(host: host, pins: pins, path: path, accept: accept,
+            guard !Task.isCancelled, remaining >= 1, let pins = resolved[target.host], !pins.isEmpty else { return nil }
+            let request = Request(host: target.host, pins: pins, path: target.path, accept: accept,
                                   maxBody: maxBody, timeout: min(requestTimeout, remaining))
             return await transport(request)
         }
 
-        var paths: [String] = []
-        if let page = await get("/", accept: "text/html,application/xhtml+xml", maxBody: maxHTMLBytes),
+        var paths: [IconTarget] = []
+        if let page = await get(IconTarget(host: host, path: "/"), accept: "text/html,application/xhtml+xml", maxBody: maxHTMLBytes),
            page.status == 200, isHTML(page.contentType) {
             paths = iconPaths(inHTML: String(decoding: page.body, as: UTF8.self), host: host)
         }
         paths = Array(paths.prefix(maxIconAttempts))
-        if !paths.contains("/favicon.ico") { paths.append("/favicon.ico") }
+        let fallback = IconTarget(host: host, path: "/favicon.ico")
+        if !paths.contains(fallback) { paths.append(fallback) }
 
         for path in paths {
             if let icon = await get(path, accept: "image/png,image/x-icon,image/*;q=0.8", maxBody: maxIconBytes),
@@ -338,13 +342,18 @@ enum ProviderIconFetcher {
         pattern: "([a-zA-Z_:][-a-zA-Z0-9_:.]*)\\s*=\\s*(?:\"([^\"]*)\"|'([^']*)'|([^\\s\"'>]+))")
     private static let comment = try! NSRegularExpression(pattern: "<!--.*?-->", options: [.dotMatchesLineSeparators])
 
-    /// 从 `<head>` 提取同源图标路径（已去 query / fragment），按接近 64px 的程度排序；排除 SVG 与 mask-icon。
-    static func iconPaths(inHTML html: String, host: String) -> [String] {
+    struct IconTarget: Hashable {
+        let host: String
+        let path: String
+    }
+
+    static func iconPaths(inHTML html: String, host: String) -> [IconTarget] {
         var text = html
         if let head = text.range(of: "</head>", options: .caseInsensitive) { text = String(text[..<head.lowerBound]) }
         text = comment.stringByReplacingMatches(in: text, range: NSRange(text.startIndex..., in: text), withTemplate: "")
 
-        var found: [(path: String, score: Int)] = []
+        var found: [(path: IconTarget, score: Int)] = []
+        var seen = Set<IconTarget>()
         for match in linkTag.matches(in: text, range: NSRange(text.startIndex..., in: text)) {
             guard let tagRange = Range(match.range, in: text) else { continue }
             let tag = String(text[tagRange])
@@ -358,14 +367,18 @@ enum ProviderIconFetcher {
             let isTouch = !rel.isDisjoint(with: ["apple-touch-icon", "apple-touch-icon-precomposed"])
             guard isTouch || rel.contains("icon"),
                   !(attrs["type"] ?? "").lowercased().contains("svg"),
-                  let href = attrs["href"], let path = sameOriginPath(href, host: host),
-                  !path.lowercased().hasSuffix(".svg"), !found.contains(where: { $0.path == path }) else { continue }
+                  let href = attrs["href"], let path = iconTarget(href, host: host),
+                  !path.path.lowercased().hasSuffix(".svg"), seen.insert(path).inserted else { continue }
             let declared = declaredEdge(attrs["sizes"])
             found.append((path, rankScore(edge: declared ?? (isTouch ? 180 : 48))))
         }
-        // 稳定排序：分数高者在前，同分保持文档顺序。
+        // 同源优先，避免已有可用图标时额外访问第三方。
         return found.enumerated()
-            .sorted { $0.element.score != $1.element.score ? $0.element.score > $1.element.score : $0.offset < $1.offset }
+            .sorted { lhs, rhs in
+                let local = lhs.element.path.host == host
+                if local != (rhs.element.path.host == host) { return local }
+                return lhs.element.score != rhs.element.score ? lhs.element.score > rhs.element.score : lhs.offset < rhs.offset
+            }
             .map(\.element.path)
     }
 
@@ -380,18 +393,17 @@ enum ProviderIconFetcher {
         }.max()
     }
 
-    /// 把 `href` 解析为同源（https、同 host、无端口/userinfo）的绝对路径；丢弃 query 与 fragment。
-    static func sameOriginPath(_ href: String, host: String) -> String? {
+    /// 解析相对路径、协议相对链接或绝对 HTTPS 链接，丢弃 query 与 fragment。
+    static func iconTarget(_ href: String, host: String) -> IconTarget? {
         let trimmed = href.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let base = URL(string: "https://\(host)/"),
+        guard !trimmed.isEmpty, !trimmed.contains("\\"), let base = URL(string: "https://\(host)/"),
               let url = URL(string: trimmed, relativeTo: base)?.absoluteURL,
               let c = URLComponents(url: url, resolvingAgainstBaseURL: false),
-              c.scheme?.lowercased() == "https", url.host?.lowercased() == host, c.port == nil,
-              c.percentEncodedUser == nil, c.percentEncodedPassword == nil else { return nil }
+              let targetHost = validatedHost(of: url) else { return nil }
         let path = c.percentEncodedPath
         let allowed = Set("ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-._~/%+@:,=".utf8)
         guard path.hasPrefix("/"), path != "/", path.utf8.count <= 512, path.utf8.allSatisfy(allowed.contains) else { return nil }
-        return path
+        return IconTarget(host: targetHost, path: path)
     }
 
     // MARK: - 图像净化
