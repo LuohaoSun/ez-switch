@@ -8,6 +8,73 @@ import Testing
         func increment() { count += 1 }
     }
 
+    @Test func manualOnlyPersistsAndDoesNotRunOnStartupOrConfigChanges() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try fixture(dir)
+        let calls = Calls()
+        let service = FreeExtension { _, _, _ in await calls.increment(); return ["free"] }
+        var settings = store.config.extensions
+        var info = FreeSettings(enabled: true)
+        try info.write(to: &settings)
+        #expect(FreeSettings.read(settings).interval == 360)
+        for interval in FreeSettings.intervals.reversed() {
+            info.intervalMinutes = interval
+            try info.write(to: &settings)
+            #expect(FreeSettings.read(settings).interval == interval)
+        }
+        try store.saveOrganization(settings)
+        service.start(in: store)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(await calls.count == 0)
+        #expect(store.addModel(provider: "A", model: "new") == nil)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(await calls.count == 0)
+        info.request = UUID()
+        try info.write(to: &settings)
+        try store.saveOrganization(settings)
+        for _ in 0..<80 {
+            if FreeSettings.read(store.config.extensions).completed == info.request { break }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        #expect(FreeSettings.read(store.config.extensions).completed == info.request)
+        #expect(await calls.count == 3)
+        service.start(in: store)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(await calls.count == 3)
+    }
+
+    @Test func concurrentCatalogsHaveOneThreeSecondDeadline() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let store = try fixture(dir)
+        var config = store.config
+        for i in 1...6 {
+            var remote = config.remotes[0]
+            remote.id = UUID()
+            remote.name = "P\(i) · paid"
+            config.remotes.append(remote)
+        }
+        try FreeSettings(enabled: true).write(to: &config.extensions)
+        _ = try store.applyCoreEdit(JSONEncoder().encode(CoreConfigEdit(baseRevision: store.coreRevision, config: config)))
+        let calls = Calls()
+        let service = FreeExtension { remote, _, _ in
+            await calls.increment()
+            if remote.name.hasPrefix("P6 ·") { return ["new:FREE"] }
+            try await Task.sleep(for: .seconds(10))
+            return ["late-free"]
+        }
+        let start = ContinuousClock.now
+        try await service.synchronize(store)
+        let elapsed = start.duration(to: .now)
+        #expect(elapsed >= .milliseconds(2900) && elapsed < .seconds(5))
+        #expect(await calls.count == 9)
+        #expect(FreeSettings.read(store.config.extensions).unavailable.count == 8)
+        #expect(store.config.fakes.first?.orderedRemoteIDs.count == 2)
+        #expect(store.config.remotes.contains { $0.model == "new:FREE" })
+        #expect(!store.config.remotes.contains { $0.model == "late-free" })
+    }
+
     private func fixture(_ dir: URL) throws -> ConfigStore {
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         let url = dir.appendingPathComponent("test.json")

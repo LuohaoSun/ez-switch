@@ -3,6 +3,13 @@ import Combine
 
 struct FreeSettings: Codable, Equatable {
     var enabled = false
+    static let intervals = [0, 15, 30, 60, 180, 360, 720, 1440]
+    // 旧版配置没有这个键，继续使用 6 小时。0 仅接受手动请求。
+    var intervalMinutes: Int?
+    var interval: Int {
+        guard let intervalMinutes, Self.intervals.contains(intervalMinutes) else { return 360 }
+        return intervalMinutes
+    }
     var routeID: UUID?
     var imported: [String: String] = [:]
     var request: UUID?
@@ -17,7 +24,7 @@ struct FreeSettings: Codable, Equatable {
 
     func write(to settings: inout ExtensionSettings) throws {
         var values = settings.extensionValue(for: "freeModels")?.objectValue ?? [:]
-        for key in ["routeID", "request", "completed", "updated", "problem"] { values.removeValue(forKey: key) }
+        for key in ["routeID", "request", "completed", "updated", "problem", "intervalMinutes"] { values.removeValue(forKey: key) }
         let encoded = try ExtensionJSONValue.from(self)
         values.merge(encoded.objectValue ?? [:]) { _, new in new }
         settings.setExtensionValue(.object(values), for: "freeModels")
@@ -57,20 +64,25 @@ struct FreeSettings: Codable, Equatable {
         installed = config
         let state = FreeSettings.read(config.extensions)
         let was = previous.map { FreeSettings.read($0.extensions) }
-        let changed = previous?.remotes != config.remotes || state.request != was?.request
-            || state.enabled != was?.enabled || previous?.fakes.filter { $0.fakeModelID.lowercased() == "free" } != config.fakes.filter { $0.fakeModelID.lowercased() == "free" }
-        guard changed else { return }
+        let changed = previous?.remotes != config.remotes || state.enabled != was?.enabled
+            || previous?.fakes.filter { $0.fakeModelID.lowercased() == "free" } != config.fakes.filter { $0.fakeModelID.lowercased() == "free" }
+        guard changed || state.request != was?.request || state.interval != was?.interval else { return }
         generation &+= 1
         let ticket = generation
         job?.cancel()
         guard state.enabled else { return }
+        let immediate = state.request != state.completed || (changed && state.interval > 0)
+        let minutes = state.interval
+        guard immediate || minutes > 0 else { return }
         job = Task { [weak self, weak store] in
-            // 合并同一次批量添加中的连续配置变化。
-            try? await Task.sleep(nanoseconds: 450_000_000)
+            // 单独修改间隔只重设计时器，手动刷新不等待配置合并。
+            var delay: Duration = immediate ? .milliseconds(250) : .seconds(minutes * 60)
             while !Task.isCancelled {
-                guard self?.generation == ticket, store != nil else { return }
+                do { try await Task.sleep(for: delay) } catch { return }
+                guard !Task.isCancelled, self?.generation == ticket, store != nil else { return }
                 if let store { await self?.run(store) }
-                try? await Task.sleep(nanoseconds: 6 * 3600 * 1_000_000_000)
+                guard minutes > 0 else { return }
+                delay = .seconds(minutes * 60)
             }
         }
     }
@@ -101,28 +113,38 @@ struct FreeSettings: Codable, Equatable {
         let registry = store.registry
         var catalogs: [String: [String]] = [:]
         let fetch = self.fetch
-        await withTaskGroup(of: (String, [String]?).self) { group in
+        // 每个供应商一个并发任务。所有任务共用本轮截止时间，分页也不能重置计时。
+        let deadline = ContinuousClock.now + .seconds(3)
+        await withTaskGroup(of: (String, [String]?)?.self) { group in
+            defer { group.cancelAll() }
+            group.addTask {
+                try? await Task.sleep(until: deadline, clock: .continuous)
+                return nil
+            }
             var pending = 0
             for provider in providers {
                 guard !Task.isCancelled, let first = provider.remotes.first,
                       provider.remotes.allSatisfy({ $0.source == first.source && $0.apiEndpoints == first.apiEndpoints
                           && $0.apiKey == first.apiKey && $0.extraHeaders == first.extraHeaders
                           && $0.homepage == first.homepage }) else { continue }
-                if pending == 4, let (name, result) = await group.next() {
-                    catalogs[name] = result
-                    pending -= 1
-                }
-                if Task.isCancelled { break }
                 let name = provider.provider
-                group.addTask { (name, try? await fetch(first, initial.extensions, registry)) }
+                group.addTask {
+                    guard !Task.isCancelled else { return nil }
+                    let models = try? await fetch(first, initial.extensions, registry)
+                    return ContinuousClock.now < deadline ? (name, models) : nil
+                }
                 pending += 1
             }
-            for await (name, result) in group { catalogs[name] = result }
+            while pending > 0, let event = await group.next(), let (name, result) = event {
+                catalogs[name] = result
+                pending -= 1
+            }
         }
         try Task.checkCancellation()
         var config = store.config
         var state = FreeSettings.read(config.extensions)
-        guard state.enabled, state.request == settings.request, config.remotes == initial.remotes else { return }
+        guard state.enabled, state.request == settings.request, state.interval == settings.interval,
+              config.remotes == initial.remotes else { return }
         try FreeMerge.apply(to: &config, catalogs: catalogs, state: &state)
         state.unavailable = providers.map(\.provider).filter { catalogs[$0] == nil }.sorted()
         state.completed = state.request
@@ -145,16 +167,18 @@ private struct FreePane: View {
     @ObservedObject private var session = CoreSession.shared
     @StateObject private var feedback = FreeFeedback()
     private var state: FreeSettings { FreeSettings.read(store.config.extensions) }
-    private var supported: Bool { session.connected && session.version.compare("2.0.3", options: .numeric) != .orderedAscending }
+    private var supported: Bool { session.connected && session.version.compare("2.0.4", options: .numeric) != .orderedAscending }
 
-    private func change(_ enabled: Bool) {
+    private func change(_ enabled: Bool, interval: Int? = nil, refresh: Bool = false) {
         do {
             var next = state
             if enabled {
-                guard supported else { throw CoreConfigError.invalid("请先连接 2.0.3 或更高版本的核心。") }
+                guard supported else { throw CoreConfigError.invalid("请先连接 2.0.4 或更高版本的核心。") }
                 try FreeMerge.validateRoute(in: store.config, state: next)
-                next.request = UUID()
             }
+            if let interval { next.intervalMinutes = interval }
+            if refresh || (enabled && !next.enabled && next.interval > 0) { next.request = UUID() }
+            if !enabled || interval == 0 { next.request = next.completed }
             next.enabled = enabled
             var settings = store.config.extensions
             try next.write(to: &settings)
@@ -168,17 +192,22 @@ private struct FreePane: View {
         let count = store.config.fakes.first { $0.id == info.routeID && $0.fakeModelID == "free" }?.orderedRemoteIDs.count ?? 0
         ExtensionCard(title: "Free 模型", systemImage: "sparkles",
                       summary: "汇总所有供应商中模型 ID 含 free 的模型，自动维护路由 free。",
-                      isEnabled: Binding(get: { info.enabled }, set: change)) {
+                      isEnabled: Binding(get: { info.enabled }, set: { change($0) })) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
                     Text("路由 ID").foregroundStyle(.secondary)
                     Text("free").monospaced().textSelection(.enabled)
                     CountBadge(count: count)
                     Spacer()
-                    Button("立即更新") { change(true) }.disabled(!info.enabled || !supported)
+                    Picker("自动更新", selection: Binding(get: { info.interval }, set: { change(info.enabled, interval: $0) })) {
+                        ForEach(FreeSettings.intervals, id: \.self) { minutes in
+                            Text(minutes == 0 ? "不自动更新" : minutes < 60 ? "每 \(minutes) 分钟" : "每 \(minutes / 60) 小时").tag(minutes)
+                        }
+                    }.fixedSize().disabled(!supported)
+                    Button("立即更新") { change(true, refresh: true) }.disabled(!info.enabled || !supported)
                 }
                 if !supported {
-                    Text("需要核心 2.0.3 或更高版本。请在「通用」中更新核心。").foregroundStyle(AppDesign.warning)
+                    Text("需要核心 2.0.4 或更高版本。请在「通用」中更新核心。").foregroundStyle(AppDesign.warning)
                 } else if info.enabled && info.request != info.completed {
                     Text("正在更新模型目录…").foregroundStyle(.secondary)
                 }
@@ -194,7 +223,8 @@ private struct FreePane: View {
                 else if let error = info.problem, info.enabled && info.request == info.completed {
                     Text(error).foregroundStyle(AppDesign.danger)
                 }
-                Text("启用后立即拉取，每 6 小时更新。匹配不区分大小写，名称含 free 不保证免费。停用后保留路由和已导入的模型。")
+                Text((info.interval == 0 ? "仅点击「立即更新」时拉取。" : "启用后立即拉取，之后按所选间隔更新。")
+                     + "并发拉取，3 秒超时。匹配不区分大小写，名称含 free 不保证免费。停用后保留路由和已导入的模型。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
