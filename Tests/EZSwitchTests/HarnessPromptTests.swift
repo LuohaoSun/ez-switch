@@ -61,13 +61,21 @@ struct HarnessPromptTests {
             modelIDs: modelIDs
         )
 
-        #expect(prompt.contains("在 OpenCode 中添加 EZ Switch 供应商"))
-        #expect(prompt.contains("全部本机模型 ID：ultra、main、sub"))
+        #expect(prompt.contains("OpenCode 的配置示例和手动接入步骤"))
+        #expect(prompt.contains("EZ Switch 供应商"))
+        #expect(prompt.contains("- 模型：ultra、main、sub"))
         for modelID in modelIDs {
             #expect(prompt.contains(modelID))
         }
         #expect(prompt.contains("http://127.0.0.1:8788/v1"))
-        #expect(prompt.contains("保留现有供应商和设置，先备份再修改"))
-        #expect(prompt.contains("如何在 OpenCode 中切换这些模型"))
+        #expect(prompt.contains("保留现有供应商"))
+    }
+
+    @Test(arguments: HarnessTarget.allCases)
+    func templatesOnlyRequestText(target: HarnessTarget) {
+        let prompt = HarnessPrompt.make(harness: target, endpoint: "http://localhost", modelIDs: [])
+        #expect(prompt.contains("<model-id>"))
+        #expect(prompt.contains("只回复文本，不要执行命令，不要创建或修改文件"))
+        #expect(!prompt.contains("先备份再修改"))
     }
 }

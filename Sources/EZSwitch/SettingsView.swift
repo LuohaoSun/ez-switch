@@ -165,6 +165,7 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(nav.section.title)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .background(WindowActivator().frame(width: 0, height: 0))
         .frame(minWidth: 1000, minHeight: 640)
     }

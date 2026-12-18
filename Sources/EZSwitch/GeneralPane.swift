@@ -45,22 +45,18 @@ enum HarnessTarget: String, CaseIterable, Identifiable {
 enum HarnessPrompt {
     static func make(harness: HarnessTarget, endpoint: String, modelIDs: [String]) -> String {
         let models = modelIDs.isEmpty ? "<model-id>" : modelIDs.joined(separator: "、")
-        if harness == .opencode {
-            return """
-            请帮我在 OpenCode 中添加 EZ Switch 供应商，并配置以下全部本机模型 ID：\(models)。
-
-            - OpenAI 兼容端点：\(endpoint)
-            - 密钥：任意占位符（例如 ez-switch-local）
-
-            请检查本机 OpenCode 版本与实际配置路径，保留现有供应商和设置，先备份再修改；配置完成后说明如何在 OpenCode 中切换这些模型。EZ Switch 会在本机把每个模型 ID 路由到对应上游。
-            """
-        }
         let preferred = modelIDs.contains("main") ? "main" : (modelIDs.first ?? "<model-id>")
-        let instruction = harness == .codex
-            ? "使用 OpenAI Responses 协议，设置 base_url 和 wire_api = \"responses\"，默认模型为 \(preferred)。"
-            : "使用 Anthropic Messages 协议，设置 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN 和 ANTHROPIC_MODEL，默认模型为 \(preferred)。"
+        let instruction: String
+        switch harness {
+        case .codex:
+            instruction = "示例使用 OpenAI Responses 协议，包含 base_url 和 wire_api = \"responses\"，默认模型为 \(preferred)。"
+        case .claudeCode:
+            instruction = "示例使用 Anthropic Messages 协议，包含 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN 和 ANTHROPIC_MODEL，默认模型为 \(preferred)。"
+        case .opencode:
+            instruction = "示例使用 OpenAI 兼容端点，展示 EZ Switch 供应商和上述全部模型，并说明如何保留现有供应商。"
+        }
         return """
-        请提供 \(harness.displayName) 的配置示例和手动接入步骤。不要创建或修改文件。
+        请提供 \(harness.displayName) 的配置示例和手动接入步骤。只回复文本，不要执行命令，不要创建或修改文件。
 
         - 端点：\(endpoint)
         - 密钥：任意占位符（例如 ez-switch-local）
@@ -231,47 +227,19 @@ struct GeneralPane: View {
     // MARK: 接入工具
 
     private var harnessPanel: some View {
-        PaneGroup("接入工具") {
-            Picker("接入工具", selection: $draft.harness) {
-                ForEach(HarnessTarget.allCases) { harness in Text(harness.displayName).tag(harness) }
-            }
-            .pickerStyle(.segmented)
-            .labelsHidden()
-            .frame(maxWidth: .infinity)
-            .panePadding(vertical: 12)
-            PaneDivider()
-            if core.mode == .local && compatibleFakes.isEmpty {
-                let noRoutes = store.config.fakes.isEmpty
-                PaneNote(
-                    text: noRoutes ? "请先添加路由。" : "暂无兼容路由，请检查接口协议和凭据。",
-                    tone: noRoutes ? .neutral : .warning
-                )
-                .panePadding()
-            } else {
-                promptBlock
-            }
-        }
-    }
-
-    private var promptBlock: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            LabeledContent("接口地址") {
-                Text(endpointURL + draft.harness.endpointPath).textSelection(.enabled)
-            }
-            LabeledContent("路由 ID") {
-                if core.mode == .connect {
-                    Text("将 <model-id> 替换为已有的路由 ID")
-                } else {
-                    let ids = promptModelIDs.joined(separator: "、")
-                    Text(ids).lineLimit(2).help(ids).textSelection(.enabled)
+        PaneGroup("AI 接入提示词", footer: "选择目标工具并复制提示词，让 AI 提供手动接入建议。EZ Switch 不会读取或修改这些工具的配置文件。") {
+            HStack(spacing: 12) {
+                Picker("提示词模板", selection: $draft.harness) {
+                    ForEach(HarnessTarget.allCases) { harness in Text(harness.displayName).tag(harness) }
                 }
-            }
-            HStack {
+                .pickerStyle(.menu)
+                .labelsHidden()
+                .fixedSize()
+                Spacer()
                 Button { draft.previewExpanded.toggle() } label: {
                     Label(draft.previewExpanded ? "收起提示词" : "预览提示词",
                           systemImage: draft.previewExpanded ? "chevron.down" : "chevron.right")
                 }.buttonStyle(.plain).foregroundStyle(AppDesign.brand)
-                Spacer()
                 Button {
                     copyText(promptText)
                     draft.copied = true
@@ -287,12 +255,19 @@ struct GeneralPane: View {
                     draft.copied = false
                 }
             }
+            .panePadding()
+            if promptModelIDs.isEmpty {
+                Text("使用前，请将 <model-id> 替换为兼容的路由 ID。")
+                    .font(.caption).foregroundStyle(.secondary)
+                    .panePadding(vertical: 0).padding(.bottom, 12)
+            }
             if draft.previewExpanded {
                 Text(promptText).font(.system(.callout, design: .monospaced)).lineSpacing(2)
                     .textSelection(.enabled).padding(12).frame(maxWidth: .infinity, alignment: .leading)
                     .background(PanePalette.well, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
+                    .panePadding(vertical: 0).padding(.bottom, 12)
             }
-        }.panePadding(vertical: 14)
+        }
     }
 
     // MARK: 启动
