@@ -148,7 +148,7 @@ extension ActivityViewModel {
     }
 }
 
-/// 表头与各行采用相同的列宽，长名称从中间省略以保留账号后缀。
+/// 三列均分标签区，长名称从中间省略以保留账号后缀。
 private struct TimelineLabels: View {
     var lane: ActivityLane? = nil
 
@@ -156,14 +156,15 @@ private struct TimelineLabels: View {
         HStack(spacing: 8) {
             Text(lane?.request.routeName ?? "路由 ID")
                 .font(lane == nil ? ActivityTypeScale.cell : ActivityTypeScale.labelMedium)
-                .frame(width: 64, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             Text(lane?.provider ?? "供应商")
                 .font(lane == nil ? ActivityTypeScale.cell : ActivityTypeScale.pill)
-                .frame(width: 104, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             Text(lane?.model ?? "模型 ID")
                 .foregroundStyle(.secondary)
-                .frame(width: 110, alignment: .leading)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
         }
+        .frame(width: 294)
         .lineLimit(1).truncationMode(.middle)
     }
 }
