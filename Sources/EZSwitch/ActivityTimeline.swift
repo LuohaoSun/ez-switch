@@ -106,6 +106,31 @@ struct ActivityLane: Identifiable {
     let request: ActivityRowModel
     let bands: [ActivityBand]
     var id: UUID { request.id }
+
+    var provider: String { Self.label(request.upstreamProvider) }
+    var model: String { Self.label(request.upstreamModel) }
+
+    private static func label(_ value: String?) -> String {
+        guard let value, !value.isEmpty else { return "—" }
+        return value
+    }
+
+    var help: String {
+        let row = request
+        var lines = ["#\(row.shortID) · \(row.routeName) · \(provider) · \(model)",
+                     "\(row.progressHelp ?? row.statusText) · 总耗时 \(row.durationText)"]
+        if row.attempts.count > 1 {
+            for attempt in row.attempts {
+                let duration = attempt.durationMS.map { ActivityFormat.elapsed(ms: $0) } ?? "—"
+                let status = attempt.outcome == .pending ? "进行中" : attempt.statusPhrase
+                let code = attempt.statusCode.map { "（\($0)）" } ?? ""
+                lines.append("\(attempt.attempt). \(Self.label(attempt.provider)) · \(Self.label(attempt.model)) · \(status)\(code) · \(duration)")
+            }
+        } else {
+            lines.append("点击高亮对应请求")
+        }
+        return lines.joined(separator: "\n")
+    }
 }
 
 extension ActivityViewModel {
@@ -123,14 +148,33 @@ extension ActivityViewModel {
     }
 }
 
-/// 一条请求的时间线：左侧路由 / 模型，中间分段条，右侧状态与耗时。
+/// 表头与各行采用相同的列宽，长名称从中间省略以保留账号后缀。
+private struct TimelineLabels: View {
+    var lane: ActivityLane? = nil
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(lane?.request.routeName ?? "路由 ID")
+                .font(lane == nil ? ActivityTypeScale.cell : ActivityTypeScale.labelMedium)
+                .frame(width: 64, alignment: .leading)
+            Text(lane?.provider ?? "供应商")
+                .font(lane == nil ? ActivityTypeScale.cell : ActivityTypeScale.pill)
+                .frame(width: 104, alignment: .leading)
+            Text(lane?.model ?? "模型 ID")
+                .foregroundStyle(.secondary)
+                .frame(width: 110, alignment: .leading)
+        }
+        .lineLimit(1).truncationMode(.middle)
+    }
+}
+
+/// 一条请求的时间线：左侧路由、当前供应商与模型，中间分段条，右侧状态与耗时。
 /// 行高固定为 `lineHeight`，外层滚动区按它整除计算可见行数。
 private struct ActivityTimelineLaneRow: View {
     let lane: ActivityLane
     let accent: Color
     let isHighlighted: Bool
     let isRelated: Bool
-    let labelWidth: CGFloat
     let statusWidth: CGFloat
     let lineHeight: CGFloat
     let onToggle: () -> Void
@@ -142,10 +186,7 @@ private struct ActivityTimelineLaneRow: View {
         let row = lane.request
         Button(action: onToggle) {
             HStack(spacing: 12) {
-                HStack(spacing: 6) {
-                    Text(row.routeName).font(ActivityTypeScale.labelMedium).frame(maxWidth: 57, alignment: .leading)
-                    Text(row.upstreamModel ?? "—").foregroundStyle(.secondary).truncationMode(.middle)
-                }.frame(width: labelWidth, alignment: .leading)
+                TimelineLabels(lane: lane)
                 track(row)
                 HStack(spacing: 4) {
                     // 异常与进行中保留语义色，正常结束降为次要色，成功不抢眼。
@@ -171,7 +212,7 @@ private struct ActivityTimelineLaneRow: View {
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
         }
-        .help("#\(row.shortID) · \(row.identityModelText)\n\(row.progressHelp ?? row.statusText) · 总耗时 \(row.durationText)\n\(row.attemptChainText ?? "点击高亮对应请求")")
+        .help(lane.help)
     }
 
     private var background: Color {
@@ -214,7 +255,6 @@ private struct ActivityTimelineLaneRow: View {
 struct ActivityTimeline: View {
     @ObservedObject var model: ActivityViewModel
     let height: CGFloat
-    private let labelWidth: CGFloat = 178
     private let statusWidth: CGFloat = 119
     private let lineHeight: CGFloat = 26
     /// 表头与每一行左右各留的内边距：给左缘状态轨腾位置，同时让表头刻度与分段条对齐。
@@ -224,7 +264,8 @@ struct ActivityTimeline: View {
         let lanes = model.lanes
         VStack(spacing: 4) {
             HStack(spacing: 12) {
-                Text("路由 ID / 模型").frame(width: labelWidth, alignment: .leading)
+                TimelineLabels()
+                    .help("显示当前或最终供应商。自动切换后，悬停请求行可查看每次尝试的供应商和耗时。")
                 GeometryReader { proxy in
                     ForEach(0...4, id: \.self) { i in
                         Text(i == 0 && model.paused ? ActivityFormat.time(model.generatedAt) : model.timeWindow.tick(i))
@@ -248,7 +289,7 @@ struct ActivityTimeline: View {
                                 accent: model.color(for: lane.request.id),
                                 isHighlighted: model.isRowHighlighted(lane.request),
                                 isRelated: model.isRequestRelated(lane.request),
-                                labelWidth: labelWidth, statusWidth: statusWidth, lineHeight: lineHeight,
+                                statusWidth: statusWidth, lineHeight: lineHeight,
                                 onToggle: { model.toggle(request: lane.request.id) })
                         }
                     }

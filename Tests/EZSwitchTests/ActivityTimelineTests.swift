@@ -13,6 +13,34 @@ import Testing
                                 elapsedMS: ms, currentAttemptMS: ms)
     }
 
+    @Test func timelineIdentifiesSlowAttemptEvenWhenProvidersShareAModel() throws {
+        var live = row(.inFlight, ms: 21_000, age: 21)
+        live.upstreamProvider = "Provider B"
+        live.upstreamModel = "same-model"
+        live.currentAttemptMS = 1000
+        live.attempts = [
+            ActivityAttemptModel(attempt: 1, provider: "Provider A", model: "same-model", label: "A",
+                                 statusCode: 504, outcome: .httpError, durationMS: 20_000),
+            ActivityAttemptModel(attempt: 2, provider: "Provider B", model: "same-model", label: "B",
+                                 statusCode: nil, outcome: .pending, durationMS: 1000)
+        ]
+        let model = ActivityViewModel()
+        model.ingest(rows: [live], activeCount: 1, generatedAt: now)
+        let lane = try #require(model.lanes.first)
+        #expect(lane.provider == "Provider B")
+        #expect(lane.model == "same-model")
+        #expect(lane.help.contains("Provider A · same-model · 网关超时（504） · \(ActivityFormat.elapsed(ms: 20_000))"))
+        #expect(lane.help.contains("Provider B · same-model · 进行中 · \(ActivityFormat.elapsed(ms: 1000))"))
+    }
+
+    @Test func timelineLeavesUnknownUpstreamBlank() {
+        var unbound = row(.failed, ms: 10, age: 1)
+        unbound.upstreamProvider = ""
+        let lane = ActivityLane(request: unbound, bands: [])
+        #expect(lane.provider == "—")
+        #expect(lane.model == "—")
+    }
+
     @Test func silenceAndResume() {
         var live = row(.receiving, ms: 15_000, age: 15)
         #expect(live.statusText == "等待首字")

@@ -211,7 +211,7 @@ struct LogWindowView: View {
         .background(ActivityTheme.canvas)
         // 活动页也作为独立小窗口显示，保留自己的标题；设置窗口内由 SettingsView 提供窗口标题。
         .navigationTitle(SettingsSection.activity.title)
-        .searchable(text: $model.query, prompt: "搜索路由 ID、上游模型或 #ID")
+        .searchable(text: $model.query, prompt: "搜索路由、供应商、模型或 #ID")
         .background(WindowActivator().frame(width: 0, height: 0))
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
