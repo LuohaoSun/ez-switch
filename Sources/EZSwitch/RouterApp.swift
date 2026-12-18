@@ -116,7 +116,11 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     }
 }
 
-@MainActor public func runFrontend() { RouterApp.main() }
+@MainActor public func runFrontend() {
+    // 新系统只创建原生主菜单，避免隐藏的 SwiftUI 菜单保存临时 Item-N 的隐藏状态。
+    if #available(macOS 15, *) { RouterApp<PanelScene>.main() }
+    else { RouterApp<LegacyMenuScene>.main() }
+}
 
 private struct CorePanel<Content: View>: View {
     @ObservedObject private var preferences = CorePreferences.shared
@@ -136,7 +140,24 @@ private struct CorePanel<Content: View>: View {
     }
 }
 
-struct RouterApp: App {
+private protocol FrontendScene: Scene {
+    init(store: ConfigStore)
+}
+
+private struct LegacyMenuScene: FrontendScene {
+    let store: ConfigStore
+
+    var body: some Scene {
+        MenuBarExtra {
+            MenuView(store: store)
+        } label: {
+            MenuBarLabel(store: store)
+        }
+        .menuBarExtraStyle(.menu)
+    }
+}
+
+private struct RouterApp<MainScene: FrontendScene>: App {
     @NSApplicationDelegateAdaptor(AppDelegate.self) private var appDelegate
     @StateObject private var store = ConfigStore.shared
 
@@ -145,20 +166,8 @@ struct RouterApp: App {
         CoreFrontend.start()
     }
 
-    private var legacyMenu: Bool {
-        if #available(macOS 15, *) { return false }
-        return true
-    }
-
     var body: some Scene {
-        MenuBarExtra(isInserted: .constant(legacyMenu)) {
-            MenuView(store: store)
-        } label: {
-            MenuBarLabel(store: store)
-        }
-        .menuBarExtraStyle(.menu)
-
-        if #available(macOS 15, *) { PanelScene(store: store) }
+        MainScene(store: store)
         activityScene
     }
 
@@ -201,7 +210,7 @@ struct RouterApp: App {
 
 /// 主图标由 AppKit 管理时，直接从窗口场景取得 SwiftUI 的开窗动作。
 @available(macOS 15, *)
-private struct PanelScene: Scene {
+private struct PanelScene: FrontendScene {
     let store: ConfigStore
     @Environment(\.openWindow) private var openWindow
 

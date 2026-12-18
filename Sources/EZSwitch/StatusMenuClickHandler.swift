@@ -42,6 +42,8 @@ final class MainStatusItem: NSObject {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.item = item
         item.autosaveName = "EZSwitch.Main"
+        // 创建时先绑定稳定名称，再声明初始显示状态，避免继承旧占位菜单的临时编号偏好。
+        item.isVisible = true
         guard let button = item.button else { return }
         button.target = self
         button.action = #selector(pressed(_:))

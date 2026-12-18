@@ -181,6 +181,8 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.autosaveName = "EZSwitch.Throughput"
+        // 此处只处理首次注册和用户主动打开开关。读数变化和重连不修改可见性。
+        item.isVisible = shown
         if let button = item.button {
             button.target = self
             button.action = #selector(toggle(_:))
