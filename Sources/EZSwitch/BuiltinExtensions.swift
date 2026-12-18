@@ -11,6 +11,9 @@ enum BuiltinExtensions {
         #if EZSWITCH_PROXY_EXTENSION
         entries.append(ProxyExtension.pane)
         #endif
+        #if EZSWITCH_FREE_EXTENSION
+        entries.append(FreeExtension.pane)
+        #endif
         #if EZSWITCH_CLI_EXTENSION
         entries.append(CLIExtension.pane)
         #endif
@@ -21,6 +24,9 @@ enum BuiltinExtensions {
     }
 
     @MainActor static func startCore(in store: ConfigStore) {
+        #if EZSWITCH_FREE_EXTENSION
+        FreeExtension.shared.start(in: store)
+        #endif
         #if EZSWITCH_CLI_EXTENSION
         CLIExtension.start(in: store, runtime: .shared)
         #endif

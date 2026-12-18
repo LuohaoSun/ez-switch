@@ -12,10 +12,17 @@ struct ProxySettingsSection: View {
     }
 
     /// 只列原生 HTTP 供应商；连接器供应商由下方连接器行表示，不重复。
-    private var nativeGroups: [RemoteGroup] {
-        store.groupedRemotes().filter { group in group.remotes.allSatisfy { $0.source.isAPI } }
+    var nativeGroups: [RemoteGroup] {
+        store.groupedRemotes()
+            .filter { group in group.remotes.allSatisfy { $0.source.isAPI } }
+            .sorted { $0.id.localizedStandardCompare($1.id) == .orderedAscending }
     }
-    private var connectors: [ConnectorDefinition] { store.registry.registeredConnectors }
+
+    var connectors: [ConnectorDefinition] {
+        store.registry.registeredConnectors.sorted {
+            $0.source.rawValue.localizedStandardCompare($1.source.rawValue) == .orderedAscending
+        }
+    }
 
     var body: some View {
         ExtensionCard(
@@ -27,16 +34,17 @@ struct ProxySettingsSection: View {
                 set: { draft.error = store.setOutboundProxyEnabled($0) }
             )
         ) {
+            let definitions = connectors
             VStack(alignment: .leading, spacing: 14) {
                 systemProxyRow
                 nativeProviderList
-                connectorList
+                connectorList(definitions)
 
                 if let error = draft.error {
                     Text(error).font(.caption).foregroundStyle(AppDesign.danger).textSelection(.enabled)
                 }
 
-                footnotes
+                footnotes(hasConnectors: !definitions.isEmpty)
             }
             .task { refreshSystemProxy() }
             .onChange(of: isEnabled) { _ in refreshSystemProxy() }
@@ -78,15 +86,16 @@ struct ProxySettingsSection: View {
 
     @ViewBuilder
     private var nativeProviderList: some View {
+        let groups = nativeGroups
         VStack(alignment: .leading, spacing: 8) {
             Text("供应商")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.secondary)
-            if nativeGroups.isEmpty {
+            if groups.isEmpty {
                 Text("暂无供应商，请先在“供应商与路由”中添加。")
                     .foregroundStyle(.secondary)
             } else {
-                ForEach(nativeGroups) { group in
+                ForEach(groups) { group in
                     Toggle(group.provider, isOn: providerBinding(group.provider))
                         .toggleStyle(.checkbox)
                 }
@@ -95,7 +104,7 @@ struct ProxySettingsSection: View {
     }
 
     @ViewBuilder
-    private var connectorList: some View {
+    private func connectorList(_ connectors: [ConnectorDefinition]) -> some View {
         if !connectors.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text("连接器")
@@ -146,11 +155,11 @@ struct ProxySettingsSection: View {
         )
     }
 
-    private var footnotes: some View {
+    private func footnotes(hasConnectors: Bool) -> some View {
         VStack(alignment: .leading, spacing: 4) {
             Text("跟随 macOS 系统设置（含 PAC 与例外列表）；系统代理未开启时直连，在系统设置里开关代理后新请求即时生效。")
             Text("系统代理若要求账号密码，请求会失败并如实报错，不会偷偷直连。")
-            if !connectors.isEmpty {
+            if hasConnectors {
                 Text("修改开关或名单会重启受影响的连接器组件，可能中断进行中的工具会话。")
             }
         }

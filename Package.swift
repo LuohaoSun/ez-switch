@@ -2,7 +2,7 @@
 import PackageDescription
 import Foundation
 
-let extensions = ["Proxy", "CLI", "TPS"]
+let extensions = ["Proxy", "CLI", "TPS", "Free"]
 let disabled = extensions.filter { ProcessInfo.processInfo.environment["EZSWITCH_DISABLE_\($0.uppercased())"] == "1" }
 let extensionExcludes = disabled.map { "Extensions/\($0)" }
 let extensionSettings: [SwiftSetting] = extensions.filter { !disabled.contains($0) }
