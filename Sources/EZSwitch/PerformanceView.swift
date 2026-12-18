@@ -256,7 +256,7 @@ struct PerformanceView: View {
 
     // MARK: - 比较表
 
-    private var comparisonCard: some View {
+    var comparisonCard: some View {
         let rows = model.sortedPerformanceGroups
         return VStack(alignment: .leading, spacing: 0) {
             // 与用量明细同一层级：标题、分组 segmented 紧邻；排序不再占用控件，改为点击列头。
@@ -329,20 +329,24 @@ struct PerformanceView: View {
         )
     }
 
-    /// 列头文案：与总览指标同名（请求数 / 失败率 / 建连+上传），表头、指标卡与口径说明用同一套词。
+    /// 两个速率用短标题区分统计范围，完整口径见帮助和辅助功能标签。
     private func displayTitle(_ key: PerformanceSortKey) -> String {
         switch key {
         case .requests: return "请求数"
         case .failureRate: return "失败率"
         case .networkShare: return "建连+上传"
-        case .name, .ttftMean, .tpsIncludingTTFT, .tpsExcludingTTFT:
+        case .tpsIncludingTTFT: return "含等待 TPS"
+        case .tpsExcludingTTFT: return "生成 TPS"
+        case .name, .ttftMean:
             return key.columnTitle(for: model.performanceGrouping)
         }
     }
 
-    /// 列头即排序入口：点击按该列排序，再次点击反向；当前排序列右侧显示方向箭头。
+    /// 列头即排序入口，箭头在数值标题左侧，不影响标题与数字的右边界。
     private func headerCell(_ key: PerformanceSortKey) -> some View {
         let isActive = model.isPerformanceSortActive(key)
+        let spokenTitle = key == .tpsIncludingTTFT || key == .tpsExcludingTTFT
+            ? key.title(for: model.performanceGrouping) : displayTitle(key)
         return Button {
             model.togglePerformanceSort(key)
         } label: {
@@ -353,7 +357,7 @@ struct PerformanceView: View {
         }
         .buttonStyle(.plain)
         .help(headerHelp(key))
-        .accessibilityLabel("按\(displayTitle(key))排序")
+        .accessibilityLabel("按\(spokenTitle)排序")
         .accessibilityValue(isActive
                             ? (model.performanceSortAscending ? "已按升序排列" : "已按降序排列")
                             : "未排序")
@@ -437,6 +441,7 @@ struct PerformanceView: View {
             valueCell(tpsExcluding, help: "\(PerformanceSortKey.tpsExcludingTTFT.columnTitle(for: model.performanceGrouping))：\(s.tpsSamples) 个 TPS 样本")
             requestsCell(s)
         }
+        .frame(minHeight: 32)
         .padding(.vertical, 6)
     }
 

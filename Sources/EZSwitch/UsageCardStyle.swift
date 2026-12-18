@@ -748,6 +748,7 @@ struct TableRowLayout: Layout {
     var minWidths: [CGFloat]
     var weights: [CGFloat]
     var spacing: CGFloat = 12
+    var centerVertically = false
 
     func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
         let total = proposal.width ?? 0
@@ -764,7 +765,8 @@ struct TableRowLayout: Layout {
         let widths = resolvedWidths(total: bounds.width, count: subviews.count)
         var x = bounds.minX
         for (index, subview) in subviews.enumerated() {
-            subview.place(at: CGPoint(x: x, y: bounds.minY),
+            subview.place(at: CGPoint(x: x, y: centerVertically ? bounds.midY : bounds.minY),
+                          anchor: centerVertically ? .leading : .topLeading,
                           proposal: ProposedViewSize(width: widths[index], height: bounds.height))
             x += widths[index] + spacing
         }
@@ -810,8 +812,8 @@ extension TableRowLayout {
                                             weights: [3, 1, 1, 1, 1, 1],
                                             spacing: 12)
 
-    /// 为建连和上传占比留出一列，保持原有的最小总宽度。
-    static let performanceDetail = TableRowLayout(minWidths: [120, 62, 78, 80, 100, 112, 54],
-                                                  weights: [3, 1, 1, 1, 1, 1, 0.75],
-                                                  spacing: 9)
+    /// 名称列吸收窄窗口的宽度变化，六项指标始终等宽。两行模型名与单行指标按中线对齐。
+    static let performanceDetail = TableRowLayout(minWidths: [112] + Array(repeating: 75, count: 6),
+                                                  weights: [2.5] + Array(repeating: 1, count: 6),
+                                                  spacing: 8, centerVertically: true)
 }
