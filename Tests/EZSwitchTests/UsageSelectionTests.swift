@@ -160,6 +160,24 @@ struct UsageSelectionTests {
         #expect(model.scopedTotals.output == 10)
         #expect(model.scopedTotals.total == 110)
         #expect(model.scopedSnapshot?.groups.count == 2)
+        await model.refreshTrend(store: store)
+        #expect(model.chartPoints.map(\.input).reduce(0, +) == 100)
+        let point = try #require(model.chartPoints.first { $0.input == 100 })
+        model.toggleSelection(at: point.date, points: model.chartPoints, unit: .hour, load: storeLoader(store))
+        #expect(await waitForSelection(model))
+        #expect(model.scopedTotals.total == 110)
+        model.clearSelection()
+        #expect(model.selectedUsageGroupID == "r1")
+
+        let perf = UsageViewModel(section: .performance)
+        perf.performanceGrouping = .route
+        await perf.refresh(store: store)
+        perf.togglePerformanceGroupSelection(try #require(perf.sortedPerformanceGroups.first { $0.id == "r2" }))
+        await perf.refreshTrend(store: store)
+        #expect(perf.chartPoints.map(\.requests).reduce(0, +) == 1)
+        perf.preset = .last7Days
+        await perf.refresh(store: store)
+        #expect(perf.selectedPerformanceGroupID == nil)
 
         model.toggleUsageGroupSelection(row)
         #expect(model.selectedUsageGroupID == nil)

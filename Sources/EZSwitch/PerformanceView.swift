@@ -173,7 +173,7 @@ struct PerformanceView: View {
     private var ttftTile: some View {
         metricTile(title: PerformanceSortKey.ttftMean.title(for: .route),
                    value: PerformanceFormat.milliseconds(summaryTTFTValue),
-                   unit: "总等待",
+                   unit: summaryUsesRequestScope ? "总等待" : "单次尝试",
                    samples: summaryTTFTSamples,
                    help: "\(ttftMeanHelp(requestScope: summaryUsesRequestScope))\n\(coverageHelp)",
                    accent: UsagePalette.slate)

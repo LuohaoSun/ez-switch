@@ -84,6 +84,7 @@ struct UsageView: View {
         .task(id: model.reloadKey) {
             await model.runRefreshLoop(store: store)
         }
+        .task(id: model.trendKey) { await model.refreshTrend(store: store) }
     }
 
     // MARK: - 顶部标题与区间控制
@@ -142,6 +143,11 @@ struct UsageView: View {
             }
             if let title = model.shownSelectedGroupTitle {
                 groupSelectionIndicator(title: title, grouping: model.shownSelectedGroupGrouping)
+                if model.trendError {
+                    Button("重试趋势图") { Task { await model.refreshTrend(store: store) } }
+                } else if model.chartPoints.isEmpty {
+                    ProgressView().controlSize(.small)
+                }
             }
         }
         .fixedSize()
@@ -232,6 +238,8 @@ struct UsageView: View {
             Image(systemName: "line.3.horizontal.decrease.circle.fill")
             Text("已选\(grouping.title)：\(title)")
                 .lineLimit(1)
+                .frame(maxWidth: 240)
+                .help(title)
             Button { model.clearShownGroupSelection() } label: {
                 Image(systemName: "xmark.circle.fill")
             }
@@ -449,7 +457,7 @@ struct UsageView: View {
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
-                    Text("使用明细").font(.headline)
+                    Text("用量明细").font(.headline)
                     CountBadge(count: groups.count)
                 }
                 Spacer(minLength: 8)
@@ -794,6 +802,7 @@ struct UsageTokenChart: View {
               let point = points.first(where: { $0.date == date }) else { return nil }
         let heading = isHourly ? UsageFormat.bucketHour(point.date) : UsageFormat.day(point.date)
         return ChartReadout(heading: heading, values: [
+            ChartReadoutValue(label: "总 Token", value: UsageFormat.exact(UsageTokens(input: point.input, output: point.output).total), color: AppDesign.brand),
             ChartReadoutValue(label: "输入", value: UsageFormat.exact(point.input), color: AppDesign.chartInput),
             ChartReadoutValue(label: "输出", value: UsageFormat.exact(point.output), color: AppDesign.chartOutput)
         ])

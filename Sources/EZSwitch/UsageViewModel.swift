@@ -529,9 +529,11 @@ final class UsageViewModel: ObservableObject {
 
     /// 明细行点选只收敛上方总览；图表仍保留整个区间作为时间趋势上下文。
     @Published private(set) var selectedUsageGroupID: String?
-    @Published private(set) var selectedUsageGroupTitle: String?
+    var selectedUsageGroupTitle: String? { snapshot.groups.first { $0.id == selectedUsageGroupID }?.title }
     @Published private(set) var selectedPerformanceGroupID: String?
-    @Published private(set) var selectedPerformanceGroupTitle: String?
+    var selectedPerformanceGroupTitle: String? {
+        performanceSnapshot.groups.first { $0.id == selectedPerformanceGroupID }?.title
+    }
 
     /// 用量表排序：nil 表示未排序，保持后端默认顺序（总 Token 降序）。
     /// 排序只影响本地派生行序，不进入 `reloadKey`，因此不会触发重新查询。
@@ -584,12 +586,10 @@ final class UsageViewModel: ObservableObject {
             return
         }
         selectedUsageGroupID = row.id
-        selectedUsageGroupTitle = row.title
     }
 
     func clearUsageGroupSelection() {
         selectedUsageGroupID = nil
-        selectedUsageGroupTitle = nil
     }
 
     func togglePerformanceGroupSelection(_ row: PerformanceGroupRow) {
@@ -598,12 +598,10 @@ final class UsageViewModel: ObservableObject {
             return
         }
         selectedPerformanceGroupID = row.id
-        selectedPerformanceGroupTitle = row.title
     }
 
     func clearPerformanceGroupSelection() {
         selectedPerformanceGroupID = nil
-        selectedPerformanceGroupTitle = nil
     }
 
     var shownSelectedGroupTitle: String? {
@@ -674,7 +672,62 @@ final class UsageViewModel: ObservableObject {
     var usesHourlyBuckets: Bool { preset == .today }
 
     /// 图表序列：今天按小时，其余区间按天。用量 Token 图与性能请求数图共用。
-    var chartPoints: [UsageDay] { chartUnit == .hour ? snapshot.hours : snapshot.days }
+    private var allPoints: [UsageDay] { usesHourlyBuckets ? snapshot.hours : snapshot.days }
+
+    struct TrendKey: Equatable {
+        let context: String
+        let id: String
+        let points: [UsageDay]
+    }
+
+    var trendKey: TrendKey? {
+        guard let id = section == .performance ? selectedPerformanceGroupID : selectedUsageGroupID else { return nil }
+        return TrendKey(context: reloadKey, id: id, points: allPoints)
+    }
+
+    @Published private var trend: (key: TrendKey, points: [UsageDay])?
+    @Published private(set) var trendError = false
+    var chartPoints: [UsageDay] {
+        guard let key = trendKey else { return allPoints }
+        return trend?.key == key ? trend?.points ?? [] : []
+    }
+
+    // 复用未变化的时间桶。轮询新增请求时只查询有变化的小时或日期。
+    func refreshTrend(store: UsageStore) async {
+        trendError = false
+        guard let key = trendKey else { trend = nil; return }
+        let dimension = shownSelectedGroupGrouping
+        let unit = chartUnit
+        var cached: [Date: (UsageDay, UsageDay)] = [:]
+        if let trend, trend.key.context == key.context, trend.key.id == key.id {
+            for pair in zip(trend.key.points, trend.points) { cached[pair.0.date] = pair }
+        }
+        var result: [UsageDay] = []
+        do {
+            for point in key.points {
+                try Task.checkCancellation()
+                if let old = cached[point.date], old.0 == point {
+                    result.append(old.1)
+                    continue
+                }
+                var value = UsageDay(date: point.date, input: 0, output: 0)
+                if (section == .performance ? point.requests > 0 : point.input > 0 || point.output > 0),
+                   let bucket = UsageChartSelection.bucket(for: point, unit: unit) {
+                    let data = try await store.snapshot(from: bucket.range.from, to: bucket.range.to,
+                                                        grouping: dimension, includeHourly: false)
+                    if let totals = data.groups.first(where: { $0.id == key.id })?.totals {
+                        value = UsageDay(date: point.date, input: totals.input, output: totals.output,
+                                         requests: totals.requests)
+                    }
+                }
+                result.append(value)
+            }
+            guard !Task.isCancelled, trendKey == key else { return }
+            trend = (key, result)
+        } catch {
+            if !Task.isCancelled, trendKey == key { trendError = true }
+        }
+    }
 
     /// 图表 X 轴刻度：只标当前区间内的自然日 / 小时。
     var chartDates: [Date] { UsageAxisTicks.days(from: range.from, to: range.to) }
@@ -1107,6 +1160,7 @@ final class UsageViewModel: ObservableObject {
         let context = selectionContext
         if context != currentSelectionContext {
             currentSelectionContext = context
+            clearUsageGroupSelection()
             clearSelection()
         } else if let bucket = selection.activeBucket, !isBucketInCurrentRange(bucket) {
             clearSelection()
@@ -1119,6 +1173,7 @@ final class UsageViewModel: ObservableObject {
                                                  grouping: grouping, includeHourly: includeHourly)
             guard !Task.isCancelled, currentRequest == token, requestedKey == reloadKey else { return }
             snapshot = fresh
+            if selectedUsageGroupID != nil, selectedUsageGroupTitle == nil { clearUsageGroupSelection() }
             lastError = nil
             hasLoadedSnapshot = true
             phase = .loaded
@@ -1154,6 +1209,7 @@ final class UsageViewModel: ObservableObject {
         let context = performanceSelectionContext
         if context != currentPerformanceSelectionContext {
             currentPerformanceSelectionContext = context
+            clearPerformanceGroupSelection()
             clearPerformanceSelection()
         } else if let bucket = performanceSelection.activeBucket, !isBucketInCurrentRange(bucket) {
             clearPerformanceSelection()
@@ -1163,6 +1219,7 @@ final class UsageViewModel: ObservableObject {
             let fresh = try await load(current.from, current.to, grouping)
             guard !Task.isCancelled, currentPerformanceRequest == token, requestedKey == reloadKey else { return }
             performanceSnapshot = fresh
+            if selectedPerformanceGroupID != nil, selectedPerformanceGroupTitle == nil { clearPerformanceGroupSelection() }
             performanceLastError = nil
             hasLoadedPerformance = true
             performancePhase = .loaded
