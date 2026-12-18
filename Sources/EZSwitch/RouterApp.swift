@@ -64,8 +64,6 @@ final class AppWindowCoordinator {
         let window = NSWindow(contentViewController: hosting)
         window.title = AppBrand.name
         window.styleMask = [.titled, .closable, .miniaturizable, .resizable]
-        window.titlebarSeparatorStyle = .none
-        window.titlebarAppearsTransparent = true
         window.backgroundColor = NSColor(AppDesign.canvas)
         window.toolbarStyle = .unified
         window.setContentSize(NSSize(width: 1120, height: 760))

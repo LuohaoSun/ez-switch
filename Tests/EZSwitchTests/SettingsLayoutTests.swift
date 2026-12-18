@@ -20,6 +20,7 @@ struct SettingsLayoutTests {
         let nav = SettingsNav()
         let host = NSHostingController(rootView: Host(store: store, nav: nav))
         let window = NSWindow(contentViewController: host)
+        window.styleMask.insert(.fullSizeContentView)
         window.toolbarStyle = .unified
         window.isReleasedWhenClosed = false
         defer { window.close() }
@@ -35,6 +36,20 @@ struct SettingsLayoutTests {
             #expect(window.title == section.title)
             #expect(!section.title.isEmpty)
             #expect(!window.isVisible)
+            if #available(macOS 14, *) {
+                let split = try #require(firstSplit(in: host.view))
+                let top = window.contentLayoutRect.maxY
+                #expect(split.convert(split.bounds, to: nil).maxY <= top + 1)
+                if section == .general || section == .extensions {
+                    for scroll in scrollViews(in: split) where scroll.hasVerticalScroller {
+                        let clip = scroll.contentView
+                        let offset = max(0, clip.documentRect.height - clip.bounds.height)
+                        clip.scroll(to: NSPoint(x: 0, y: offset))
+                        scroll.reflectScrolledClipView(clip)
+                        #expect(clip.convert(clip.bounds, to: nil).maxY <= top + 1)
+                    }
+                }
+            }
             if let path = ProcessInfo.processInfo.environment["EZS_LAYOUT_OUTPUT"] {
                 try await Task.sleep(nanoseconds: 250_000_000)
                 let view = host.view
@@ -44,5 +59,18 @@ struct SettingsLayoutTests {
                 try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path).appendingPathComponent("\(section).png"))
             }
         }
+    }
+
+    private func firstSplit(in view: NSView) -> NSSplitView? {
+        if let split = view as? NSSplitView { return split }
+        for child in view.subviews {
+            if let split = firstSplit(in: child) { return split }
+        }
+        return nil
+    }
+
+    private func scrollViews(in view: NSView) -> [NSScrollView] {
+        if let scroll = view as? NSScrollView { return [scroll] }
+        return view.subviews.flatMap { scrollViews(in: $0) }
     }
 }
