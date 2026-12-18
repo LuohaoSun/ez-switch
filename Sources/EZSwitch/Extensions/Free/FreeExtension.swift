@@ -3,12 +3,19 @@ import Combine
 
 struct FreeSettings: Codable, Equatable {
     var enabled = false
-    static let intervals = [0, 15, 30, 60, 180, 360, 720, 1440]
-    // 旧版配置没有这个键，继续使用 6 小时。0 仅接受手动请求。
+    static let intervals = [1440, 2880, 10080, 0]
+    // 0 保持仅手动。旧版分钟、小时档迁移到一天。核心不依赖前端的菜单枚举。
     var intervalMinutes: Int?
     var interval: Int {
-        guard let intervalMinutes, Self.intervals.contains(intervalMinutes) else { return 360 }
+        guard let intervalMinutes, intervalMinutes == 0 || (1440...525600).contains(intervalMinutes) else { return 1440 }
         return intervalMinutes
+    }
+
+    func firstDelay(now: Int, justEnabled: Bool) -> Int? {
+        if request != completed { return 0 }
+        guard interval > 0 else { return nil }
+        guard !justEnabled, let updated, updated > 0, updated <= now else { return 0 }
+        return max(0, interval * 60 - (now - updated))
     }
     var routeID: UUID?
     var imported: [String: String] = [:]
@@ -25,7 +32,9 @@ struct FreeSettings: Codable, Equatable {
     func write(to settings: inout ExtensionSettings) throws {
         var values = settings.extensionValue(for: "freeModels")?.objectValue ?? [:]
         for key in ["routeID", "request", "completed", "updated", "problem", "intervalMinutes"] { values.removeValue(forKey: key) }
-        let encoded = try ExtensionJSONValue.from(self)
+        var normalized = self
+        normalized.intervalMinutes = interval
+        let encoded = try ExtensionJSONValue.from(normalized)
         values.merge(encoded.objectValue ?? [:]) { _, new in new }
         settings.setExtensionValue(.object(values), for: "freeModels")
     }
@@ -71,12 +80,11 @@ struct FreeSettings: Codable, Equatable {
         let ticket = generation
         job?.cancel()
         guard state.enabled else { return }
-        let immediate = state.request != state.completed || (changed && state.interval > 0)
         let minutes = state.interval
-        guard immediate || minutes > 0 else { return }
+        guard let seconds = state.firstDelay(now: Int(Date().timeIntervalSince1970), justEnabled: was?.enabled == false) else { return }
         job = Task { [weak self, weak store] in
-            // 单独修改间隔只重设计时器，手动刷新不等待配置合并。
-            var delay: Duration = immediate ? .milliseconds(250) : .seconds(minutes * 60)
+            // 重启或调整设置后沿用上次同步时间，避免频繁重启导致每日计划反复触发。
+            var delay: Duration = seconds == 0 ? .milliseconds(250) : .seconds(seconds)
             while !Task.isCancelled {
                 do { try await Task.sleep(for: delay) } catch { return }
                 guard !Task.isCancelled, self?.generation == ticket, store != nil else { return }
@@ -167,13 +175,16 @@ private struct FreePane: View {
     @ObservedObject private var session = CoreSession.shared
     @StateObject private var feedback = FreeFeedback()
     private var state: FreeSettings { FreeSettings.read(store.config.extensions) }
-    private var supported: Bool { session.connected && session.version.compare("2.0.4", options: .numeric) != .orderedAscending }
+    private var supportsManual: Bool { session.connected && session.version.compare("2.0.4", options: .numeric) != .orderedAscending }
+    private var supported: Bool { session.connected && session.version.compare("2.0.6", options: .numeric) != .orderedAscending }
 
     private func change(_ enabled: Bool, interval: Int? = nil, refresh: Bool = false) {
         do {
             var next = state
             if enabled {
-                guard supported else { throw CoreConfigError.invalid("请先连接 2.0.4 或更高版本的核心。") }
+                guard supported || (supportsManual && refresh && next.enabled) else {
+                    throw CoreConfigError.invalid("请先连接 2.0.6 或更高版本的核心。")
+                }
                 try FreeMerge.validateRoute(in: store.config, state: next)
             }
             if let interval { next.intervalMinutes = interval }
@@ -182,6 +193,11 @@ private struct FreePane: View {
             next.enabled = enabled
             var settings = store.config.extensions
             try next.write(to: &settings)
+            if !supported, var fields = settings.extensionValue(for: "freeModels")?.objectValue {
+                // 手动更新或停用旧核心时，不顺带改写旧版调度配置。
+                fields["intervalMinutes"] = store.config.extensions.extensionValue(for: "freeModels")?.objectValue?["intervalMinutes"]
+                settings.setExtensionValue(.object(fields), for: "freeModels")
+            }
             try store.saveOrganization(settings)
             feedback.error = nil
         } catch { feedback.error = error.localizedDescription }
@@ -199,15 +215,17 @@ private struct FreePane: View {
                     Text("free").monospaced().textSelection(.enabled)
                     CountBadge(count: count)
                     Spacer()
-                    Picker("自动更新", selection: Binding(get: { info.interval }, set: { change(info.enabled, interval: $0) })) {
-                        ForEach(FreeSettings.intervals, id: \.self) { minutes in
-                            Text(minutes == 0 ? "不自动更新" : minutes < 60 ? "每 \(minutes) 分钟" : "每 \(minutes / 60) 小时").tag(minutes)
-                        }
-                    }.fixedSize().disabled(!supported)
-                    Button("立即更新") { change(true, refresh: true) }.disabled(!info.enabled || !supported)
+                    if supported {
+                        Picker("自动更新", selection: Binding(get: { info.interval }, set: { change(info.enabled, interval: $0) })) {
+                            ForEach(FreeSettings.intervals, id: \.self) { minutes in
+                                Text(minutes == 0 ? "不自动更新" : "\(minutes / 1440) 天").tag(minutes)
+                            }
+                        }.fixedSize()
+                    }
+                    Button("立即更新") { change(true, refresh: true) }.disabled(!info.enabled || !supportsManual)
                 }
                 if !supported {
-                    Text("需要核心 2.0.4 或更高版本。请在「通用」中更新核心。").foregroundStyle(AppDesign.warning)
+                    Text("按天更新需要核心 2.0.6 或更高版本。请在「通用」中更新核心。").foregroundStyle(AppDesign.warning)
                 } else if info.enabled && info.request != info.completed {
                     Text("正在更新模型目录…").foregroundStyle(.secondary)
                 }

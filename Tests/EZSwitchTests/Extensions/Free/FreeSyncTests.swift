@@ -8,6 +8,26 @@ import Testing
         func increment() { count += 1 }
     }
 
+    @Test func dailyIntervalsMigrateAndResumeFromLastUpdate() throws {
+        #expect(FreeSettings.intervals == [1440, 2880, 10080, 0])
+        var info = FreeSettings(enabled: true)
+        info.updated = 1000
+        for old in [15, 30, 60, 180, 360, 720] {
+            info.intervalMinutes = old
+            #expect(info.interval == 1440)
+        }
+        for days in [1, 2, 7] {
+            info.intervalMinutes = days * 1440
+            #expect(info.firstDelay(now: 1120, justEnabled: false) == days * 86400 - 120)
+            #expect(info.firstDelay(now: 1120, justEnabled: true) == 0)
+            #expect(info.firstDelay(now: 1000 + days * 86400, justEnabled: false) == 0)
+        }
+        info.intervalMinutes = 0
+        #expect(info.firstDelay(now: 1120, justEnabled: true) == nil)
+        info.request = UUID()
+        #expect(info.firstDelay(now: 1120, justEnabled: false) == 0)
+    }
+
     @Test func manualOnlyPersistsAndDoesNotRunOnStartupOrConfigChanges() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -17,8 +37,8 @@ import Testing
         var settings = store.config.extensions
         var info = FreeSettings(enabled: true)
         try info.write(to: &settings)
-        #expect(FreeSettings.read(settings).interval == 360)
-        for interval in FreeSettings.intervals.reversed() {
+        #expect(FreeSettings.read(settings).interval == 1440)
+        for interval in FreeSettings.intervals {
             info.intervalMinutes = interval
             try info.write(to: &settings)
             #expect(FreeSettings.read(settings).interval == interval)
