@@ -559,6 +559,8 @@ final class RemoteEditDraft: ObservableObject {
 
 struct RemoteEditSheet: View {
     @ObservedObject var store: ConfigStore
+    @ObservedObject private var session = CoreSession.shared
+    private var supportsImages: Bool { store.coreSync == nil || session.health?.supportsImages == true }
     let source: RemoteModel?
     private let managesConnection: Bool
     private let addingModelToProvider: Bool
@@ -582,6 +584,9 @@ struct RemoteEditSheet: View {
         let initial = RemoteEditDraft(source: source ?? template, preset: preset,
                                       existingProviders: existingProviders)
         if source == nil { initial.model = "" }
+        if source == nil, template == nil, store.coreSync != nil, CoreSession.shared.health?.supportsImages != true {
+            initial.endpoints.images = .disabled
+        }
         _draft = StateObject(wrappedValue: initial)
     }
 
@@ -706,7 +711,7 @@ struct RemoteEditSheet: View {
         }
 
         Section {
-            EndpointSettingsEditor(settings: $draft.endpoints)
+            EndpointSettingsEditor(settings: $draft.endpoints, supportsImages: supportsImages)
         } header: {
             Text("接口协议")
         } footer: {
@@ -906,6 +911,7 @@ struct RemoteEditSheet: View {
 
     private var connectionError: String? {
         guard managesConnection else { return nil }
+        if draft.endpoints.images.enabled && !supportsImages { return EndpointSettingsEditorLogic.imagesUnavailable }
         return ConfigStore.validateEndpoints(ConfigStore.normalizedEndpoints(draft.endpoints))
     }
 

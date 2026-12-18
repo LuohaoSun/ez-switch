@@ -36,7 +36,8 @@ struct ProviderModelCatalog {
         if remote.supports(.gemini) { return .gemini }
         if remote.apiEndpoints.chat.enabled { return .chat }
         if remote.apiEndpoints.responses.enabled { return .responses }
-        return .messages
+        if remote.apiEndpoints.messages.enabled { return .messages }
+        return .images
     }
 
     static func request(for remote: RemoteModel) throws -> URLRequest {

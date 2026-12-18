@@ -11,6 +11,8 @@ enum EndpointKind: String, Codable, CaseIterable {
     /// 由 `GeminiEndpoint` 构建；入站路径里的 model 是本地路由 id，转发前改写为真实模型。
     /// 仅显式启用：旧配置迁移与 `APIEndpointSettings.all(baseURL:)` 都不会打开它。
     case gemini
+    /// OpenAI 兼容的图像生成与编辑，共用版本前缀，如 https://api.openai.com/v1。
+    case images
 
     var displayName: String {
         switch self {
@@ -18,6 +20,7 @@ enum EndpointKind: String, Codable, CaseIterable {
         case .responses: return "Responses"
         case .messages: return "Messages"
         case .gemini: return "Gemini"
+        case .images: return "Images"
         }
     }
 
@@ -33,6 +36,7 @@ enum EndpointKind: String, Codable, CaseIterable {
         case .responses: return "/responses"
         case .messages: return "/v1/messages"
         case .gemini: return ""
+        case .images: return "/images/generations" // 编辑请求由 Forwarder 根据操作选择路径。
         }
     }
 }
@@ -71,7 +75,7 @@ struct RemoteSource: RawRepresentable, Codable, Hashable, Sendable {
 
 /// 供应商级协议配置。每个模型复制同一份配置，UI 只允许在供应商设置中修改。
 ///
-/// 只描述 **native** 协议（Chat / Responses / Messages / Gemini），请求按入站协议原样转发。
+/// 只描述原生协议（Chat / Responses / Messages / Gemini / Images），请求按入站协议原样转发。
 struct APIEndpointSettings: Codable, Equatable, Hashable {
     var chat: EndpointSetting
     var responses: EndpointSetting
@@ -79,13 +83,15 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
     /// 原生 Gemini 协议配置。默认 `.disabled`：旧配置解码与历史工厂都不启用它，
     /// 需要用户显式打开（`enabled(_:baseURL:)` 会把 `.gemini` 映射进来）。
     var gemini: EndpointSetting
+    var images: EndpointSetting
 
     init(chat: EndpointSetting, responses: EndpointSetting, messages: EndpointSetting,
-         gemini: EndpointSetting = .disabled) {
+         gemini: EndpointSetting = .disabled, images: EndpointSetting = .disabled) {
         self.chat = chat
         self.responses = responses
         self.messages = messages
         self.gemini = gemini
+        self.images = images
     }
 
     init(from decoder: Decoder) throws {
@@ -94,6 +100,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
         responses = try c.decodeIfPresent(EndpointSetting.self, forKey: .responses) ?? .disabled
         messages = try c.decodeIfPresent(EndpointSetting.self, forKey: .messages) ?? .disabled
         gemini = try c.decodeIfPresent(EndpointSetting.self, forKey: .gemini) ?? .disabled
+        images = try c.decodeIfPresent(EndpointSetting.self, forKey: .images) ?? .disabled
         // 旧版 responsesTransport 已退役：未知键被忽略，不产生任何效果，编码也不再输出。
     }
 
@@ -104,6 +111,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
             case .responses: return responses
             case .messages: return messages
             case .gemini: return gemini
+            case .images: return images
             }
         }
         set {
@@ -112,6 +120,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
             case .responses: responses = newValue
             case .messages: messages = newValue
             case .gemini: gemini = newValue
+            case .images: images = newValue
             }
         }
     }
@@ -120,7 +129,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
         EndpointKind.allCases.filter { self[$0].enabled }
     }
 
-    /// 历史工厂：与旧配置语义一致，只启用原始三种协议，绝不含糊地打开 Gemini。
+    /// 历史工厂与旧配置保持一致，仅启用原始三种协议。
     static func all(baseURL: String) -> APIEndpointSettings {
         APIEndpointSettings(
             chat: EndpointSetting(enabled: true, baseURL: baseURL),
@@ -129,13 +138,14 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
         )
     }
 
-    /// 只启用 `kinds` 中的协议（Gemini 需显式包含在 `kinds` 中才会打开）。
+    /// Gemini、Images 等可选协议仅在 `kinds` 显式包含时启用。
     static func enabled(_ kinds: Set<EndpointKind>, baseURL: String) -> APIEndpointSettings {
         APIEndpointSettings(
             chat: EndpointSetting(enabled: kinds.contains(.chat), baseURL: kinds.contains(.chat) ? baseURL : ""),
             responses: EndpointSetting(enabled: kinds.contains(.responses), baseURL: kinds.contains(.responses) ? baseURL : ""),
             messages: EndpointSetting(enabled: kinds.contains(.messages), baseURL: kinds.contains(.messages) ? baseURL : ""),
-            gemini: EndpointSetting(enabled: kinds.contains(.gemini), baseURL: kinds.contains(.gemini) ? baseURL : "")
+            gemini: EndpointSetting(enabled: kinds.contains(.gemini), baseURL: kinds.contains(.gemini) ? baseURL : ""),
+            images: EndpointSetting(enabled: kinds.contains(.images), baseURL: kinds.contains(.images) ? baseURL : "")
         )
     }
 }
@@ -220,8 +230,7 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
         try c.encodeIfPresent(homepage, forKey: .homepage)
     }
 
-    /// 旧配置不含 gemini 字段；字段内只有原始三种协议，迁移时也绝不推断出 Gemini。
-    /// `allCases` 如今含 `.gemini`，故此处显式列出历史三种，避免旧配置被静默启用 Gemini。
+    /// 迁移时只推断历史三种协议，避免静默启用 Gemini、Images。
     static let legacyMigrationKinds: Set<EndpointKind> = [.chat, .responses, .messages]
 
     private static func inferLegacyEndpoints(baseURL: String) -> Set<EndpointKind> {
@@ -265,8 +274,7 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
                 return addingLegacyVersionPrefix(to: base)
             case .messages:
                 return removingLegacyVersionSuffix(from: base)
-            case .gemini:
-                // 旧配置从不包含 Gemini；仅为穷尽 switch。
+            case .gemini, .images:
                 return base
             }
         }
@@ -278,8 +286,7 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
             return "https://open.bigmodel.cn/api/v1"
         case .messages:
             return "https://open.bigmodel.cn/api/anthropic"
-        case .gemini:
-            // 旧配置从不包含 Gemini；仅为穷尽 switch，保持 Base URL 原样。
+        case .gemini, .images:
             return base
         }
     }
@@ -1804,6 +1811,10 @@ final class ConfigStore: ObservableObject {
             let baseURL = normalizeBaseURL(setting.baseURL)
             if baseURL.isEmpty { return "\(kind.displayName) 已启用，请填写 Base URL" }
             if !isValidHTTPURL(baseURL) { return "\(kind.displayName) 的 Base URL 必须是有效的 http/https 地址" }
+            if kind == .images, let path = URL(string: baseURL)?.path.lowercased(),
+               ["/images", "/images/generations", "/images/edits", "/images/variations"].contains(where: { path.hasSuffix($0) }) {
+                return "Images 的 Base URL 请填写接口前缀（如 https://api.openai.com/v1），不含 /images 及操作路径"
+            }
         }
         return enabled == 0 ? "至少启用一种接口协议" : nil
     }

@@ -37,6 +37,8 @@ final class ProviderDraft: ObservableObject {
 
 struct ProviderEditSheet: View {
     @ObservedObject var store: ConfigStore
+    @ObservedObject private var session = CoreSession.shared
+    private var supportsImages: Bool { store.coreSync == nil || session.health?.supportsImages == true }
     let group: RemoteGroup
     let onSaved: (String) -> Void
     @StateObject private var draft: ProviderDraft
@@ -95,6 +97,7 @@ struct ProviderEditSheet: View {
     private var validation: String? {
         if draft.name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return "供应商名称不能为空" }
         if isConnectorManaged { return nil }
+        if draft.endpoints.images.enabled && !supportsImages { return EndpointSettingsEditorLogic.imagesUnavailable }
         if let error = ProviderHomepageInput(draft.homepage).errorMessage { return error }
         if let error = ConfigStore.validateEndpoints(ConfigStore.normalizedEndpoints(draft.endpoints)) { return error }
         if draft.changeHeaders && headersValue == nil { return "请求头须为 JSON 对象，名称和值均为字符串" }
@@ -197,7 +200,7 @@ struct ProviderEditSheet: View {
     @ViewBuilder
     private var endpointsSection: some View {
         Section {
-            EndpointSettingsEditor(settings: $draft.endpoints)
+            EndpointSettingsEditor(settings: $draft.endpoints, supportsImages: supportsImages)
         } header: {
             Text("接口协议")
         } footer: {

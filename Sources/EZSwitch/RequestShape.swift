@@ -8,6 +8,9 @@ struct RequestShape: Codable, Equatable, Sendable {
     var messageCount: Int? = nil
     /// 历史里出现的推理块个数；请求体无法解析时为 nil。
     var reasoningBlocks: Int? = nil
+    /// 只记录图片操作和最终张数，不保存提示词、URL 或图片内容。
+    var imageOperation: String? = nil
+    var imageCount: Int? = nil
 
     /// Gemini 请求体超过该字节数就不再解析（多为内联图片），只记录字节数。
     static let geminiParseLimit = 2 * 1024 * 1024
@@ -16,6 +19,7 @@ struct RequestShape: Codable, Equatable, Sendable {
         // 请求体解析失败时只保留字节数，计数未知（不猜 0）。
         guard let parsed else { return RequestShape(bodyBytes: bodyBytes) }
         switch endpoint {
+        case .images: return RequestShape(bodyBytes: bodyBytes)
         case .chat:
             let messages = parsed["messages"] as? [Any]
             return RequestShape(bodyBytes: bodyBytes,

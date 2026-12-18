@@ -39,6 +39,9 @@ struct UsageRecord: Codable, Identifiable, Sendable {
 
     /// 入站请求形状（字节数/消息条数/推理块数）。旧记录与历史解码没有该字段，保持 nil。
     var request: RequestShape? = nil
+
+    /// nil 表示普通请求或旧数据，0 表示图像尝试没有返回成图。只存张数。
+    var imageCount: Int? = nil
 }
 
 enum UsageGrouping: String, CaseIterable, Identifiable, Codable, Sendable {
@@ -88,6 +91,16 @@ struct UsageGroupRow: Identifiable, Codable, Equatable, Sendable {
     var title: String
     var subtitle: String
     var totals: UsageTotals
+    var images: ImageUsage? = nil
+}
+
+/// 当前时间范围内的图像用量，已包含在全局请求和 Token 总量中。
+struct ImageUsage: Codable, Equatable, Sendable {
+    var requests: Int
+    var attempts: Int
+    var failures: Int
+    var count: Int
+    var meanDurationMS: Double?
 }
 
 struct UsageSnapshot: Codable, Equatable, Sendable {
@@ -96,4 +109,5 @@ struct UsageSnapshot: Codable, Equatable, Sendable {
     /// 本地日历小时分桶；仅在 `snapshot(includeHourly: true)` 时填充。
     var hours: [UsageDay] = []
     var groups: [UsageGroupRow] = []
+    var images: ImageUsage? = nil
 }

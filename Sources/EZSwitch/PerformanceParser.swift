@@ -13,7 +13,7 @@ enum PerformanceSource: Sendable, Equatable {
     init(endpoint: EndpointKind) {
         switch endpoint {
         case .chat: self = .chat
-        case .responses: self = .responses
+        case .responses, .images: self = .responses
         case .messages: self = .messages
         case .gemini: self = .gemini
         }

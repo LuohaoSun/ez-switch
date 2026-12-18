@@ -3,7 +3,7 @@ import Foundation
 /// 供应商预设（纯数据）：新建供应商时可一键带入的连接配置，不含密钥。
 ///
 /// Base URL 是完整前缀，路由器直接拼接协议相对路径（见 `Forwarder.upstreamURL`）：
-/// chat `/chat/completions`、responses `/responses`、messages `/v1/messages`。
+/// chat `/chat/completions`、responses `/responses`、messages `/v1/messages`、images `/images/{操作}`。
 /// 因此 messages 的 Base URL 不能以 `/v1` 结尾，否则会拼出 `/v1/v1/messages`。
 /// 原生 Gemini 的 Base URL 到 `/v1beta` 为止，路由器再追加 `/models/{model}:generateContent`。
 struct ProviderPreset: Identifiable {
@@ -82,7 +82,8 @@ struct ProviderPreset: Identifiable {
             name: "OpenAI",
             iconName: "openai",
             endpoints: make(chat: "https://api.openai.com/v1",
-                            responses: "https://api.openai.com/v1"),
+                            responses: "https://api.openai.com/v1",
+                            images: "https://api.openai.com/v1"),
             extraHeaders: [:],
             aliases: ["gpt", "chatgpt"],
             homepage: "https://openai.com"
@@ -194,9 +195,9 @@ struct ProviderPreset: Identifiable {
     private static func make(chat: String? = nil,
                              responses: String? = nil,
                              messages: String? = nil,
-                             gemini: String? = nil) -> APIEndpointSettings {
+                             gemini: String? = nil, images: String? = nil) -> APIEndpointSettings {
         APIEndpointSettings(chat: setting(chat), responses: setting(responses),
-                            messages: setting(messages), gemini: setting(gemini))
+                            messages: setting(messages), gemini: setting(gemini), images: setting(images))
     }
 
     private static func setting(_ url: String?) -> EndpointSetting {

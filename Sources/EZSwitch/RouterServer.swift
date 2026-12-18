@@ -277,6 +277,7 @@ enum RequestProcessor {
         let path = String(split[0])
         let query = split.count > 1 ? String(split[1]) : ""
         let lower = path.lowercased()
+        let imageEndpoint = ImageEndpoint.parse(path: path)
 
         // 0. 原生 Gemini 本地路由：严格按路径识别（/v1beta/models… 及显式
         //    /v1/models/{id}:{op}）。绝不按 x-goog-api-key 请求头猜协议，
@@ -315,7 +316,15 @@ enum RequestProcessor {
             }
 
             // 2. 路径判定（纯反向代理：入站路径决定上游路径，不预检上游是否支持）
-            if lower.hasSuffix("/chat/completions") {
+            if imageEndpoint != nil {
+                guard head.method == .POST, head.headers["content-type"].count <= 1,
+                      !head.headers.contains(name: "content-encoding") else {
+                    await writeJSON(channel: channel, status: head.method == .POST ? 415 : 405,
+                                    object: ["error": ["message": "Images requires an uncompressed POST request"]])
+                    return
+                }
+                endpoint = .images
+            } else if lower.hasSuffix("/chat/completions") {
                 endpoint = .chat
             } else if lower.hasSuffix("/responses") {
                 endpoint = .responses
@@ -337,13 +346,20 @@ enum RequestProcessor {
         // 但两种协议都尽量解析 body 以统计请求形状。Gemini 超限（多为内联图片）只记字节数。
         let bodyData = body.getBytes(at: body.readerIndex, length: body.readableBytes).map { Data($0) } ?? Data()
         var parsedBody: [String: Any]?
-        if !isGemini || bodyData.count <= RequestShape.geminiParseLimit {
+        if let imageEndpoint, endpoint == .images {
+            do { requested = try imageEndpoint.model(in: bodyData, contentType: head.headers.first(name: "content-type")) }
+            catch {
+                await writeJSON(channel: channel, status: 400, object: ["error": ["message": error.localizedDescription]])
+                return
+            }
+        } else if !isGemini || bodyData.count <= RequestShape.geminiParseLimit {
             parsedBody = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
         }
-        if !isGemini {
+        if !isGemini && endpoint != .images {
             requested = parsedBody?["model"] as? String
         }
-        let shape = RequestShape.inspect(endpoint: endpoint, parsed: parsedBody, bodyBytes: bodyData.count)
+        var shape = RequestShape.inspect(endpoint: endpoint, parsed: parsedBody, bodyBytes: bodyData.count)
+        if let imageEndpoint { shape.imageOperation = imageEndpoint.isEdit ? "图片编辑" : "图片生成" }
 
         // 请求开始时的权威代次快照：完成成功时若代次已变（手动选择或更晚的一次成功），
         // 迟到的完成不得覆盖新的首选。
@@ -384,6 +400,13 @@ enum RequestProcessor {
 
         let fake = route.fake
         let compatible = route.candidates
+        // Gemini 大型内联图片请求跳过完整解析。模型名和请求中的输出模态用于提前识别，响应另核对实际张数。
+        if isGemini && account && (ImageOutputCounter.isGeminiImageRequest(parsedBody)
+            || compatible.contains(where: { $0.remote.model.localizedCaseInsensitiveContains("image") })
+            || (parsedBody == nil && bodyData.range(of: Data("\"IMAGE\"".utf8)) != nil)) {
+            shape.imageOperation = "Gemini 图像"
+        }
+        let isImage = shape.imageOperation != nil
         guard !compatible.isEmpty else {
             // 未绑定任何远端，或候选都不支持该入站协议。
             let unbound = fake.orderedRemoteIDs.isEmpty
@@ -475,8 +498,10 @@ enum RequestProcessor {
                 // 除成功外的任何状态码都换下一个候选；要不要冷却由 `FallbackPolicy` 分叉：
                 // 请求侧错误（400/409/413/415/422…）只跳过这一次，不把这个远端记恨六十秒。
                 let disposition = FallbackPolicy.disposition(forStatus: status)
-                if index < compatible.count - 1, disposition != .none {
-                    let body = await FallbackDiagnostics.readErrorBody(upstream)
+                // 出图可能已经计费。仅在明确拒绝时换候选，不重试超时、断流或服务端不确定的失败。
+                if index < compatible.count - 1, disposition != .none,
+                   !isImage || [401, 403, 404, 429].contains(status) {
+                    let body = isImage ? Data() : await FallbackDiagnostics.readErrorBody(upstream)
                     let reason = FallbackDiagnostics.summary(response: upstream.response, body: body, remote: remote)
                     Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) attempt=\(attempt)/\(compatible.count) failed=\(remote.name) reason=\(reason) disposition=\(disposition) → next=\(compatible[index + 1].remote.name)")
                     // countTokens：复用回退但绝不记账 / 冷却，也不发通知。
@@ -533,7 +558,7 @@ enum RequestProcessor {
                 }
                 let nsError = error as NSError
                 let reason = FallbackDiagnostics.clean("\(nsError.domain)(\(nsError.code)): \(error)", remote: remote)
-                let next = index + 1 < compatible.count ? "next=\(compatible[index + 1].remote.name)" : "候选耗尽"
+                let next = isImage ? "图像请求不重试" : (index + 1 < compatible.count ? "next=\(compatible[index + 1].remote.name)" : "候选耗尽")
                 Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) attempt=\(attempt)/\(compatible.count) failed=\(remote.name) reason=\(reason) → \(next)")
                 // countTokens：继续尝试下一个候选，但不冷却 / 不记账 / 不通知。
                 if account {
@@ -546,15 +571,16 @@ enum RequestProcessor {
                                   attempt: attempt, status: nil, outcome: "networkError",
                                   started: attemptStarted, tokens: nil, performance: nil, shape: shape)
                     // 仅当确实还有下一个候选要开始时，才留下回退事件。
-                    if index + 1 < compatible.count {
+                    if !isImage && index + 1 < compatible.count {
                         pendingFallback = (from: remote.routeLabel,
                                            reason: .connectionFailure)
                     }
                 }
                 // 只存域+码，不存 error 描述（可能含 URL/query）。
                 activity.finishAttempt(attempt: attempt, outcome: .networkError, statusCode: nil,
-                                       reason: "\(nsError.domain)(\(nsError.code))",
-                                       tokens: UsageTokens(), performance: nil)
+                                        reason: "\(nsError.domain)(\(nsError.code))",
+                                        tokens: UsageTokens(), performance: nil)
+                if isImage { break }
             }
         }
         guard let (remote, upstream) = selected else {
@@ -587,6 +613,8 @@ enum RequestProcessor {
         let isSSE = (upstream.response.value(forHTTPHeaderField: "content-type") ?? "")
             .lowercased().contains("text/event-stream")
         let isSuccess = (200..<300).contains(upstream.response.statusCode)
+        var imageCounter = isSuccess && account && (endpoint == .images || isGemini)
+            ? ImageOutputCounter(gemini: isGemini, streaming: isSSE) : nil
         let reorderer: SSEReorderer? = (endpoint == .responses && isSuccess && isSSE) ? SSEReorderer() : nil
 
         func write(_ chunk: ByteBuffer) async throws -> Int {
@@ -620,13 +648,14 @@ enum RequestProcessor {
                 var iterator = upstream.body.makeAsyncIterator()
                 while let chunk = try await iterator.next() {
                     if Task.isCancelled { break }
-                    if upstreamFailed, errorBody.count < FallbackDiagnostics.bodyLimit {
+                    if upstreamFailed, !isImage, errorBody.count < FallbackDiagnostics.bodyLimit {
                         let count = min(chunk.readableBytes, FallbackDiagnostics.bodyLimit - errorBody.count)
                         if let data = chunk.getBytes(at: chunk.readerIndex, length: count) {
                             errorBody.append(contentsOf: data)
                         }
                     }
                     bytes += try await write(chunk)
+                    imageCounter?.append(Data(chunk.readableBytesView))
                     // 首个响应字节开始转发（含 SSE 心跳/role 帧；不代表首字内容）。
                     if !sawFirstResponse, bytes > 0 {
                         sawFirstResponse = true
@@ -690,12 +719,19 @@ enum RequestProcessor {
         }
         // 选中的那次尝试在“结束时”恰好记一次（含取消 / 流中途错误 / body 错误）。
         // countTokens 不记账。
+        let returned = outcome == "success" ? (imageCounter?.finish() ?? 0) : 0
+        if isImage || returned > 0 { shape.imageCount = returned }
+        let performance = shape.imageCount == nil ? upstream.performance?.performance : nil
+        // 大图可能超过文本解析器的缓存上限。优先采用去掉图像内容后的响应元数据，只记一次。
+        let projected = imageCounter?.tokens
+        let tokens = shape.imageCount != nil && (projected?.input != nil || projected?.output != nil)
+            ? projected : upstream.usage?.tokens
         if account {
             recordAttempt(recordUsage, requestID: requestID, timestamp: requestStarted,
                           fake: fake, remote: remote, endpoint: endpoint,
                           attempt: selectedAttempt, status: upstream.response.statusCode, outcome: outcome,
-                          started: selectedStarted, tokens: upstream.usage?.tokens,
-                          performance: upstream.performance?.performance, shape: shape)
+                          started: selectedStarted, tokens: tokens,
+                          performance: performance, shape: shape)
         }
         // 活动终结与是否记账无关（countTokens 也终结）。选中 attempt 的 tokens/性能此时才完整。
         let terminalReason: String?
@@ -706,8 +742,8 @@ enum RequestProcessor {
         }
         activity.complete(attempt: selectedAttempt, statusCode: upstream.response.statusCode,
                           outcome: outcome, reason: terminalReason,
-                          tokens: upstream.usage?.tokens ?? UsageTokens(),
-                          performance: upstream.performance?.performance, at: Date())
+                          tokens: tokens ?? UsageTokens(),
+                          performance: performance, at: Date(), imageCount: shape.imageCount)
     }
 
     /// 请求级客户端错误：请求体本身不被适配器接受，应在发往上游前返回 400 且不回退。
@@ -742,8 +778,9 @@ enum RequestProcessor {
                                       started: Date, tokens: UsageTokens?,
                                       performance: UsagePerformance? = nil,
                                       shape: RequestShape? = nil) {
+        let imageCount = shape?.imageCount ?? (shape?.imageOperation == nil ? nil : 0)
         if let tokens {
-            BuiltinExtensions.recordUsage(tokens, started: started, performance: performance)
+            BuiltinExtensions.recordUsage(tokens, started: started, performance: imageCount == nil ? performance : nil)
         }
         guard let recordUsage else { return }
         var record = UsageRecord(requestID: requestID,
@@ -760,7 +797,8 @@ enum RequestProcessor {
                                  durationMS: max(0, Int(Date().timeIntervalSince(started) * 1000)),
                                  tokens: tokens ?? UsageTokens())
         // 成功 / 失败 / 取消都记可观测的性能字段；统计层自行排除失败与取消。
-        record.performance = performance
+        record.performance = imageCount == nil ? performance : nil
+        record.imageCount = imageCount
         record.request = shape
         recordUsage(record)
     }
@@ -961,7 +999,7 @@ private final class ActivityTracker {
     /// 选中 attempt 的终态：先终结该 attempt，再终结请求。
     /// `outcome` 与 `UsageRecord.outcome` 同口径（success/httpError/streamError/cancelled）。
     func complete(attempt: Int, statusCode: Int?, outcome: String, reason: String?,
-                  tokens: UsageTokens, performance: UsagePerformance?, at date: Date) {
+                  tokens: UsageTokens, performance: UsagePerformance?, at date: Date, imageCount: Int? = nil) {
         guard let store, started, !finished else { return }
         let attemptOutcome: ActivityAttemptOutcome
         let status: ActivityStatus
@@ -976,7 +1014,7 @@ private final class ActivityTracker {
                             performance: performance, at: date)
         store.finish(requestID: requestID, status: status, outcome: outcome, statusCode: statusCode,
                      reason: reason, selectedAttempt: attempt, tokens: tokens,
-                     performance: performance, at: date)
+                     performance: performance, at: date, imageCount: imageCount)
         finished = true
     }
 

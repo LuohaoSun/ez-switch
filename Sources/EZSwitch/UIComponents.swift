@@ -14,6 +14,8 @@ extension RemoteModel {
 /// View-free transition logic behind `EndpointSettingsEditor`. Declared next to the
 /// view so tests exercise the exact production behavior instead of a UI mirror.
 enum EndpointSettingsEditorLogic {
+    static let imagesUnavailable = "请在「通用」中更新核心至 2.0.8 或更高版本，再启用 Images。"
+
     /// Native protocol switch. Only touches the targeted protocol.
     static func setEndpointEnabled(_ enabled: Bool, _ kind: EndpointKind, _ settings: inout APIEndpointSettings) {
         settings[kind].enabled = enabled
@@ -23,33 +25,42 @@ enum EndpointSettingsEditorLogic {
     /// router appends `/models/{model}:generateContent`.
     static func exampleBaseURL(for kind: EndpointKind) -> String {
         switch kind {
-        case .chat, .responses: return "https://api.example.com/v1"
+        case .chat, .responses, .images: return "https://api.example.com/v1"
         case .messages: return "https://api.example.com"
         case .gemini: return "https://generativelanguage.googleapis.com/v1beta"
         }
     }
 }
 
-/// 四种协议各占一行：开关 + 协议名 + Base URL。关闭的协议保留已填地址，仅停用输入。
+/// 每种协议各占一行：开关 + 协议名 + Base URL。关闭的协议保留已填地址，仅停用输入。
 /// 放在 `Form` 的 `Section` 里使用，每个协议是一行表单行。
 struct EndpointSettingsEditor: View {
     @Binding var settings: APIEndpointSettings
+    var supportsImages: Bool = true
 
     var body: some View {
         ForEach(EndpointKind.allCases, id: \.self) { kind in
+            let unavailable = kind == .images && !supportsImages
             HStack(spacing: 10) {
                 Toggle(kind.displayName, isOn: enabledBinding(kind))
                     .labelsHidden()
                     .toggleStyle(.switch)
                     .controlSize(.small)
+                    .disabled(unavailable && !settings[kind].enabled)
                 Text(kind.displayName)
                     .lineLimit(1)
                     .foregroundStyle(settings[kind].enabled ? Color.primary : Color.secondary)
                     .frame(width: 124, alignment: .leading)
                     .accessibilityHidden(true)
-                nativeURLField(kind)
+                if unavailable {
+                    Text(EndpointSettingsEditorLogic.imagesUnavailable)
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    nativeURLField(kind)
+                }
             }
-            .help(helpText(for: kind))
+            .help(unavailable ? EndpointSettingsEditorLogic.imagesUnavailable : helpText(for: kind))
         }
     }
 
@@ -85,6 +96,8 @@ struct EndpointSettingsEditor: View {
             return "开启原生 Gemini 转发；Base URL 到 /v1beta，路由器追加 /models/{model}:generateContent。"
         case .responses:
             return "开启原生 Responses 转发；Base URL 到 /v1，路由器追加 /responses。"
+        case .images:
+            return "图像生成和编辑共用 Base URL，填到 /v1，路由器自动追加 /images/generations 或 /images/edits。"
         default:
             return "开启 \(kind.displayName) 转发；Base URL 填完整前缀，路由器只追加协议相对路径。"
         }

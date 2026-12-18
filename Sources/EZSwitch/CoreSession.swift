@@ -53,9 +53,11 @@ struct CoreHealth: Equatable, Sendable {
     var activeRequests: Int
     var port: Int?
     var supportsProviderCatalog: Bool
+    var supportsImages: Bool
 
     init(status: String = "ok", version: String, apiVersion: Int? = nil, minClientAPIVersion: Int? = nil,
-         activeRequests: Int = 0, port: Int? = nil, supportsProviderCatalog: Bool = false) {
+         activeRequests: Int = 0, port: Int? = nil, supportsProviderCatalog: Bool = false,
+         supportsImages: Bool = false) {
         self.status = status
         self.version = version
         self.apiVersion = apiVersion
@@ -63,6 +65,7 @@ struct CoreHealth: Equatable, Sendable {
         self.activeRequests = activeRequests
         self.port = port
         self.supportsProviderCatalog = supportsProviderCatalog
+        self.supportsImages = supportsImages
     }
 
     init(data: Data) throws {
@@ -80,12 +83,14 @@ struct CoreHealth: Equatable, Sendable {
                 active = CoreJSONFields.int(object, ["activity"])
             }
         }
+        let capabilities = object["capabilities"] as? [String] ?? []
         self.init(status: CoreJSONFields.string(object, ["status"]) ?? "ok",
                   version: (CoreJSONFields.string(object, CoreJSONFields.versionKeys) ?? "")
                       .trimmingCharacters(in: .whitespacesAndNewlines),
                   apiVersion: api.version, minClientAPIVersion: api.minClient,
                   activeRequests: max(0, active ?? 0), port: CoreJSONFields.int(object, ["port"]),
-                  supportsProviderCatalog: (object["capabilities"] as? [String])?.contains(ProviderCatalogAPI.capability) == true)
+                  supportsProviderCatalog: capabilities.contains(ProviderCatalogAPI.capability),
+                  supportsImages: capabilities.contains(EndpointKind.images.rawValue))
     }
 
     /// 核心明确报告了非就绪状态（缺省视为就绪）。

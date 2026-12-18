@@ -1,7 +1,7 @@
 import SwiftUI
 
 // 仅用于独立演示。生产配置和设置窗口不参与编译。
-enum EndpointKind: String { case chat, responses, messages, gemini }
+enum EndpointKind: String { case chat, responses, messages, gemini, images }
 struct WindowActivator: View { var body: some View { EmptyView() } }
 
 @main

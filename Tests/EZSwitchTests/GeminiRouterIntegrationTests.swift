@@ -142,6 +142,64 @@ struct GeminiRouterIntegrationTests {
         return spy.records
     }
 
+    @Test func imageGenerationAndEditsRouteAndCountActualOutputs() async throws {
+        let spy = RequestSpy(), usage = UsageSpy()
+        let reply = Data(#"{"data":[{"url":"https://example.test/a"},{"b64_json":"YWJj"}],"usage":{"input_tokens":31,"output_tokens":72}}"#.utf8)
+        let session = mockSession { req in
+            var copy = req
+            copy.httpBody = requestBody(req)
+            spy.store(copy)
+            return .init(chunks: [reply])
+        }
+        var remote = geminiRemote("image-upstream", baseURL: "https://example.test/v1")
+        remote.apiEndpoints = .enabled([.images], baseURL: "https://example.test/v1")
+        let fake = FakeModel(id: UUID(), fakeModelID: "art", displayName: "art", remoteID: remote.id)
+        let (server, port, _) = try await startRouter(remotes: [remote], fakes: [fake], upstream: session, usage: usage)
+        defer { withExtendedLifetime(server) {} }
+        let (data, response) = try await send(port: port, path: "/v1/images/generations?x=1",
+            body: #"{"model":"art","prompt":"sky","n":4}"#, headers: ["Content-Type":"application/json"])
+        #expect(data == reply && response.statusCode == 200)
+        let multipart = "--B\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nart\r\n--B\r\nContent-Disposition: form-data; name=\"image\"; filename=\"test.png\"\r\nContent-Type: image/png\r\n\r\nart\0\r\n--B--\r\n"
+        let (_, edit) = try await send(port: port, path: "/v1/images/edits", body: multipart,
+                                      headers: ["Content-Type":"multipart/form-data; boundary=B"])
+        #expect(edit.statusCode == 200)
+        let requests = spy.requests
+        try #require(requests.count == 2)
+        #expect(requests[0].url?.absoluteString == "https://example.test/v1/images/generations?x=1")
+        #expect(requests[0].value(forHTTPHeaderField: "Authorization") == "Bearer supplier-key")
+        #expect(requests[1].url?.path == "/v1/images/edits")
+        #expect(requests[1].value(forHTTPHeaderField: "Content-Type") == "multipart/form-data; boundary=B")
+        #expect(requests[1].httpBody == Data(multipart.replacingOccurrences(of: "\r\nart\r\n", with: "\r\nimage-upstream\r\n").utf8))
+        let records = await waitFor(usage, count: 2)
+        #expect(records.compactMap(\.imageCount) == [2, 2])
+        #expect(records.allSatisfy { $0.tokens.input == 31 && $0.tokens.output == 72 && $0.performance == nil })
+    }
+
+    @Test func geminiImageEditPreservesInputAndDoesNotRetryAmbiguousErrors() async throws {
+        let spy = RequestSpy(), usage = UsageSpy()
+        let reply = Data(#"{"candidates":[{"content":{"parts":[{"text":"ok"},{"inlineData":{"mimeType":"image/png","data":"YWJj"}}]}}],"usageMetadata":{"promptTokenCount":7,"candidatesTokenCount":20}}"#.utf8)
+        let session = mockSession { request in
+            var copy = request
+            copy.httpBody = requestBody(request)
+            spy.store(copy)
+            return spy.requests.count == 1 ? .init(chunks: [reply]) : .init(status: 503, chunks: [Data("{}".utf8)])
+        }
+        let remotes = ["one", "two"].map { geminiRemote($0, baseURL: "https://example.test/v1beta") }
+        let fake = FakeModel(id: UUID(), fakeModelID: "art", displayName: "art", remoteID: remotes[0].id, fallbackRemoteIDs: [remotes[1].id])
+        let (server, port, _) = try await startRouter(remotes: remotes, fakes: [fake], upstream: session, usage: usage)
+        defer { withExtendedLifetime(server) {} }
+        let body = #"{"contents":[{"parts":[{"inlineData":{"mimeType":"image/jpeg","data":"bWFzaw=="}},{"text":"edit"}]}],"generationConfig":{"responseModalities":["IMAGE"]}}"#
+        let path = "/v1beta/models/art:generateContent"
+        let (data, _) = try await send(port: port, path: path, body: body)
+        #expect(data == reply)
+        #expect(spy.requests.first?.httpBody == Data(body.utf8))
+        let (_, failed) = try await send(port: port, path: path, body: body)
+        #expect(failed.statusCode == 503 && spy.requests.count == 2)
+        let records = await waitFor(usage, count: 2)
+        #expect(records.compactMap(\.imageCount) == [1, 0])
+        #expect(records.first?.tokens.output == 20)
+    }
+
     // MARK: generateContent
 
     @Test func generateContentSubstitutesPathModelStripsKeyAndPreservesBodyBytes() async throws {

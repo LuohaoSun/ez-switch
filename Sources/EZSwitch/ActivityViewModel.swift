@@ -13,7 +13,7 @@ enum ActivityLimits {
 
 /// 活动页展示用的入站协议，对应后端 `ActivityRequest.endpoint`（EndpointKind.rawValue）。
 enum ActivityProtocolKind: String, Identifiable, CaseIterable {
-    case chat, responses, messages, gemini
+    case chat, responses, messages, gemini, images
 
     var id: String { rawValue }
 
@@ -23,6 +23,7 @@ enum ActivityProtocolKind: String, Identifiable, CaseIterable {
         case .responses: return "Responses"
         case .messages: return "Messages"
         case .gemini: return "Gemini"
+        case .images: return "Images"
         }
     }
 }
@@ -384,6 +385,8 @@ struct ActivityRowModel: Identifiable, Equatable {
     private var requestShapeLine: String? {
         guard let shape = requestShape else { return nil }
         var parts = ["请求 \(ActivityFormat.bytes(shape.bodyBytes))"]
+        if let operation = shape.imageOperation { parts.append(operation) }
+        if !isAttemptRow, let count = shape.imageCount { parts.append("返回 \(count) 张图片") }
         if let count = shape.messageCount { parts.append("\(count) 条消息") }
         if let blocks = shape.reasoningBlocks {
             parts.append(blocks == 0 ? "无推理块" : "\(blocks) 个推理块")

@@ -150,14 +150,14 @@ enum Forwarder {
     /// 上游 URL：供应商为当前协议配置的完整 Base URL 前缀 + 协议相对路径 + 原 query。
     /// Gemini 的路径是 `{base}/models/{model}:{operation}`（见 `GeminiEndpoint`），
     /// 不存在静态后缀，故这里直接返回 nil，由 `buildRequest` 的 Gemini 分支处理。
-    static func upstreamURL(remote: RemoteModel, endpoint: EndpointKind, query: String) -> URL? {
+    static func upstreamURL(remote: RemoteModel, endpoint: EndpointKind, query: String, image: ImageEndpoint? = nil) -> URL? {
         guard endpoint != .gemini else { return nil }
         let setting = remote.apiEndpoints[endpoint]
         guard setting.enabled else { return nil }
         var base = setting.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty else { return nil }
         while base.hasSuffix("/") { base.removeLast() }
-        var s = base + endpoint.upstreamPath
+        var s = base + (image?.suffix ?? endpoint.upstreamPath)
         if !query.isEmpty { s += "?" + query }
         return URL(string: s)
     }
@@ -224,13 +224,16 @@ enum Forwarder {
         guard !remote.apiEndpoints[endpoint].baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ForwarderError.missingEndpointBaseURL(endpoint)
         }
-        guard let url = upstreamURL(remote: remote, endpoint: endpoint, query: query) else {
+        let image = endpoint == .images ? ImageEndpoint.parse(path: String(clientHead.uri.prefix { $0 != "?" })) : nil
+        if endpoint == .images && image == nil { throw ImageEndpoint.ParseError.malformed }
+        guard let url = upstreamURL(remote: remote, endpoint: endpoint, query: query, image: image) else {
             throw ForwarderError.badResponse
         }
         var req = URLRequest(url: url)
         req.httpMethod = clientHead.method.rawValue
         // 关键：把 fake model id 换成远端真实 model id，其余字段原样保留
-        var upstreamBody = rewriteModel(body, to: remote.model)
+        var upstreamBody = try image?.rewrite(body, contentType: clientHead.headers.first(name: "content-type"),
+                                              model: remote.model) ?? rewriteModel(body, to: remote.model)
         // 流式 Chat：请求上游在最后一个 chunk 附带 usage（不改响应，只改这一处请求字段）
         if endpoint == .chat {
             upstreamBody = enablingStreamUsage(upstreamBody)
@@ -240,7 +243,7 @@ enum Forwarder {
         applyForwardedHeaders(&req, from: clientHead)
 
         switch endpoint {
-        case .chat, .responses:
+        case .chat, .responses, .images:
             req.setValue("Bearer \(remote.apiKey)", forHTTPHeaderField: "authorization")
         case .messages:
             req.setValue(remote.apiKey, forHTTPHeaderField: "x-api-key")
@@ -261,6 +264,10 @@ enum Forwarder {
 
         for (k, v) in remote.extraHeaders {
             req.setValue(v, forHTTPHeaderField: k)
+        }
+        if image != nil {
+            req.setValue(clientHead.headers.first(name: "content-type") ?? "application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(nil, forHTTPHeaderField: "Content-Length")
         }
         return req
     }

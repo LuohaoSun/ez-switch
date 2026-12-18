@@ -12,7 +12,7 @@ enum UsageSource: Sendable, Equatable {
     init(endpoint: EndpointKind) {
         switch endpoint {
         case .chat: self = .chat
-        case .responses: self = .responses
+        case .responses, .images: self = .responses
         case .messages: self = .messages
         case .gemini: self = .gemini
         }
@@ -237,7 +237,7 @@ struct UsageParser {
         }
     }
 
-    private mutating func apply(_ object: [String: Any]) {
+    mutating func apply(_ object: [String: Any]) {
         switch source {
         case .chat:
             if let usage = object["usage"] as? [String: Any] { applyOpenAI(usage, responses: false) }
