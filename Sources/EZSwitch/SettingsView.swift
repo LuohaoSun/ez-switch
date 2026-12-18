@@ -129,14 +129,6 @@ struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        layout.task {
-            // 兜底启动（幂等）；正式启动胶水由 RouterApp 负责，无 UI 也能连。
-            ExtensionRuntime.shared.start(in: store)
-        }
-    }
-
-    /// 将原生分栏与扩展启动分开，离屏布局检查不启动后台服务。
-    var layout: some View {
         Group {
             if #available(macOS 14.0, *) {
                 NativeSettingsSplit(isSidebarVisible: $nav.sidebarVisible,

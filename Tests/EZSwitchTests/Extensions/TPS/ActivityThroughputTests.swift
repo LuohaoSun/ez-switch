@@ -177,6 +177,23 @@ struct ActivityThroughputTests {
         #expect(settings.extensionValue(for: "tps") == .string("unknown"))
     }
 
+    @MainActor @Test func firstMenuImageDoesNotDependOnButtonLayoutOrCoreData() throws {
+        _ = NSApplication.shared
+        let button = NSButton(frame: .zero)
+        TPSExtension.applyIndicator(concurrent: 0, output: "—", to: button)
+        let initial = try #require(button.image)
+        #expect(initial.isTemplate)
+        #expect(initial.size == NSSize(width: 42, height: 22))
+        #expect(button.imagePosition == .imageOnly)
+        button.frame.size = NSSize(width: 54, height: 24)
+        TPSExtension.applyIndicator(concurrent: 0, output: "—", to: button)
+        #expect(button.image === initial)
+        TPSExtension.applyIndicator(concurrent: 2, output: "8.3k", to: button)
+        #expect(button.image !== initial)
+        #expect(button.image?.size == initial.size)
+        #expect(button.toolTip?.contains("8.3k TPM") == true)
+    }
+
     @MainActor @Test func menuIndicatorKeepsStableSizeAndContrast() {
         let idle = TPSExtension.indicator(concurrent: 0, output: "0")
         let busy = TPSExtension.indicator(concurrent: 1000, output: "99.9M")

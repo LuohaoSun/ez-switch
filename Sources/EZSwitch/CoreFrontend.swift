@@ -13,7 +13,6 @@ extension ConfigStore: CoreConfigMirroring {
     static func start() {
         let store = ConfigStore.shared
         let session = CoreSession.shared
-        ExtensionRuntime.shared.start(in: store)
         _ = session.addObserver { event in
             switch event {
             case .connected:

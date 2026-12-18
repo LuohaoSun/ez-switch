@@ -84,6 +84,8 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if #available(macOS 15, *) { mainStatus.start(store: .shared) }
+        // 菜单栏扩展只在 AppKit 完成启动后注册，与设置窗口和 Core 连接无关。
+        ExtensionRuntime.shared.start(in: .shared)
         UpdateChecker.shared.startAutomaticChecks()
         AutoFallbackNotificationService.shared.activate()
         if !CorePreferences.shared.hasChosenMode || AppLaunchContext.shouldShowPanel(for: NSAppleEventManager.shared().currentAppleEvent) {

@@ -19,7 +19,7 @@ final class ExtensionRuntime: ObservableObject {
     private weak var startedStore: ConfigStore?
 
     func start(in store: ConfigStore) {
-        // 应用和设置页都可能触发启动，重复打开设置不应重建已有的扩展服务。
+        // 同一配置实例只注册一次前端扩展。
         guard startedStore !== store else { return }
         startedStore = store
         BuiltinExtensions.startFrontend(in: store)

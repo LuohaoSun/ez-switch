@@ -8,7 +8,7 @@ struct SettingsLayoutTests {
     private struct Host: View {
         let store: ConfigStore
         @ObservedObject var nav: SettingsNav
-        var body: some View { SettingsView(store: store, nav: nav).layout }
+        var body: some View { SettingsView(store: store, nav: nav) }
     }
 
     @Test func nativeTitleFollowsSidebar() async throws {

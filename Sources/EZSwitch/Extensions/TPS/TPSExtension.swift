@@ -177,17 +177,16 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         self.mirror = mirror
         usage = MenuUsageSummary(store: store)
         usage?.invalidate()
-        let item = NSStatusBar.system.statusItem(withLength: TPSIndicatorLayout.size.width + 1)
+        // 让 AppKit 按固定尺寸的模板图和系统留白计算按钮宽度。
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.autosaveName = "EZSwitch.Throughput"
         if let button = item.button {
             button.target = self
             button.action = #selector(toggle(_:))
             button.sendAction(on: .leftMouseDown)
-            // 直接在按钮内布局，避免系统为 imageOnly 模式追加左右留白。
-            let label = TPSLabel(frame: button.bounds)
-            label.autoresizingMask = [.width, .height]
-            button.addSubview(label)
+        } else {
+            NSLog("EZ Switch: Token 监控菜单项创建时没有可用的状态栏按钮")
         }
         popover.behavior = .transient
         popover.animates = false
@@ -199,10 +198,14 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     private func refreshLabel() {
         guard let mirror, let button = item?.button else { return }
         let output = mirror.rolling.map { TPSFormat.compact($0.output) } ?? "—"
-        let label = "进行中 \(mirror.concurrent) 个请求\n近 60 秒输出约 \(output) TPM"
+        Self.applyIndicator(concurrent: mirror.concurrent, output: output, to: button)
+    }
+
+    static func applyIndicator(concurrent: Int, output: String, to button: NSButton) {
+        let label = "进行中 \(concurrent) 个请求\n近 60 秒输出约 \(output) TPM"
         guard button.toolTip != label else { return }
-        let view = button.subviews.compactMap { $0 as? TPSLabel }.first
-        view?.image = Self.indicator(concurrent: mirror.concurrent, output: output)
+        button.imagePosition = .imageOnly
+        button.image = indicator(concurrent: concurrent, output: output)
         button.toolTip = label
         button.setAccessibilityLabel(label)
     }
@@ -291,10 +294,6 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         closedAt = ProcessInfo.processInfo.systemUptime
         popover.contentViewController = nil
     }
-}
-
-private final class TPSLabel: NSImageView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
 }
 
 private struct TPSPane: View {
