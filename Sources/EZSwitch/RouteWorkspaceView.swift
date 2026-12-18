@@ -30,6 +30,7 @@ private struct ProviderHeaderActions<Content: View>: View {
 
 private enum WorkspaceSheet: Identifiable {
     case newProvider
+    case copyProvider(String)
     case provider(String)
     case newModel(UUID)
     case route(UUID?)
@@ -38,6 +39,7 @@ private enum WorkspaceSheet: Identifiable {
     var id: String {
         switch self {
         case .newProvider: return "new-provider"
+        case .copyProvider(let name): return "copy-provider-\(name)"
         case .provider(let name): return "provider-\(name)"
         case .newModel(let id): return "new-model-\(id)"
         case .route(let id): return "route-\(id?.uuidString ?? "new")"
@@ -169,6 +171,8 @@ struct RouteWorkspaceView: View {
             switch target {
             case .newProvider:
                 NewProviderSheet(store: store)
+            case .copyProvider(let name):
+                ProviderCopySheet(store: store, source: name)
             case .provider(let name):
                 if let group = store.groupedRemotes().first(where: { $0.provider == name }) {
                     ProviderEditSheet(store: store, group: group)
@@ -294,7 +298,7 @@ struct RouteWorkspaceView: View {
                                 guard !searching else { return }
                                 if collapsed { ui.collapsedProviderGroups.remove(section.collapseKey) }
                                 else { ui.collapsedProviderGroups.insert(section.collapseKey) }
-                            })
+                            }, acceptsCards: !searching)
                         }
                         if !collapsed, !section.items.isEmpty {
                             if compact {
@@ -399,9 +403,8 @@ struct RouteWorkspaceView: View {
     private func supplierHeader(_ group: RemoteGroup, icons: ProviderIconCatalog, expanded: Bool,
                                 pendingCredentials: Int, showActions: Bool) -> some View {
         CollapsibleCardHeader(
-            dragID: group.id,
-            // 供应商按名称排序，不再提供拖动排序；模型行拖到右侧路由、供应商内排序不受影响。
-            dragEnabled: false,
+            dragID: .provider(group.id),
+            dragEnabled: !searching && !store.groups(.provider).isEmpty,
             isExpanded: expanded,
             toggle: {
                 guard !searching else { return }
@@ -410,7 +413,7 @@ struct RouteWorkspaceView: View {
             },
             accessibilityLabel: "供应商 \(group.provider)，\(group.modelRemotes.count) 个模型"
                 + (pendingCredentials > 0 ? "，\(pendingCredentials) 个待配置凭据" : ""),
-            help: "展开或收起"
+            help: !searching && !store.groups(.provider).isEmpty ? "展开或收起，拖动卡片标题到分组标题可移动分组" : "展开或收起"
         ) {
             // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
             HStack(spacing: compact ? 6 : 10) {
@@ -513,6 +516,11 @@ struct RouteWorkspaceView: View {
             if let first = group.remotes.first { ui.sheet = .newModel(first.id) }
         }
         Button("编辑供应商…") { ui.sheet = .provider(group.provider) }
+        if group.remotes.allSatisfy({ $0.source.isAPI }) {
+            Button { ui.sheet = .copyProvider(group.provider) } label: {
+                Label("复制供应商…", systemImage: "doc.on.doc")
+            }.disabled(!store.isEditable)
+        }
         Divider()
         let favorite = ui.favorites.contains(group.provider)
         Button {
@@ -575,7 +583,13 @@ struct RouteWorkspaceView: View {
             } else {
                 NativeReorderableCards(sections: sections, spacing: 12, enabled: !searchingRoutes,
                                         collapsed: { !groups.isEmpty && !searchingRoutes && ui.collapsedRouteGroups.contains($0.collapseKey) },
-                                        move: { store.moveFakes(sources: $0, before: $1) }) { section in
+                                        move: { ids, groupID, anchor in
+                    if groups.isEmpty { store.moveFakes(sources: ids, before: anchor) }
+                    else {
+                        do { try store.dropRoutes(ids, in: groupID, before: anchor) }
+                        catch { store.configSaveError = error.localizedDescription }
+                    }
+                }) { section in
                     if !groups.isEmpty {
                         let collapsed = !searchingRoutes && ui.collapsedRouteGroups.contains(section.collapseKey)
                         OrganizationHeader(store: store, kind: .route, group: section.group,
@@ -583,7 +597,7 @@ struct RouteWorkspaceView: View {
                             guard !searchingRoutes else { return }
                             if collapsed { ui.collapsedRouteGroups.remove(section.collapseKey) }
                             else { ui.collapsedRouteGroups.insert(section.collapseKey) }
-                        })
+                        }, acceptsCards: !searchingRoutes)
                     }
                 } row: { [targets] fake in
                     routeCard(fake, activeID: targets[fake.id], modelsByID: modelsByID, icons: icons)
@@ -606,7 +620,7 @@ struct RouteWorkspaceView: View {
         let expanded = searchingRoutes || !ui.collapsedRoutes.contains(fake.id)
         return VStack(alignment: .leading, spacing: 0) {
             CollapsibleCardHeader(
-                dragID: fake.id,
+                dragID: .route(fake.id),
                 dragEnabled: !searchingRoutes,
                 isExpanded: expanded,
                 toggle: {
@@ -615,7 +629,7 @@ struct RouteWorkspaceView: View {
                     else { ui.collapsedRoutes.remove(fake.id) }
                 },
                 accessibilityLabel: "路由 \(fake.fakeModelID)",
-                help: "展开或收起；拖动标题调整路由顺序"
+                help: "展开或收起，拖动卡片标题调整顺序或移至其他分组"
             ) {
                 Text(fake.fakeModelID)
                     .font(.system(.subheadline, design: .monospaced).weight(.semibold))

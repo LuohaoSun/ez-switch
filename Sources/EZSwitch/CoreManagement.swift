@@ -4,7 +4,7 @@ import Combine
 /// Core owns all durable application state. HTTP commands execute on the same actor as the CLI and file watcher.
 @MainActor final class CoreManagement {
     // 安装目录按版本隔离。发布包含核心变更的构建时递增，保留旧版本用于回滚。
-    static let version = "2.0.4"
+    static let version = "2.0.5"
     let store: ConfigStore
     let auth: CoreAuthService
     private let shutdown: () -> Void
@@ -81,6 +81,9 @@ import Combine
                     "status":"ok", "version":Self.version, "apiVersion":1, "minApiVersion":1,
                     "pid":getpid(), "port":store.runningPort ?? 0, "activeRequests":ActivityStore.shared.activeCount
                 ]))
+            case ("POST", ProviderCopy.path):
+                let copy = try JSONDecoder().decode(ProviderCopy.self, from: req.body)
+                return response(200, try JSONEncoder().encode(copy.apply(in: store)))
             case ("POST", "/api/v1/provider-icon"):
                 guard let id = try? JSONDecoder().decode(UUID.self, from: req.body),
                       let model = store.config.remotes.first(where: { $0.id == id }) else { return response(404) }

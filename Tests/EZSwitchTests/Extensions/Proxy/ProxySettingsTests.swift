@@ -54,6 +54,17 @@ private func makeStore(name: String = "proxy-settings", remotes: [RemoteModel] =
 @MainActor
 @Suite("Outbound proxy settings")
 struct ProxySettingsTests {
+    @Test func duplicateEmptyProviderKeepsProxySelectionIndependent() throws {
+        let (store, directory) = try makeStore(remotes: [nativeRemote("Node", "")], registry: proxyRegistry())
+        defer { withExtendedLifetime(directory) {} }
+        #expect(store.setOutboundProxyProvider("Node", selected: true) == nil)
+        _ = try ProviderCopy(source: "Node", name: "Copy", baseRevision: store.coreRevision).apply(in: store)
+        #expect(store.config.remotes.last?.isProviderShell == true)
+        #expect(store.config.extensions.outboundProxy.providerNames == ["Node", "Copy"])
+        #expect(store.setOutboundProxyProvider("Copy", selected: false) == nil)
+        #expect(store.config.extensions.outboundProxy.providerNames == ["Node"])
+    }
+
     @Test func checklistUsesNaturalIDsWithoutReorderingConfiguration() throws {
         let registry = ExtensionRegistry(connectors: ["10", "2"].map { suffix in
             let source = RemoteSource(rawValue: "fixture\(suffix)")

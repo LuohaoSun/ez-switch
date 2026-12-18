@@ -2104,20 +2104,28 @@ final class ConfigStore: ObservableObject {
 
     // MARK: 供应商与路由分组
 
-    /// 展示分组不改变路由快照。前端异步写入失败由 CoreConfigSync 统一回滚。
-    func saveOrganization(_ settings: ExtensionSettings) throws {
+    /// 跨组拖放可同时改变路由顺序，两项只提交一次。前端异步失败由 CoreConfigSync 统一回滚。
+    func saveOrganization(_ settings: ExtensionSettings, routes: [FakeModel]? = nil) throws {
         if let reason = coreEditRefusal { throw CoreConfigError.invalid(reason) }
         guard !writeBlocked else { throw CoreConfigError.writeBlocked }
-        guard settings != config.extensions else { return }
-        let old = config.extensions
-        config.extensions = settings
+        let old = config
+        var next = old
+        next.extensions = settings
+        if let routes { next.fakes = routes }
+        guard next != old else { return }
+        config = next
+        if routes != nil { router.update(next) }
+        func restore() {
+            config = old
+            if routes != nil { router.update(old) }
+        }
         switch save() {
         case .saved, .submitted: break
         case .blocked:
-            config.extensions = old
+            restore()
             throw CoreConfigError.writeBlocked
         case .failed(let reason):
-            if coreSync == nil { config.extensions = old }
+            if coreSync == nil { restore() }
             throw CoreConfigError.saveFailed(reason)
         }
     }

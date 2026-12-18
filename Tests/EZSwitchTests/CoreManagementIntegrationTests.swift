@@ -477,6 +477,51 @@ enum CoreMgmtEventsProofFault: String, CaseIterable, Sendable, CustomTestStringC
 @MainActor
 struct CoreManagementIntegrationTests {
 
+    @Test func duplicateProviderOverLoopbackKeepsOriginalRoutesAndRedactsResponse() async throws {
+        let core = try CoreMgmtHarness()
+        defer { core.tearDown() }
+        let store = core.store
+        store.setPort(core.port)
+        let transport = CoreTransport(port: core.port, credential: core.localCredential, serverID: core.auth.serverID)
+        #expect(store.addProvider(name: "Atlas", modelIDs: ["large", "mini"], apiKey: "fixture-secret",
+                                  extraHeaders: ["X-API-Key": "fixture-header"], apiEndpoints: .all(baseURL: "https://example.org/v1"),
+                                  homepage: "https://example.org") == nil)
+        let original = try #require(store.groupedRemotes().first { $0.provider == "Atlas" })
+        #expect(store.addFake(fakeModelID: "atlas-main", remoteID: original.remotes.first?.id))
+        try store.createGroup(.provider, name: "Favorites")
+        let groupID = try #require(store.groups(.provider).first?.id)
+        try store.moveToGroup(.provider, member: "Atlas", id: groupID)
+        let before = store.config
+        let mirror = ConfigStore(remote: transport)
+        mirror.acceptCoreSnapshot(store.coreSnapshot(), port: core.port)
+        let copy = ProviderCopy(source: "Atlas", name: " Atlas 副本 ", baseRevision: mirror.coreRevision)
+        let sync = try #require(mirror.coreSync)
+        try await sync.copyProvider(copy)
+        let copies = try #require(store.groupedRemotes().first { $0.provider == "Atlas 副本" })
+        #expect(copies.remotes.count == 2)
+        for (a, b) in zip(original.remotes, copies.remotes) {
+            #expect(a.id != b.id)
+            var expected = a
+            expected.id = b.id
+            expected.name = "Atlas 副本 · \(a.model)"
+            #expect(expected == b)
+        }
+        #expect(store.config.fakes == before.fakes)
+        #expect(store.groupID(.provider, member: "Atlas 副本") == groupID)
+        #expect(ProviderCopy.suggestedName(for: "Atlas", in: store.config) == "Atlas 副本 2")
+        #expect(mirror.config == store.coreSnapshot().config)
+        #expect(!String(decoding: try JSONEncoder().encode(mirror.config), as: UTF8.self).contains("fixture-secret"))
+        #expect(store.coreRevision == copy.baseRevision + 1)
+        let saved = store.config
+        for name in ["Atlas", "Atlas 副本", " ", "bad · id"] {
+            #expect(throws: CoreConfigError.self) {
+                _ = try ProviderCopy(source: "Atlas", name: name, baseRevision: store.coreRevision).apply(in: store)
+            }
+        }
+        #expect(throws: CoreConfigError.self) { _ = try copy.apply(in: store) }
+        #expect(store.config == saved)
+    }
+
     // MARK: 端口 0 服务 · 真实回环
 
     @Test func portZeroServerAnswersSignedHandshakeOverLoopback() async throws {

@@ -108,6 +108,16 @@ enum BuiltinExtensions {
         #endif
     }
 
+    static func providerCopied(from source: String, to name: String, in config: inout AppConfig) {
+        #if EZSWITCH_PROXY_EXTENSION
+        var proxy = config.extensions.outboundProxy
+        if proxy.providerNames.contains(source) {
+            proxy.providerNames.insert(name)
+            config.extensions.outboundProxy = proxy
+        }
+        #endif
+    }
+
     /// 供应商改名后，让各扩展把按名字保存的选择迁移到新名字。
     static func providerRenamed(from old: String, to new: String, in config: inout AppConfig) {
         #if EZSWITCH_PROXY_EXTENSION

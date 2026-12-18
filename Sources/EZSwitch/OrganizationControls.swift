@@ -4,6 +4,7 @@ private final class GroupDraft: ObservableObject {
     @Published var editing = false
     @Published var confirming = false
     @Published var failure: String?
+    @Published var targeted = false
     @Published var name: String
 
     init(name: String = "") { self.name = name }
@@ -88,6 +89,7 @@ struct OrganizationHeader: View {
     let count: Int
     let collapsed: Bool
     let toggle: () -> Void
+    var acceptsCards = true
     @StateObject private var draft = GroupDraft()
 
     var body: some View {
@@ -114,6 +116,11 @@ struct OrganizationHeader: View {
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 4)
+        .background(draft.targeted ? AppDesign.brand.opacity(0.16) : .clear,
+                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.row))
+        .contentShape(Rectangle())
+        .modifier(GroupCardTarget(store: store, kind: kind, groupID: group?.id, enabled: acceptsCards,
+                                  targeted: $draft.targeted, failure: $draft.failure))
         .contextMenu { if let group { actions(group) } }
         .sheet(isPresented: $draft.editing) {
             if let group { GroupNameSheet(store: store, kind: kind, group: group) }
@@ -143,6 +150,33 @@ struct OrganizationHeader: View {
     private func move(_ group: OrganizationGroup, by offset: Int) {
         do { try store.reorderGroup(kind, id: group.id, by: offset) }
         catch { draft.failure = error.localizedDescription }
+    }
+}
+
+/// 空组、折叠组和「未分组」也始终有标题落点。只接收同栏卡片，模型行仍由原生表格处理。
+private struct GroupCardTarget: ViewModifier {
+    let store: ConfigStore
+    let kind: OrganizationKind
+    let groupID: String?
+    let enabled: Bool
+    @Binding var targeted: Bool
+    @Binding var failure: String?
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if !enabled { content }
+        else if kind == .provider {
+            content.dropDestination(for: ProviderCardDrag.self) { cards, _ in
+                guard cards.count == 1, let card = cards.first else { return false }
+                do { try store.moveToGroup(.provider, member: card.provider, id: groupID); return true }
+                catch { failure = error.localizedDescription; return false }
+            } isTargeted: { targeted = $0 }
+        } else {
+            content.dropDestination(for: RouteCardDrag.self) { cards, _ in
+                guard !cards.isEmpty else { return false }
+                do { try store.dropRoutes(cards.map(\.id.value), in: groupID, before: nil); return true }
+                catch { failure = error.localizedDescription; return false }
+            } isTargeted: { targeted = $0 }
+        }
     }
 }
 

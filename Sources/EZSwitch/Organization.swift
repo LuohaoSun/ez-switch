@@ -155,6 +155,31 @@ extension ConfigStore {
         }
     }
 
+    /// 按当前快照核对源和插入锚点。移动到末尾时只取目标组的最后一张卡片作参照。
+    func dropRoutes(_ ids: [UUID], in groupID: String?, before anchor: UUID?) throws {
+        var index = try organization(.route)
+        if let groupID { _ = try index.position(groupID) }
+        let sources = Set(ids)
+        let moving = config.fakes.filter { sources.contains($0.id) }
+        guard !moving.isEmpty, moving.count == ids.count else { throw CoreConfigError.invalid("路由已变更，请重新拖动") }
+        var remaining = config.fakes.filter { !sources.contains($0.id) }
+        let destination: Int
+        if let anchor {
+            guard index.membership[anchor.uuidString] == groupID,
+                  let position = remaining.firstIndex(where: { $0.id == anchor }) else {
+                throw CoreConfigError.invalid("目标路由已变更，请重新拖动")
+            }
+            destination = position
+        } else {
+            destination = remaining.lastIndex { index.membership[$0.id.uuidString] == groupID }.map { $0 + 1 } ?? remaining.count
+        }
+        for id in sources { index.membership[id.uuidString] = groupID }
+        remaining.insert(contentsOf: moving, at: destination)
+        var settings = config.extensions
+        index.write(to: &settings, kind: .route)
+        try saveOrganization(settings, routes: remaining)
+    }
+
     func reorderGroup(_ kind: OrganizationKind, id: String, by delta: Int) throws {
         try editGroups(kind) { index in
             let position = try index.position(id)

@@ -111,6 +111,24 @@ final class CoreConfigSync {
 
     // MARK: 前端 → 核心
 
+    func copyProvider(_ copy: ProviderCopy) async throws {
+        let gen = generation
+        await waitUntilIdle()
+        guard gen == generation, isConnected, let port else { throw CoreConfigError.invalid(Self.offlineMessage) }
+        guard confirmed?.revision == copy.baseRevision else { throw CoreConfigError.invalid("配置已更新，请重新打开复制窗口。") }
+        do {
+            let data = try await request(ProviderCopy.path, "POST", Self.encoder.encode(copy))
+            guard gen == generation else { throw CoreConfigError.invalid(Self.offlineMessage) }
+            let snapshot = try JSONDecoder().decode(CoreConfigSnapshot.self, from: data)
+            guard CoreConfigValidator.validate(snapshot.config) == nil else { throw SyncFailure.invalidResponse }
+            accept(snapshot, port: port)
+        } catch let error as CoreRequestFailure where error.statusCode == 404 {
+            throw CoreConfigError.invalid("请在「通用」中更新核心至 2.0.5 或更高版本后再复制。")
+        } catch let error as CoreRequestFailure where error.statusCode == 409 {
+            throw CoreConfigError.invalid("配置已更新，请重新打开复制窗口。")
+        }
+    }
+
     /// 记录一次手动切换意图，随下一次写入一起发给核心。
     func noteSelection(fakeID: UUID, remoteID: UUID) {
         pendingSelections[fakeID] = remoteID
