@@ -85,11 +85,11 @@ http://127.0.0.1:8788
 
 ### 3. 接入工具
 
-在“通用 → 接入工具”选择 **Codex、Claude Code 或 OpenCode**，点击“复制提示词”后交给相应工具。提示词包含本机端点、占位密钥和模型 ID。Codex 使用 Responses，Claude Code 使用 Messages，OpenCode 列出全部本机模型 ID。EZ Switch 不读写或恢复这些工具的配置；1.x 遗留的 `~/Library/Application Support/EZSwitch/HarnessBackups` 不再被读取或清理。
+在“通用 → AI 接入提示词”选择 **Codex、Claude Code 或 OpenCode**，将提示词发给本机 Agent。Agent 会按提示修改所选工具的配置，添加 EZ Switch 供应商并验证接入。提示词包含本机端点、占位密钥和路由 ID。Codex 使用 Responses，Claude Code 使用 Messages，OpenCode 列出全部本机模型 ID。
 
 其他 OpenAI-compatible 工具填写 `base_url = http://127.0.0.1:8788/v1`、`api_key = any-local-placeholder`、`model = main` 即可（端口以“通用”页显示的接入地址为准）。这里的 key 只用于满足工具的启动检查，真实上游 API Key 保存在核心的配置中，界面里只显示脱敏占位符。
 
-“连接已有核心”模式下，接入工具使用核心端口，提示词不读取本地模型 ID，需要把 `<model-id>` 换成所连核心里已配置的本机模型 ID。
+“连接已有核心”模式下，提示词会让 Agent 从所连核心的 `/v1/models` 获取路由 ID。
 
 ### 4. 用量、活动与隐私
 

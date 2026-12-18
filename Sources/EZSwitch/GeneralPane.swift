@@ -44,26 +44,28 @@ enum HarnessTarget: String, CaseIterable, Identifiable {
 
 enum HarnessPrompt {
     static func make(harness: HarnessTarget, endpoint: String, modelIDs: [String]) -> String {
-        let models = modelIDs.isEmpty ? "<model-id>" : modelIDs.joined(separator: "、")
-        let preferred = modelIDs.contains("main") ? "main" : (modelIDs.first ?? "<model-id>")
+        let models: String
+        if let first = modelIDs.first {
+            let preferred = modelIDs.contains("main") ? "main" : first
+            models = "使用这些路由 ID 作为模型名（\(modelIDs.joined(separator: "、"))），优先使用 \(preferred)。"
+        } else {
+            let base = harness == .claudeCode ? endpoint + "/v1" : endpoint
+            models = "从 \(base)/models 获取路由 ID，选用兼容的模型，优先使用 main。"
+        }
         let instruction: String
         switch harness {
         case .codex:
-            instruction = "示例使用 OpenAI Responses 协议，包含 base_url 和 wire_api = \"responses\"，默认模型为 \(preferred)。"
+            instruction = "使用 OpenAI Responses，base_url = \"\(endpoint)\"，wire_api = \"responses\"。"
         case .claudeCode:
-            instruction = "示例使用 Anthropic Messages 协议，包含 ANTHROPIC_BASE_URL、ANTHROPIC_AUTH_TOKEN 和 ANTHROPIC_MODEL，默认模型为 \(preferred)。"
+            instruction = "使用 Anthropic Messages，设置 ANTHROPIC_BASE_URL=\(endpoint)、ANTHROPIC_AUTH_TOKEN=ez-switch-local 和 ANTHROPIC_MODEL。"
         case .opencode:
-            instruction = "示例使用 OpenAI 兼容端点，展示 EZ Switch 供应商和上述全部模型，并说明如何保留现有供应商。"
+            instruction = "使用 @ai-sdk/openai-compatible，baseURL = \"\(endpoint)\"，将所有路由加入该供应商的 models。"
         }
         return """
-        请提供 \(harness.displayName) 的配置示例和手动接入步骤。只回复文本，不要执行命令，不要创建或修改文件。
-
-        - 端点：\(endpoint)
-        - 密钥：任意占位符（例如 ez-switch-local）
-        - 模型：\(models)
-
-        \(instruction)
-        请说明如何应用配置和切换模型。
+        请直接修改本机 \(harness.displayName) 的配置，将 EZ Switch 添加为模型供应商，保留其他供应商。
+        \(instruction)\(harness == .claudeCode ? "" : "API Key 用占位值 ez-switch-local。")
+        \(models)
+        配置完成后验证接入，并告诉我如何切换到 EZ Switch。
         """
     }
 }
@@ -227,7 +229,7 @@ struct GeneralPane: View {
     // MARK: 接入工具
 
     private var harnessPanel: some View {
-        PaneGroup("AI 接入提示词", footer: "选择目标工具并复制提示词，让 AI 提供手动接入建议。EZ Switch 不会读取或修改这些工具的配置文件。") {
+        PaneGroup("AI 接入提示词", footer: "选择要接入的工具，将提示词发给本机的 AI Agent，让它添加 EZ Switch 供应商并验证接入。") {
             HStack(spacing: 12) {
                 Picker("提示词模板", selection: $draft.harness) {
                     ForEach(HarnessTarget.allCases) { harness in Text(harness.displayName).tag(harness) }
@@ -257,7 +259,7 @@ struct GeneralPane: View {
             }
             .panePadding()
             if promptModelIDs.isEmpty {
-                Text("使用前，请将 <model-id> 替换为兼容的路由 ID。")
+                Text("提示词会让 Agent 从 EZ Switch 获取可用的路由 ID。")
                     .font(.caption).foregroundStyle(.secondary)
                     .panePadding(vertical: 0).padding(.bottom, 12)
             }
