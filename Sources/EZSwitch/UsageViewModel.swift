@@ -697,6 +697,14 @@ final class UsageViewModel: ObservableObject {
         trendError = false
         guard let key = trendKey else { trend = nil; return }
         let dimension = shownSelectedGroupGrouping
+        // 性能与用量快照对模型行的 ID 编码不同。按原始供应商和模型匹配，兼容已运行的旧核心。
+        let selectedModel: PerformanceGroupRow?
+        if section == .performance, dimension == .model {
+            guard let row = performanceSnapshot.groups.first(where: { $0.id == key.id }) else { return }
+            selectedModel = row
+        } else {
+            selectedModel = nil
+        }
         let unit = chartUnit
         var cached: [Date: (UsageDay, UsageDay)] = [:]
         if let trend, trend.key.context == key.context, trend.key.id == key.id {
@@ -715,7 +723,13 @@ final class UsageViewModel: ObservableObject {
                    let bucket = UsageChartSelection.bucket(for: point, unit: unit) {
                     let data = try await store.snapshot(from: bucket.range.from, to: bucket.range.to,
                                                         grouping: dimension, includeHourly: false)
-                    if let totals = data.groups.first(where: { $0.id == key.id })?.totals {
+                    let match = data.groups.first { group in
+                        if let selectedModel {
+                            return group.title == selectedModel.title && group.subtitle == selectedModel.subtitle
+                        }
+                        return group.id == key.id
+                    }
+                    if let totals = match?.totals {
                         value = UsageDay(date: point.date, input: totals.input, output: totals.output,
                                          requests: totals.requests)
                     }

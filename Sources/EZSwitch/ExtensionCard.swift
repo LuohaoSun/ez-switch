@@ -11,7 +11,7 @@ struct ExtensionCard<Content: View>: View {
     @Binding var isEnabled: Bool
     private let content: Content
 
-    @StateObject private var state: ExtensionCardState
+    @StateObject private var state = ExtensionCardState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(title: String, systemImage: String, summary: String,
@@ -21,7 +21,6 @@ struct ExtensionCard<Content: View>: View {
         self.summary = summary
         self._isEnabled = isEnabled
         self.content = content()
-        self._state = StateObject(wrappedValue: ExtensionCardState(expanded: isEnabled.wrappedValue))
     }
 
     var body: some View {
@@ -37,9 +36,6 @@ struct ExtensionCard<Content: View>: View {
         }
         .ezsCardSurface(cornerRadius: AppDesign.Radius.card)
         .tint(PanePalette.cobalt)
-        .onChange(of: isEnabled) { enabled in
-            withAnimation(expandAnimation) { state.expanded = enabled }
-        }
     }
 
     private var header: some View {
@@ -73,7 +69,11 @@ struct ExtensionCard<Content: View>: View {
             .accessibilityLabel(title)
             .accessibilityValue(state.expanded ? "已展开" : "已收起")
 
-            Toggle("", isOn: enableBinding)
+            // 仅由用户手动启用时展开，以便查看设置或写入错误。初始同步不改变折叠状态。
+            Toggle("", isOn: Binding(get: { isEnabled }, set: { enabled in
+                withAnimation(expandAnimation) { state.expanded = enabled }
+                isEnabled = enabled
+            }))
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .help(isEnabled ? "停用" : "启用")
@@ -82,17 +82,6 @@ struct ExtensionCard<Content: View>: View {
         .padding(.horizontal, AppDesign.Space.card)
         .padding(.vertical, 14)
         .animation(expandAnimation, value: state.expanded)
-    }
-
-    /// 启用时先展开，即使写入被拒也能看到错误与设置；停用仍按正常路径收起。
-    private var enableBinding: Binding<Bool> {
-        Binding(
-            get: { isEnabled },
-            set: { newValue in
-                if newValue { withAnimation(expandAnimation) { state.expanded = true } }
-                isEnabled = newValue
-            }
-        )
     }
 
     private var expandAnimation: Animation? {
@@ -105,6 +94,5 @@ struct ExtensionCard<Content: View>: View {
 }
 
 final class ExtensionCardState: ObservableObject {
-    @Published var expanded: Bool
-    init(expanded: Bool) { self.expanded = expanded }
+    @Published var expanded = false
 }

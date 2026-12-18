@@ -369,11 +369,11 @@ struct ActivityViewModelTests {
 
     // MARK: - 表列宽
 
-    /// 表头与数据行各有 12 个子视图，必须与列规格的列数一致，否则整行错位。
+    /// 表头与数据行各有 10 个子视图，必须与列规格的列数一致，否则整行错位。
     @Test("列规格每列都有最小宽度与权重")
     func columnSpecIsConsistent() {
         let layout = ActivityColumns.layout
-        #expect(layout.minWidths.count == 12)
+        #expect(layout.minWidths.count == 10)
         #expect(layout.weights.count == layout.minWidths.count)
         // 只有路由、上游模型两个文本列参与伸展，其余全部是定宽列。
         let flexible = layout.weights.enumerated().filter { $0.element > 0 }.map(\.offset)
@@ -408,7 +408,7 @@ struct ActivityViewModelTests {
     }
 
     /// 设置窗口最小 1000、侧栏最宽 250（`SettingsView` / `NativeSettingsSplit` 的字面量）时，
-    /// 详情区仍必须放得下请求表；否则右侧的 TTFT / 耗时 / TPS 会被卡片裁掉。
+    /// 详情区仍必须放得下请求表，避免右侧的 TTFT 和耗时被卡片裁掉。
     @Test("设置窗口最窄时请求表仍放得下")
     func requestTableFitsInSmallestSettingsWindow() {
         let smallestDetail: CGFloat = 1000 - 250 - 1
@@ -438,8 +438,6 @@ struct ActivityViewModelTests {
         #expect(widest([ActivityFormat.elapsed(ms: 59_900),
                         ActivityFormat.elapsed(ms: (123 * 60 + 45) * 1000)].map(number))
                 <= ActivityColumns.elapsed, "耗时列放不下")
-        #expect(widest([ActivityFormat.rate(886.4), ActivityFormat.rate(1234.5)].map(number))
-                <= ActivityColumns.tps, "TPS 列放不下")
 
         // 状态胶囊：取全部阶段与常见回退写法的真实 statusText，含左右内边距。
         let statuses = [
@@ -465,8 +463,7 @@ struct ActivityViewModelTests {
             ("时间", ActivityColumns.time), ("API 类型", ActivityColumns.api),
             ("状态", ActivityColumns.status), ("输入", ActivityColumns.tokens),
             ("输出", ActivityColumns.tokens), ("TTFT", ActivityColumns.ttft),
-            ("耗时", ActivityColumns.elapsed), ("TPS", ActivityColumns.tps),
-            ("(含TTFT)", ActivityColumns.tps),
+            ("耗时", ActivityColumns.elapsed),
         ]
         for (title, column) in headers {
             #expect(measured(Text(title).font(ActivityTypeScale.cell)) <= column,

@@ -173,7 +173,7 @@ private struct RouterApp<MainScene: FrontendScene>: App {
 
     private var activityScene: some Scene {
         Window("活动", id: "logs") {
-            // 请求表 11 列常驻：窗口窄于最小宽度会把右侧的性能列裁掉，所以这里给出最小宽度。
+            // 最小宽度由请求表的常驻列决定。
             LogWindowView()
                 .frame(minWidth: LogWindowView.minimumWidth)
         }

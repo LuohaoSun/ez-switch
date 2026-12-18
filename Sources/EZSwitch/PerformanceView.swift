@@ -258,7 +258,6 @@ struct PerformanceView: View {
 
     private var comparisonCard: some View {
         let rows = model.sortedPerformanceGroups
-        let maxRequests = rows.map { $0.summary.requests }.max() ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             // 与用量明细同一层级：标题、分组 segmented 紧邻；排序不再占用控件，改为点击列头。
             HStack(spacing: 12) {
@@ -288,7 +287,7 @@ struct PerformanceView: View {
                     HoverableTableRow(horizontalPadding: UsageCardMetrics.tableInset,
                                       isSelected: model.selectedPerformanceGroupID == row.id,
                                       onSelect: { model.togglePerformanceGroupSelection(row) }) {
-                        groupRow(row, maxRequests: maxRequests)
+                        groupRow(row)
                     }
                     if row.id != rows.last?.id {
                         Divider()
@@ -406,7 +405,7 @@ struct PerformanceView: View {
         }
     }
 
-    private func groupRow(_ row: PerformanceGroupRow, maxRequests: Int) -> some View {
+    private func groupRow(_ row: PerformanceGroupRow) -> some View {
         let s = row.summary
         let ttft = PerformanceFormat.milliseconds(isRouteGrouping ? s.requestTTFTMeanMS : s.ttftMeanMS)
         let tpsIncluding = PerformanceFormat.tps(isRouteGrouping ? s.requestTpsIncludingTTFT : s.tpsIncludingTTFT)
@@ -426,11 +425,10 @@ struct PerformanceView: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                 }
-                requestShareBar(s, maxRequests: maxRequests)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .help((row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)\n")
-                  + "点击行以更新上方性能总览；再次点击取消筛选。")
+            .help((row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)")
+                  + "\n点击行筛选，再次点击取消。")
 
             failureRateCell(s)
             valueCell(ttft, help: "\(PerformanceSortKey.ttftMean.columnTitle(for: model.performanceGrouping))：\(sampleCount) 个 TTFT 样本")
@@ -440,19 +438,6 @@ struct PerformanceView: View {
             requestsCell(s)
         }
         .padding(.vertical, 6)
-    }
-
-    /// 名称下方的比例条：`chartInput`，长度是该组请求数 / 全表最大请求数，行与行之间可直接比较。
-    @ViewBuilder
-    private func requestShareBar(_ s: PerformanceSummary, maxRequests: Int) -> some View {
-        if maxRequests > 0 {
-            ShareBar(segments: [
-                ShareBar.Segment(fraction: Double(max(s.requests, 0)) / Double(maxRequests),
-                                 color: AppDesign.chartInput)
-            ])
-            .frame(maxWidth: 140)
-            .padding(.top, 2)
-        }
     }
 
     private func breakdown(_ summary: PerformanceSummary) -> TTFTBreakdownSummary? {

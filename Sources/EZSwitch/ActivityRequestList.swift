@@ -15,7 +15,7 @@ import SwiftUI
 enum ActivityColumns {
     /// 表头与数据行共用的卡片内边距。
     static let cardInset: CGFloat = 12
-    /// 12 列常驻，窄窗口仍可同时对比两种 TPS。
+    /// 10 列共用固定间距。
     static let spacing: CGFloat = 4
 
     // MARK: 定宽列
@@ -37,8 +37,6 @@ enum ActivityColumns {
     static let ttft: CGFloat = 44
     /// `59.9 s`（实测 34）、`123:45`（实测 40）。
     static let elapsed: CGFloat = 42
-    /// 两行表头的第二行需容纳「(含TTFT)」。
-    static let tps: CGFloat = 54
 
     // MARK: 文本列
 
@@ -53,11 +51,11 @@ enum ActivityColumns {
     static let statusPillInset: CGFloat = 7
     static let badgeInset: CGFloat = 6
 
-    /// 列顺序：展开箭头 / 时间 / API 类型 / 路由 / 上游模型 / 状态 / 输入 / 输出 / TTFT / 耗时 / 两种 TPS。
+    /// 列顺序：展开箭头 / 时间 / API 类型 / 路由 / 上游模型 / 状态 / 输入 / 输出 / TTFT / 耗时。
     /// 表头与数据行的子视图必须与它一一对应。
     static let layout = TableRowLayout(
-        minWidths: [leading, time, api, routeMin, upstreamMin, status, tokens, tokens, ttft, elapsed, tps, tps],
-        weights: [0, 0, 0, routeWeight, upstreamWeight, 0, 0, 0, 0, 0, 0, 0],
+        minWidths: [leading, time, api, routeMin, upstreamMin, status, tokens, tokens, ttft, elapsed],
+        weights: [0, 0, 0, routeWeight, upstreamWeight, 0, 0, 0, 0, 0],
         spacing: spacing)
 
     /// 放得下全部列所需的最小内容宽度（不含卡片内边距）。窗口再窄就只能裁剪，所以窗口最小宽度要跟着它走。
@@ -72,8 +70,6 @@ enum ActivityColumns {
 /// 性能列的 help / accessibility 口径说明（表头与数据行共用，避免两处口径漂移）。
 enum ActivityPerformanceHelp {
     static let ttft = "从准备本次上游请求到收到首个有效输出，包含建连、上传、上游等待和首段传输。此前的自动切换等待单独统计。"
-    static let tpsExcluding = "TPS = 输出 Token 数 ÷ 生成时长（秒）。从首个有效输出计时到流结束，上游集中返回时数值可能偏高。"
-    static let tpsIncluding = "TPS(含TTFT) = 输出 Token 数 ÷（TTFT + 生成时长），时间均以秒计。"
     static let validity = "仅成功完成的流式尝试显示最终值；已切换、进行中、非流式、失败或数据不足显示 —。"
 }
 
@@ -102,16 +98,6 @@ struct ActivityListHeader: View {
                 .help("\(ActivityPerformanceHelp.ttft)\n\(ActivityPerformanceHelp.validity)")
                 .accessibilityLabel("TTFT（首字等待）")
             Text("耗时").lineLimit(1).activityCell(.trailing)
-            Text("TPS\n(含TTFT)")
-                .multilineTextAlignment(.trailing)
-                .activityCell(.trailing)
-                .help("\(ActivityPerformanceHelp.tpsIncluding)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS(含TTFT)")
-            Text("TPS")
-                .multilineTextAlignment(.trailing)
-                .activityCell(.trailing)
-                .help("\(ActivityPerformanceHelp.tpsExcluding)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS")
         }
         .font(ActivityTypeScale.cell)
         .foregroundStyle(.secondary)
@@ -213,14 +199,6 @@ struct ActivityRequestRow: View {
                 .accessibilityLabel("TTFT（首字等待） \(row.ttftText)")
 
             numberCell(row.durationText)
-
-            // 两列 TPS 与耗时同为次色：有效值是常态，不再给成功行单独着色，颜色留给异常。
-            numberCell(row.tpsIncludingTTFTText)
-                .help("\(ActivityPerformanceHelp.tpsIncluding)\n当前：\(row.tpsIncludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS(含TTFT) \(row.tpsIncludingTTFTText)")
-            numberCell(row.tpsExcludingTTFTText)
-                .help("\(ActivityPerformanceHelp.tpsExcluding)\n当前：\(row.tpsExcludingTTFTText)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TPS \(row.tpsExcludingTTFTText)")
         }
         .padding(.horizontal, ActivityColumns.cardInset)
         .padding(.vertical, 7)
