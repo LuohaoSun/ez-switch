@@ -9,7 +9,7 @@ struct ExtensionsPane: View {
     var onOpenSuppliers: (() -> Void)? = nil
 
     var body: some View {
-        PanePage(title: "扩展") {
+        PanePage {
             if BuiltinExtensions.panes.isEmpty {
                 AppPageState(
                     title: "暂无可用扩展",

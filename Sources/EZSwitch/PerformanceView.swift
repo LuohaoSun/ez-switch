@@ -90,9 +90,7 @@ struct PerformanceView: View {
                     requestChartCard
                     comparisonCard
                 }
-                .padding(.horizontal, AppDesign.Space.page)
-                .padding(.top, 14)
-                .padding(.bottom, 20)
+                .padding(AppDesign.Space.page)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

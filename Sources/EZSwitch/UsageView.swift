@@ -88,13 +88,10 @@ struct UsageView: View {
 
     // MARK: - 顶部标题与区间控制
 
-    /// 紧凑页头：标题与区间选择同一行（右侧依次是图表选择 chip 与日期范围）；
-    /// 宽度放不下时回落成两行：标题 + chip 一行，区间选择 + 日期范围一行。
-    /// 页面标题由这里提供，避免窗口标题与内容标题两处抢层级。
+    /// 区间始终靠左，长状态在窄窗口另起一行。
     private var header: some View {
         ViewThatFits(in: .horizontal) {
             HStack(alignment: .center, spacing: 14) {
-                titleView
                 rangePicker
                 if model.preset == .custom {
                     customDaysControl
@@ -108,35 +105,18 @@ struct UsageView: View {
 
             VStack(alignment: .leading, spacing: 8) {
                 HStack(alignment: .center, spacing: 12) {
-                    titleView
-                    Spacer(minLength: 8)
-                    if hasHeaderStatus {
-                        headerStatus
-                    }
-                }
-                HStack(alignment: .center, spacing: 12) {
                     rangePicker
                     if model.preset == .custom {
                         customDaysControl
                     }
-                    rangeSummaryView
                     Spacer(minLength: 0)
+                    rangeSummaryView
                 }
+                if hasHeaderStatus { headerStatus }
             }
         }
         .padding(.horizontal, AppDesign.Space.page)
-        .padding(.top, 12)
-        .padding(.bottom, 10)
-    }
-
-    private var pageTitle: String {
-        model.section == .usage ? "用量" : "性能"
-    }
-
-    /// 标题取共享的页面标题样式，但按内容宽度排布，让区间选择紧跟在它后面。
-    private var titleView: some View {
-        AppPageHeader(title: pageTitle)
-            .fixedSize(horizontal: true, vertical: false)
+        .padding(.vertical, 12)
     }
 
     private var hasHeaderStatus: Bool {
@@ -318,9 +298,7 @@ struct UsageView: View {
                     chartCard
                     detailsCard
                 }
-                .padding(.horizontal, AppDesign.Space.page)
-                .padding(.top, 14)
-                .padding(.bottom, 20)
+                .padding(AppDesign.Space.page)
                 .frame(maxWidth: .infinity, alignment: .leading)
             }
         }

@@ -193,20 +193,23 @@ struct GeneralPane: View {
     }
 
     var body: some View {
-        PanePage(title: "通用") {
+        PanePage {
             corePanel
             harnessPanel
             appPanel
             if core.mode == .local { configPanel }
         }
-        .onAppear {
-            refreshLoginItemState()
-            Task { await notifications.refreshAuthorization() }
-        }
+        .onAppear { refreshSystemStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshLoginItemState()
-            Task { await notifications.refreshAuthorization() }
+            refreshSystemStatus()
         }
+    }
+
+    private func refreshSystemStatus() {
+        // 无应用包的 SwiftPM 宿主没有登录项和系统通知中心。
+        guard Bundle.main.bundleURL.pathExtension == "app" else { return }
+        refreshLoginItemState()
+        Task { await notifications.refreshAuthorization() }
     }
 
     // MARK: 核心
@@ -229,15 +232,12 @@ struct GeneralPane: View {
 
     private var harnessPanel: some View {
         PaneGroup("接入工具") {
-            HStack {
-                Spacer(minLength: 0)
-                Picker("接入工具", selection: $draft.harness) {
-                    ForEach(HarnessTarget.allCases) { harness in Text(harness.displayName).tag(harness) }
-                }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .fixedSize()
+            Picker("接入工具", selection: $draft.harness) {
+                ForEach(HarnessTarget.allCases) { harness in Text(harness.displayName).tag(harness) }
             }
+            .pickerStyle(.segmented)
+            .labelsHidden()
+            .frame(maxWidth: .infinity)
             .panePadding(vertical: 12)
             PaneDivider()
             if core.mode == .local && compatibleFakes.isEmpty {

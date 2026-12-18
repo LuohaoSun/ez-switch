@@ -18,8 +18,8 @@ python3 Scripts/check-ui-style.py
 
 ## 2. 布局主次
 
-- 页面外边距 24pt，卡片内边距 16pt（密集流向图可用 12pt），区块间距 16pt。
-- 每页顶部用 `AppPageHeader`（标题 + 一句说明）；主操作由页面自己用 `HStack` 与标题并排，不塞进标题组件。
+- 页面外边距、卡片内边距和分组间距均为 16pt。监控卡片间距为 12pt，紧凑活动窗口可把两侧边距缩至 12pt。
+- 六个主页面共用原生窗口标题和侧栏名称 `SettingsSection.title`。工具栏承载页面操作，内容区直接从筛选、分栏或设置分组开始。
 - 一页只保留一个主指标：`StatTile(primary: true)` 放大并交给品牌蓝，其余指标保持中性。同组指标使用相同内边距、行间距与数字区高度；主指标字号变化不应使卡片外形变大，三行文字按共同基线对齐。
 - 卡片内不再套卡片：内嵌块用单层 `AppDesign.inset` 底色，不加第二道描边。原生表格已经带分隔线时，外层不再补线。
 - 长文本用 `lineLimit` + `minimumScaleFactor` + `allowsTightening`，避免列宽和行高跳动；表格列宽由 `TableRowLayout` 的权重与最小宽度统一分配。
@@ -65,7 +65,7 @@ python3 Scripts/check-ui-style.py
 这三页通过 `PanePage`、`PaneGroup` 复用与主界面相同的设计令牌：
 
 - `PanePalette` 只是薄别名：`canvas` → `AppDesign.canvas`、`cobalt` → `AppDesign.brand`、`well` → `AppDesign.inset`；行首 `icon` 用中性色。不要在设置页另建颜色值。
-- 版式组件：`PanePage`（标题 + 居中单列）、`PaneGroup`（小标题 + 分组卡 + 脚注）、`PaneRow`、`PaneDivider`（原生 `Divider`）、`PaneValueCell`（版本 / 计数）、`PaneNote`（警告 / 错误提示条）、`PaneSymbolTile`（语义色 10% 图标底座）。
+- `PanePage` 使用最大宽度 920pt 的居中单列。`PaneGroup` 包含小标题、分组卡和脚注，内部使用 `PaneRow`、`PaneDivider`、`PaneValueCell`、`PaneNote` 和 `PaneSymbolTile`。
 - 辅助说明用 caption + `.secondary`，不用 `.tertiary` 写句子；状态靠图标形状 + 语义色（成功 / 警告 / 危险），品牌色只给主操作、开关、可用更新与启用的扩展图标。
 - 若这些页面需要新颜色语义，应先扩充 `AppDesign`，而不是增加第二套页面色板。
 

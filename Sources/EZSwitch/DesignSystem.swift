@@ -41,7 +41,7 @@ enum AppDesign {
 
     /// 间距：页面外边距 / 卡片内边距 / 区块间距。
     enum Space {
-        static let page: CGFloat = 24
+        static let page: CGFloat = 16
         static let card: CGFloat = 16
         static let section: CGFloat = 16
     }
@@ -119,29 +119,6 @@ private struct CardSurfaceClip: ViewModifier {
 }
 
 // MARK: - 页面级组件
-
-/// 紧凑页面标题：标题 + 一句说明。需要主操作时由页面自己用 `HStack` 包住，
-/// 这里不预留 actions 参数，避免每个页面都把按钮塞进标题组件。
-struct AppPageHeader: View {
-    let title: String
-    var subtitle: String = ""
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.system(size: 21, weight: .bold, design: .rounded))
-            if !subtitle.isEmpty {
-                Text(subtitle)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
 
 /// 数量胶囊：列表标题旁的轻量计数，不抢标题和主操作的注意力。
 struct CountBadge: View {

@@ -189,13 +189,14 @@ struct LogWindowView: View {
 
     var body: some View {
         GeometryReader { geo in
-            let hPad: CGFloat = geo.size.width < Self.minimumWidth + 16 ? Self.compactPadding : 20
+            let hPad = geo.size.width < Self.minimumWidth + 2 * (AppDesign.Space.page - Self.compactPadding)
+                ? Self.compactPadding : AppDesign.Space.page
             VStack(spacing: 0) {
                 // 实时流向图固定在顶部：请求表单独滚动，图不会跟着滚出视野。
                 graphSection(height: geo.size.height)
                     .padding(.horizontal, hPad)
-                    .padding(.top, 12)
-                    .padding(.bottom, 10)
+                    .padding(.top, AppDesign.Space.page)
+                    .padding(.bottom, UsageCardMetrics.sectionSpacing)
 
                 requestTable
                     .padding(.horizontal, hPad)
@@ -209,7 +210,7 @@ struct LogWindowView: View {
         // 冷灰画布铺满内容区（含工具栏下方），白色 / 石墨卡片在它上面立起。
         .background(ActivityTheme.canvas)
         // 活动页也作为独立小窗口显示，保留自己的标题；设置窗口内由 SettingsView 提供窗口标题。
-        .navigationTitle("活动")
+        .navigationTitle(SettingsSection.activity.title)
         .searchable(text: $model.query, prompt: "搜索路由 ID、上游模型或 #ID")
         .background(WindowActivator().frame(width: 0, height: 0))
         .toolbar {
@@ -451,7 +452,7 @@ struct LogWindowView: View {
         if !text.isEmpty {
             Text(text)
                 .font(ActivityTypeScale.cell)
-                .foregroundStyle(.tertiary)
+                .foregroundStyle(.secondary)
                 .frame(maxWidth: .infinity, alignment: .leading)
         }
     }

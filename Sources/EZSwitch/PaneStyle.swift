@@ -5,10 +5,10 @@ import AppKit
 
 /// 通用页、扩展页与离线等待页共用的版式常量。
 enum PaneMetrics {
-    /// 内容列最大宽度；窗口更宽时居中，标题与分组共用同一列。
-    static let columnWidth: CGFloat = 760
+    /// 默认窗口铺满详情区，超宽窗口限制表单行长。
+    static let columnWidth: CGFloat = 920
     /// 分组之间的间距（含分组标题与脚注）。
-    static let groupSpacing: CGFloat = 20
+    static let groupSpacing = AppDesign.Space.section
     /// 分组内每一行的水平内边距，沿用卡片内边距令牌。
     static let rowInset: CGFloat = AppDesign.Space.card
     static let rowMinHeight: CGFloat = 44
@@ -37,18 +37,10 @@ extension View {
 
 // MARK: - 页面骨架
 
-/// 滚动页面：标题固定在顶部，内容是居中的单列，画布与强调色在这里统一设置。
+/// 标题由窗口提供，滚动区只承载设置分组。
 /// 本身不持有任何视图状态。
 struct PanePage<Content: View>: View {
-    let title: String
-    let subtitle: String
-    private let content: Content
-
-    init(title: String, subtitle: String = "", @ViewBuilder content: () -> Content) {
-        self.title = title
-        self.subtitle = subtitle
-        self.content = content()
-    }
+    @ViewBuilder let content: Content
 
     var body: some View {
         ScrollView {
@@ -57,20 +49,9 @@ struct PanePage<Content: View>: View {
             }
             .frame(maxWidth: PaneMetrics.columnWidth, alignment: .leading)
             .frame(maxWidth: .infinity)
-            .padding(.horizontal, AppDesign.Space.page)
-            .padding(.top, 2)
-            .padding(.bottom, AppDesign.Space.page)
+            .padding(AppDesign.Space.page)
         }
         .background(PanePalette.canvas)
-        .safeAreaInset(edge: .top, spacing: 0) {
-            AppPageHeader(title: title, subtitle: subtitle)
-                .frame(maxWidth: PaneMetrics.columnWidth, alignment: .leading)
-                .frame(maxWidth: .infinity)
-                .padding(.horizontal, AppDesign.Space.page)
-                .padding(.top, AppDesign.Space.page)
-                .padding(.bottom, AppDesign.Space.section)
-                .background(PanePalette.canvas)
-        }
         .tint(PanePalette.cobalt)
     }
 }

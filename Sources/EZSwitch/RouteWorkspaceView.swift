@@ -77,12 +77,7 @@ struct RouteWorkspaceView: View {
     }
 
     var body: some View {
-        VStack(spacing: 0) {
-            pageHeader
-            Divider()
-            NativeWorkspaceSplit(suppliers: supplierPanel, routes: routePanel)
-                .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
-        }
+        NativeWorkspaceSplit(suppliers: supplierPanel, routes: routePanel)
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(AppDesign.canvas)
         .toolbar {
@@ -155,18 +150,6 @@ struct RouteWorkspaceView: View {
             Text(verbatim: RouteCopy.deleteMessage(
                 routeID: store.config.fakes.first { $0.id == ui.routeToDelete }?.fakeModelID))
         }
-    }
-
-    // MARK: 页面头
-
-    /// 页面头只放标题：数量由两个面板的标题胶囊与供应商卡片状态行（模型数 / 待凭据）承担，
-    /// 这里不再重复统计；操作说明也不常驻，空路由 / 空供应商在需要时才就地提示。
-    /// 服务运行状态由侧栏单独负责。
-    private var pageHeader: some View {
-        AppPageHeader(title: "供应商与路由")
-            .padding(.horizontal, AppDesign.Space.page)
-            .padding(.top, 14)
-            .padding(.bottom, 12)
     }
 
     /// 真实模型数：供应商空壳只承载连接配置，不计入「模型」。与供应商卡片内的行数一致。

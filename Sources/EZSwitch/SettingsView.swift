@@ -101,6 +101,17 @@ struct WindowActivator: NSViewRepresentable {
 
 enum SettingsSection: Hashable {
     case models, remotes, activity, usage, performance, extensions, general
+
+    var title: String {
+        switch self {
+        case .models, .remotes: return "供应商与路由"
+        case .activity: return "活动"
+        case .usage: return "用量"
+        case .performance: return "性能"
+        case .extensions: return "扩展"
+        case .general: return "通用"
+        }
+    }
 }
 
 /// 侧栏当前页。不用 `@State`（本机只有 CommandLineTools，没有 SwiftUIMacros 插件，
@@ -118,6 +129,14 @@ struct SettingsView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
+        layout.task {
+            // 兜底启动（幂等）；正式启动胶水由 RouterApp 负责，无 UI 也能连。
+            ExtensionRuntime.shared.start(in: store)
+        }
+    }
+
+    /// 将原生分栏与扩展启动分开，离屏布局检查不启动后台服务。
+    var layout: some View {
         Group {
             if #available(macOS 14.0, *) {
                 NativeSettingsSplit(isSidebarVisible: $nav.sidebarVisible,
@@ -145,13 +164,9 @@ struct SettingsView: View {
                 .navigationSplitViewStyle(.automatic)
             }
         }
-        .navigationTitle("")
+        .navigationTitle(nav.section.title)
         .background(WindowActivator().frame(width: 0, height: 0))
         .frame(minWidth: 1000, minHeight: 640)
-        .task {
-            // 兜底启动（幂等）；正式启动胶水由 RouterApp 负责，无 UI 也能连。
-            ExtensionRuntime.shared.start(in: store)
-        }
     }
 
     private var sidebar: some View {
@@ -160,16 +175,16 @@ struct SettingsView: View {
             set: { if let section = $0 { nav.section = section } }
         )) {
             Section("工作区") {
-                destination(.models, "供应商与路由", "arrow.triangle.branch")
-                destination(.extensions, "扩展", "puzzlepiece.extension")
+                destination(.models, "arrow.triangle.branch")
+                destination(.extensions, "puzzlepiece.extension")
             }
             Section("监控") {
-                destination(.activity, "活动", "waveform.path.ecg")
-                destination(.usage, "用量", "chart.bar.xaxis")
-                destination(.performance, "性能", "speedometer")
+                destination(.activity, "waveform.path.ecg")
+                destination(.usage, "chart.bar.xaxis")
+                destination(.performance, "speedometer")
             }
             Section("系统") {
-                destination(.general, "通用", "gearshape")
+                destination(.general, "gearshape")
             }
         }
         .listStyle(.sidebar)
@@ -182,12 +197,14 @@ struct SettingsView: View {
         }
     }
 
-    private func destination(_ section: SettingsSection, _ name: String, _ symbol: String) -> some View {
+    private func destination(_ section: SettingsSection, _ symbol: String) -> some View {
         Label {
-            Text(name).font(.system(size: 13, weight: nav.section == section ? .semibold : .regular))
+            Text(section.title).font(.system(size: 13, weight: nav.section == section ? .semibold : .regular))
         } icon: {
             Image(systemName: symbol).font(.system(size: 15, weight: .medium))
                 .symbolVariant(nav.section == section ? .fill : .none)
+                .foregroundStyle(nav.section == section ? Color.primary : Color.secondary)
+                .frame(width: 18)
         }
         .frame(minHeight: 30)
         .tag(section)
