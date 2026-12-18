@@ -56,15 +56,19 @@ struct CoreConfigEdit: Codable, Equatable, Sendable {
     /// 手动切换意图：路由 → 用户显式选中的远端。核心在应用配置后调用 `Router.selectRemote`，
     /// 使手动切换立即覆盖自动回退的粘性首选（即使 `selectedRemoteID` 在配置里没有变化）。
     var selections: [UUID: UUID]
+    /// 新远端 → 本次编辑之前的供应商模板。仅用于复制未改动的连接配置。
+    var templates: [UUID: UUID]
 
-    init(baseRevision: UInt64, config: AppConfig, selections: [UUID: UUID] = [:]) {
+    init(baseRevision: UInt64, config: AppConfig, selections: [UUID: UUID] = [:],
+         templates: [UUID: UUID] = [:]) {
         self.baseRevision = baseRevision
         self.config = config
         self.selections = selections
+        self.templates = templates
     }
 
     private enum CodingKeys: String, CodingKey {
-        case baseRevision, config, selections
+        case baseRevision, config, selections, templates
     }
 
     init(from decoder: Decoder) throws {
@@ -72,6 +76,7 @@ struct CoreConfigEdit: Codable, Equatable, Sendable {
         baseRevision = try c.decode(UInt64.self, forKey: .baseRevision)
         config = try c.decode(AppConfig.self, forKey: .config)
         selections = try c.decodeUUIDMap(forKey: .selections)
+        templates = try c.decodeUUIDMap(forKey: .templates)
     }
 
     func encode(to encoder: Encoder) throws {
@@ -79,6 +84,7 @@ struct CoreConfigEdit: Codable, Equatable, Sendable {
         try c.encode(baseRevision, forKey: .baseRevision)
         try c.encode(config, forKey: .config)
         try c.encodeUUIDMap(selections, forKey: .selections)
+        if !templates.isEmpty { try c.encodeUUIDMap(templates, forKey: .templates) }
     }
 }
 

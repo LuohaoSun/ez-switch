@@ -24,9 +24,6 @@ enum BuiltinExtensions {
     }
 
     @MainActor static func startCore(in store: ConfigStore) {
-        #if EZSWITCH_FREE_EXTENSION
-        FreeExtension.shared.start(in: store)
-        #endif
         #if EZSWITCH_CLI_EXTENSION
         CLIExtension.start(in: store, runtime: .shared)
         #endif
@@ -48,9 +45,11 @@ enum BuiltinExtensions {
         #endif
     }
 
-    /// 前端入口：只启动界面类扩展（目前是菜单栏 Token 监控，是否显示取决于当前账户的
-    /// UserDefaults 偏好）。不启动任何采样，数据来自 `CoreLive.accept(_:)` 写入的镜像。
+    /// 由菜单栏应用持有，设置窗口关闭不影响前端扩展。
     @MainActor static func startFrontend(in store: ConfigStore) {
+        #if EZSWITCH_FREE_EXTENSION
+        FreeExtension.shared.start(in: store, session: .shared)
+        #endif
         #if EZSWITCH_TPS_EXTENSION
         TPSExtension.shared.start(in: store)
         #endif

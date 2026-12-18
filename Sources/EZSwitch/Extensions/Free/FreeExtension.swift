@@ -21,9 +21,18 @@ struct FreeSettings: Codable, Equatable {
     var imported: [String: String] = [:]
     var request: UUID?
     var completed: UUID?
+    // 用配置版本竞争本轮执行权。前端意外退出时，其它前端可在短暂等待后接管。
+    var owner: UUID?
+    var expires: Int?
+    var retryAfter: Int?
     var updated: Int?
     var problem: String?
     var unavailable: [String] = []
+
+    func remainingLease(now: Int) -> Int {
+        guard owner != nil, let expires, expires > now, expires <= now + 15 else { return 0 }
+        return expires - now
+    }
 
     static func read(_ settings: ExtensionSettings) -> Self {
         (try? settings.extensionValue(for: "freeModels")?.decode(Self.self)) ?? Self()
@@ -31,7 +40,7 @@ struct FreeSettings: Codable, Equatable {
 
     func write(to settings: inout ExtensionSettings) throws {
         var values = settings.extensionValue(for: "freeModels")?.objectValue ?? [:]
-        for key in ["routeID", "request", "completed", "updated", "problem", "intervalMinutes"] { values.removeValue(forKey: key) }
+        for key in ["routeID", "request", "completed", "updated", "problem", "intervalMinutes", "owner", "expires", "retryAfter"] { values.removeValue(forKey: key) }
         var normalized = self
         normalized.intervalMinutes = interval
         let encoded = try ExtensionJSONValue.from(normalized)
@@ -40,87 +49,99 @@ struct FreeSettings: Codable, Equatable {
     }
 }
 
-/// 只有核心持有连接凭据。所有前端共享一份刷新计划，界面关闭后也能继续同步。
+/// 仅在菜单栏前端调度。Core 只接收通用目录查询和带版本的配置写入。
 @MainActor final class FreeExtension {
     static let shared = FreeExtension()
     static let pane = ExtensionPaneEntry(id: "freeModels") { store, _ in AnyView(FreePane(store: store)) }
-    typealias Fetch = @Sendable (RemoteModel, ExtensionSettings, ExtensionRegistry) async throws -> [String]
-    private let fetch: Fetch
-    private var observer: AnyCancellable?
+    typealias Fetch = @Sendable (RemoteModel) async throws -> [String]
+    private let fetch: Fetch?
+    private var observers = Set<AnyCancellable>()
     private var job: Task<Void, Never>?
-    private var installed: AppConfig?
-    private var generation = 0
+    private let owner = UUID()
+    private var running = false
+    private var available = false
 
-    init(fetch: @escaping Fetch = { try await ProviderModelCatalog.fetch(for: $0, settings: $1, registry: $2) }) {
+    init(fetch: Fetch? = nil) {
         self.fetch = fetch
     }
 
     deinit { job?.cancel() }
 
-    func start(in store: ConfigStore) {
+    func start(in store: ConfigStore, session: CoreSession? = nil) {
         job?.cancel()
-        installed = nil
-        observer = store.$config.receive(on: DispatchQueue.main).sink { [weak self, weak store] _ in
-            guard let self, let store else { return }
-            self.schedule(store)
-        }
+        observers.removeAll()
+        let capability = session?.$health.map { $0?.supportsProviderCatalog == true }.removeDuplicates().eraseToAnyPublisher()
+            ?? Just(fetch != nil).eraseToAnyPublisher()
+        Publishers.CombineLatest3(store.$config, store.$isCoreConnected, capability)
+            .receive(on: DispatchQueue.main).sink { [weak self, weak store] _, connected, supports in
+                guard let self, let store else { return }
+                self.available = connected && supports
+                if !self.available || !FreeSettings.read(store.config.extensions).enabled { self.job?.cancel() }
+                if !self.running { self.schedule(store) }
+            }.store(in: &observers)
     }
 
-    private func schedule(_ store: ConfigStore) {
-        let config = store.config
-        guard installed != config else { return }
-        let previous = installed
-        installed = config
-        let state = FreeSettings.read(config.extensions)
-        let was = previous.map { FreeSettings.read($0.extensions) }
-        let changed = previous?.remotes != config.remotes || state.enabled != was?.enabled
-            || previous?.fakes.filter { $0.fakeModelID.lowercased() == "free" } != config.fakes.filter { $0.fakeModelID.lowercased() == "free" }
-        guard changed || state.request != was?.request || state.interval != was?.interval else { return }
-        generation &+= 1
-        let ticket = generation
+    private var now: Int { Int(Date().timeIntervalSince1970) }
+
+    private func schedule(_ store: ConfigStore, backoff: Int = 0) {
         job?.cancel()
-        guard state.enabled else { return }
-        let minutes = state.interval
-        guard let seconds = state.firstDelay(now: Int(Date().timeIntervalSince1970), justEnabled: was?.enabled == false) else { return }
+        let state = FreeSettings.read(store.config.extensions)
+        guard available, store.isCoreConnected, state.enabled,
+              let seconds = state.firstDelay(now: now, justEnabled: false) else { return }
+        let lease = state.owner == owner ? 0 : state.remainingLease(now: now)
+        let wait = max(seconds, lease, backoff, max(0, min(state.retryAfter ?? 0, now + 300)) - now)
         job = Task { [weak self, weak store] in
-            // 重启或调整设置后沿用上次同步时间，避免频繁重启导致每日计划反复触发。
-            var delay: Duration = seconds == 0 ? .milliseconds(250) : .seconds(seconds)
-            while !Task.isCancelled {
-                do { try await Task.sleep(for: delay) } catch { return }
-                guard !Task.isCancelled, self?.generation == ticket, store != nil else { return }
-                if let store { await self?.run(store) }
-                guard minutes > 0 else { return }
-                delay = .seconds(minutes * 60)
-            }
+            // ContinuousClock 包含睡眠时间，唤醒后到期的任务只补一次。
+            do { try await Task.sleep(for: wait > 0 ? .seconds(wait) : .milliseconds(250), clock: .continuous) }
+            catch { return }
+            guard let self, let store, !Task.isCancelled else { return }
+            self.running = true
+            let retry = await self.run(store)
+            self.running = false
+            self.schedule(store, backoff: retry)
         }
     }
 
-    private func run(_ store: ConfigStore) async {
+    private func run(_ store: ConfigStore) async -> Int {
+        guard let sync = store.coreSync else { return 30 }
+        await sync.waitUntilIdle()
+        var state = FreeSettings.read(store.config.extensions)
+        guard !Task.isCancelled, available, state.enabled, state.firstDelay(now: now, justEnabled: false) == 0,
+              state.owner == owner || state.remainingLease(now: now) == 0 else { return 0 }
         do {
+            var config = store.config
+            state.owner = owner
+            state.expires = now + 15
+            try state.write(to: &config.extensions)
+            guard try await sync.commitIfCurrent(CoreConfigEdit(baseRevision: store.coreRevision, config: config)) else { return 1 }
+            try Task.checkCancellation()
             try await synchronize(store)
+            return 0
         } catch {
-            guard !Task.isCancelled else { return }
-            var settings = store.config.extensions
-            var state = FreeSettings.read(settings)
-            guard state.enabled else { return }
-            state.problem = error.localizedDescription
-            state.completed = state.request
-            do {
-                try state.write(to: &settings)
-                try store.saveOrganization(settings)
-            } catch { Log.shared.log("Free 模型同步状态保存失败") }
+            guard !Task.isCancelled else { return 0 }
+            var config = store.config
+            var current = FreeSettings.read(config.extensions)
+            guard current.owner == owner, current.request == state.request else { return 5 }
+            current.problem = error.localizedDescription
+            current.completed = state.request
+            current.owner = nil
+            current.expires = nil
+            current.retryAfter = now + 300
+            try? current.write(to: &config.extensions)
+            _ = try? await sync.commitIfCurrent(CoreConfigEdit(baseRevision: store.coreRevision, config: config))
+            return 5
         }
     }
 
     func synchronize(_ store: ConfigStore) async throws {
         let initial = store.config
         let settings = FreeSettings.read(initial.extensions)
-        guard settings.enabled else { return }
+        guard settings.enabled, let sync = store.coreSync, settings.owner == owner else { return }
         try FreeMerge.validateRoute(in: initial, state: settings)
         let providers = store.groupedRemotes()
-        let registry = store.registry
         var catalogs: [String: [String]] = [:]
-        let fetch = self.fetch
+        let request = sync.catalogRequest
+        let fetch: Fetch = self.fetch ?? { try await ProviderCatalogAPI.fetch(id: $0.id, request: request) }
         // 每个供应商一个并发任务。所有任务共用本轮截止时间，分页也不能重置计时。
         let deadline = ContinuousClock.now + .seconds(3)
         await withTaskGroup(of: (String, [String]?)?.self) { group in
@@ -138,7 +159,7 @@ struct FreeSettings: Codable, Equatable {
                 let name = provider.provider
                 group.addTask {
                     guard !Task.isCancelled else { return nil }
-                    let models = try? await fetch(first, initial.extensions, registry)
+                    let models = try? await fetch(first)
                     return ContinuousClock.now < deadline ? (name, models) : nil
                 }
                 pending += 1
@@ -151,18 +172,20 @@ struct FreeSettings: Codable, Equatable {
         try Task.checkCancellation()
         var config = store.config
         var state = FreeSettings.read(config.extensions)
-        guard state.enabled, state.request == settings.request, state.interval == settings.interval,
-              config.remotes == initial.remotes else { return }
-        try FreeMerge.apply(to: &config, catalogs: catalogs, state: &state)
+        guard state.enabled, state.owner == owner, state.request == settings.request, state.interval == settings.interval,
+              config.remotes == initial.remotes, !sync.hasPendingWrites else { return }
+        let templates = try FreeMerge.apply(to: &config, catalogs: catalogs, state: &state)
+        state.owner = nil
+        state.expires = nil
+        state.retryAfter = nil
         state.unavailable = providers.map(\.provider).filter { catalogs[$0] == nil }.sorted()
         state.completed = state.request
         state.problem = nil
         state.updated = Int(Date().timeIntervalSince1970)
         try state.write(to: &config.extensions)
         // 与手动编辑共用校验、持久化和路由更新，整个目录只提交一次。
-        let edit = CoreConfigEdit(baseRevision: store.coreRevision, config: config)
-        _ = try store.applyCoreEdit(JSONEncoder().encode(edit))
-        installed = store.config
+        let edit = CoreConfigEdit(baseRevision: store.coreRevision, config: config, templates: templates)
+        _ = try await sync.commitIfCurrent(edit)
     }
 }
 
@@ -176,20 +199,23 @@ private struct FreePane: View {
     @StateObject private var feedback = FreeFeedback()
     private var state: FreeSettings { FreeSettings.read(store.config.extensions) }
     private var supportsManual: Bool { session.connected && session.version.compare("2.0.4", options: .numeric) != .orderedAscending }
-    private var supported: Bool { session.connected && session.version.compare("2.0.6", options: .numeric) != .orderedAscending }
+    private var supported: Bool { session.connected && session.health?.supportsProviderCatalog == true }
 
     private func change(_ enabled: Bool, interval: Int? = nil, refresh: Bool = false) {
         do {
             var next = state
             if enabled {
                 guard supported || (supportsManual && refresh && next.enabled) else {
-                    throw CoreConfigError.invalid("请先连接 2.0.6 或更高版本的核心。")
+                    throw CoreConfigError.invalid("请先更新到支持供应商模型目录查询的核心。")
                 }
                 try FreeMerge.validateRoute(in: store.config, state: next)
             }
             if let interval { next.intervalMinutes = interval }
             if refresh || (enabled && !next.enabled && next.interval > 0) { next.request = UUID() }
             if !enabled || interval == 0 { next.request = next.completed }
+            next.owner = nil
+            next.expires = nil
+            next.retryAfter = nil
             next.enabled = enabled
             var settings = store.config.extensions
             try next.write(to: &settings)
@@ -225,8 +251,8 @@ private struct FreePane: View {
                     Button("立即更新") { change(true, refresh: true) }.disabled(!info.enabled || !supportsManual)
                 }
                 if !supported {
-                    Text("按天更新需要核心 2.0.6 或更高版本。请在「通用」中更新核心。").foregroundStyle(AppDesign.warning)
-                } else if info.enabled && info.request != info.completed {
+                    Text("前端同步需要核心支持模型目录查询。请在「通用」中更新核心。").foregroundStyle(AppDesign.warning)
+                } else if info.enabled && (info.request != info.completed || info.remainingLease(now: Int(Date().timeIntervalSince1970)) > 0) {
                     Text("正在更新模型目录…").foregroundStyle(.secondary)
                 }
                 if let updated = info.updated {
@@ -241,7 +267,7 @@ private struct FreePane: View {
                 else if let error = info.problem, info.enabled && info.request == info.completed {
                     Text(error).foregroundStyle(AppDesign.danger)
                 }
-                Text((info.interval == 0 ? "仅点击「立即更新」时拉取。" : "启用后立即拉取，之后按所选间隔更新。")
+                Text((info.interval == 0 ? "仅点击「立即更新」时拉取。" : "菜单栏应用运行时自动更新，退出后暂停，下次启动时补齐到期更新。")
                      + "并发拉取，3 秒超时。匹配不区分大小写，名称含 free 不保证免费。停用后保留路由和已导入的模型。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }

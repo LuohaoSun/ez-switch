@@ -111,6 +111,28 @@ final class CoreConfigSync {
 
     // MARK: 前端 → 核心
 
+    var catalogRequest: CoreConfigRequest { request }
+
+    /// 后台任务只对读取时的版本提交一次，不乐观覆盖前端正在编辑的镜像。
+    /// 其它客户端已先提交时采用最新快照，调用者重新计算，无须弹出手动保存错误。
+    func commitIfCurrent(_ edit: CoreConfigEdit) async throws -> Bool {
+        guard isConnected, let port, !hasPendingWrites, confirmed?.revision == edit.baseRevision else { return false }
+        let gen = generation
+        do {
+            let data = try await request(Self.path, "PUT", Self.encoder.encode(edit))
+            guard gen == generation else { return false }
+            let result = try JSONDecoder().decode(CoreConfigSnapshot.self, from: data)
+            guard CoreConfigValidator.validate(result.config) == nil else { throw SyncFailure.invalidResponse }
+            accept(result, port: port)
+            return !hasPendingWrites && confirmed?.revision == result.revision
+        } catch let error as CoreRequestFailure where error.statusCode == 409 {
+            if gen == generation, let data = error.responseBody,
+               let latest = try? JSONDecoder().decode(CoreConfigSnapshot.self, from: data),
+               CoreConfigValidator.validate(latest.config) == nil { accept(latest, port: port) }
+            return false
+        }
+    }
+
     func copyProvider(_ copy: ProviderCopy) async throws {
         let gen = generation
         await waitUntilIdle()

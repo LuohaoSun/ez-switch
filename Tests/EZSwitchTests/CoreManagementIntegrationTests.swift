@@ -36,7 +36,7 @@ enum CoreMgmtHarnessError: Error, CustomStringConvertible {
 
 /// 一个独立的“核心”：真实 `CoreManagement` + `CoreAuthService` + `ConfigStore`，监听 `127.0.0.1:0`。
 @MainActor
-private final class CoreMgmtHarness {
+final class CoreMgmtHarness {
     let root: URL
     let configURL: URL
     /// 核心自己的 CoreAuth 私有目录（`local-credential.json` / `paired-devices.json`）。
@@ -49,7 +49,7 @@ private final class CoreMgmtHarness {
     /// `/api/v1/shutdown` 回调的触发记录；任何用例结束时都必须为空。
     let shutdownRequests: Recorder<String>
 
-    init() throws {
+    init(catalogs: ProviderCatalogAPI? = nil) throws {
         let environment = ProcessInfo.processInfo.environment
         for key in ["EZSWITCH_PORT", "MODELROUTER_PORT"] where environment[key] != nil {
             throw CoreMgmtHarnessError.portOverrideInEnvironment(key)
@@ -73,7 +73,7 @@ private final class CoreMgmtHarness {
             let authDirectory = coreDirectory.appendingPathComponent("auth", isDirectory: true)
             let auth = try CoreAuthService(directory: authDirectory)
             let shutdownRequests = Recorder<String>()
-            let management = CoreManagement(store: store, auth: auth) { shutdownRequests.append("shutdown") }
+            let management = CoreManagement(store: store, auth: auth, catalogs: catalogs) { shutdownRequests.append("shutdown") }
 
             store.startServer(management: { await management.handle($0) })
             guard store.serverError == nil, let bound = store.runningPort,
@@ -476,6 +476,55 @@ enum CoreMgmtEventsProofFault: String, CaseIterable, Sendable, CustomTestStringC
 @Suite("Core management integration", .serialized)
 @MainActor
 struct CoreManagementIntegrationTests {
+    @Test func catalogOverLoopbackSharesInflightLookupWithoutExposingProviderSecrets() async throws {
+        let calls = Recorder<Bool>()
+        let catalogs = ProviderCatalogAPI { remote, _, _ in
+            calls.append(remote.apiKey == "fixture-secret" && remote.extraHeaders["X-API-Key"] == "fixture-header")
+            if remote.name.hasPrefix("Failure ·") {
+                throw NSError(domain: "fixture-secret", code: 1,
+                              userInfo: [NSLocalizedDescriptionKey: "fixture-header"])
+            }
+            try await Task.sleep(for: .milliseconds(250))
+            return ["alpha", "beta"]
+        }
+        let core = try CoreMgmtHarness(catalogs: catalogs)
+        defer { core.tearDown() }
+        let transport = CoreTransport(port: core.port, credential: core.localCredential, serverID: core.auth.serverID)
+        let health = try CoreHealth(data: try await transport.request(CoreAPI.healthPath, method: "GET", body: nil))
+        #expect(health.supportsProviderCatalog)
+        #expect(try !CoreHealth(data: Data(#"{"version":"3.0.0"}"#.utf8)).supportsProviderCatalog)
+        for name in ["Sample", "Failure"] {
+            #expect(core.store.addProvider(name: name, modelIDs: ["a", "b"], apiKey: "fixture-secret",
+                                           extraHeaders: ["X-API-Key": "fixture-header"],
+                                           apiEndpoints: .all(baseURL: "https://example.invalid/v1")) == nil)
+        }
+        let config = core.store.coreSnapshot().config
+        let wire = Recorder<String>()
+        let request: CoreConfigRequest = { path, method, body in
+            wire.append(String(decoding: body ?? Data(), as: UTF8.self))
+            let data = try await transport.request(path, method: method, body: body)
+            wire.append(String(decoding: data, as: UTF8.self))
+            return data
+        }
+        async let a = ProviderCatalogAPI.fetch(id: config.remotes[0].id, request: request)
+        async let b = ProviderCatalogAPI.fetch(id: config.remotes[1].id, request: request)
+        let results = try await [a, b]
+        #expect(results == [["alpha", "beta"], ["alpha", "beta"]])
+        #expect(calls.values == [true])
+        #expect(!wire.values.joined().contains("fixture-"))
+        for id in [UUID(), config.remotes[2].id] {
+            do {
+                _ = try await ProviderCatalogAPI.fetch(id: id, request: request)
+                Issue.record("失效 ID 和上游失败不能返回空目录")
+            } catch let error as CoreTransportError {
+                #expect(error.statusCode >= 400)
+                #expect(!String(decoding: error.responseBody ?? Data(), as: UTF8.self).contains("fixture-"))
+            }
+        }
+        #expect(calls.values == [true, true])
+        #expect(core.store.coreSnapshot().config == config)
+    }
+
 
     @Test func duplicateProviderOverLoopbackKeepsOriginalRoutesAndRedactsResponse() async throws {
         let core = try CoreMgmtHarness()

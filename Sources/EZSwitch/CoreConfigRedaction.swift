@@ -112,9 +112,29 @@ enum CoreConfigRedaction {
     // MARK: 还原
 
     /// 把前端回传的配置里的占位符还原成 `current`（核心真实配置）里的原值。
-    static func restore(_ incoming: AppConfig, from current: AppConfig) throws -> AppConfig {
+    static func restore(_ incoming: AppConfig, from current: AppConfig,
+                        templates: [UUID: UUID] = [:]) throws -> AppConfig {
         let existing = Dictionary(current.remotes.map { ($0.id, $0) },
                                   uniquingKeysWith: { first, _ in first })
+        if !templates.isEmpty {
+            // 目录替换可能把旧记录全部删除。只信任当前版本里的模板，不接受串联引用或同时编辑模板。
+            let submitted = Dictionary(incoming.remotes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+            for (newID, sourceID) in templates {
+                guard existing[newID] == nil, let target = submitted[newID], let source = existing[sourceID] else {
+                    throw CoreConfigError.invalid("新模型或供应商模板已变更，请重新获取模型目录。")
+                }
+                var expected = redact(source)
+                if let retained = submitted[sourceID], retained != expected {
+                    throw CoreConfigError.invalid("供应商模板已被修改，请重新获取模型目录。")
+                }
+                expected.id = newID
+                expected.model = target.model
+                expected.name = "\(splitProviderModel(source.name).provider) · \(target.model)"
+                guard target == expected else {
+                    throw CoreConfigError.unresolvedPlaceholder("新模型须沿用原供应商和完整连接配置")
+                }
+            }
+        }
         let currentProviders = Set(current.remotes.map { splitProviderModel($0.name).provider })
         // 既有远端被挪进另一个「已存在」的供应商（改名为新名字属于整体改名，不算）。
         func move(of remote: RemoteModel) -> CoreCredentialBinding.ProviderMove? {
@@ -128,8 +148,8 @@ enum CoreConfigRedaction {
         var out = incoming
         out.remotes = try incoming.remotes.map { remote in
             let original = existing[remote.id]
-            var template: RemoteModel?
-            if original == nil {
+            var template = templates[remote.id].flatMap { existing[$0] }
+            if original == nil && template == nil {
                 let provider = splitProviderModel(remote.name).provider
                 // 模板只能来自「仍在自己供应商里」的既有成员：被挪走的成员不能把原供应商的密钥带过来。
                 let candidates = incoming.remotes

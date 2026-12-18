@@ -31,9 +31,10 @@ import Testing
     @Test func manualOnlyPersistsAndDoesNotRunOnStartupOrConfigChanges() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try fixture(dir)
+        let host = try fixture(dir)
+        let store = client(host)
         let calls = Calls()
-        let service = FreeExtension { _, _, _ in await calls.increment(); return ["free"] }
+        let service = FreeExtension { _ in await calls.increment(); return ["free"] }
         var settings = store.config.extensions
         var info = FreeSettings(enabled: true)
         try info.write(to: &settings)
@@ -67,8 +68,8 @@ import Testing
     @Test func concurrentCatalogsHaveOneThreeSecondDeadline() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try fixture(dir)
-        var config = store.config
+        let host = try fixture(dir)
+        var config = host.config
         for i in 1...6 {
             var remote = config.remotes[0]
             remote.id = UUID()
@@ -76,16 +77,18 @@ import Testing
             config.remotes.append(remote)
         }
         try FreeSettings(enabled: true).write(to: &config.extensions)
-        _ = try store.applyCoreEdit(JSONEncoder().encode(CoreConfigEdit(baseRevision: store.coreRevision, config: config)))
+        _ = try host.applyCoreEdit(JSONEncoder().encode(CoreConfigEdit(baseRevision: host.coreRevision, config: config)))
+        let store = client(host)
         let calls = Calls()
-        let service = FreeExtension { remote, _, _ in
+        let service = FreeExtension { remote in
             await calls.increment()
             if remote.name.hasPrefix("P6 ·") { return ["new:FREE"] }
             try await Task.sleep(for: .seconds(10))
             return ["late-free"]
         }
         let start = ContinuousClock.now
-        try await service.synchronize(store)
+        service.start(in: store)
+        try await waitForSync(store)
         let elapsed = start.duration(to: .now)
         #expect(elapsed >= .milliseconds(2900) && elapsed < .seconds(5))
         #expect(await calls.count == 9)
@@ -106,25 +109,50 @@ import Testing
         return ConfigStore(configURL: url)
     }
 
+    private func client(_ host: ConfigStore) -> ConfigStore {
+        let mirror = ConfigStore(remoteRequest: { path, method, body in
+            guard path == CoreConfigSync.path, method == "PUT", let body else { throw URLError(.badURL) }
+            return try await MainActor.run {
+                do { return try JSONEncoder().encode(host.applyCoreEdit(body)) }
+                catch let error as CoreConfigError {
+                    throw CoreTransportError.http(status: error.httpStatus, body: error.responseBody)
+                }
+            }
+        }, usageStore: host.usageStore)
+        mirror.acceptCoreSnapshot(host.coreSnapshot(), port: 8788)
+        return mirror
+    }
+
+    private func waitForSync(_ store: ConfigStore) async throws {
+        for _ in 0..<200 {
+            if FreeSettings.read(store.config.extensions).updated != nil { return }
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        Issue.record("前端未完成同步")
+    }
+
     @Test func syncCommitsOnceAndPersistsWithPartialFailure() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let store = try fixture(dir)
         let calls = Calls()
-        let service = FreeExtension { remote, _, _ in
+        let service = FreeExtension { remote in
             await calls.increment()
             if remote.name.hasPrefix("B ·") { throw URLError(.timedOut) }
             return ["vendor:FREE", "other", "vendor:FREE"]
         }
-        try await service.synchronize(store)
+        let mirror = client(store)
+        service.start(in: mirror)
         #expect(await calls.count == 0)
         var settings = store.config.extensions
         try FreeSettings(enabled: true, request: UUID()).write(to: &settings)
         try store.saveOrganization(settings)
         let before = store.coreRevision
-        try await service.synchronize(store)
+        mirror.acceptCoreSnapshot(store.coreSnapshot(), port: 8788)
+        try await waitForSync(mirror)
         #expect(await calls.count == 3)
-        #expect(store.coreRevision == before + 1)
+        #expect(store.coreRevision == before + 2) // 先取得执行权，再原子提交模型与路由。
+        #expect(mirror.config == store.coreSnapshot().config)
         let route = try #require(store.config.fakes.first)
         #expect(route.fakeModelID == "free" && route.orderedRemoteIDs.count == 3)
         let state = FreeSettings.read(store.config.extensions)
@@ -140,9 +168,10 @@ import Testing
     @Test func startupManualTriggerAndDisable() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
-        let store = try fixture(dir)
+        let host = try fixture(dir)
+        let store = client(host)
         let calls = Calls()
-        let service = FreeExtension { _, _, _ in await calls.increment(); return ["free-1"] }
+        let service = FreeExtension { _ in await calls.increment(); return ["free-1"] }
         func change(_ enabled: Bool) throws {
             var settings = store.config.extensions
             var info = FreeSettings.read(settings)
@@ -167,5 +196,37 @@ import Testing
         try await Task.sleep(nanoseconds: 650_000_000)
         #expect(await calls.count == 6)
         #expect(store.config.fakes.first?.orderedRemoteIDs.count == 3)
+    }
+
+    @Test func twoFrontendsOnlyFetchOnceAndExpiredWorkCanBeTakenOver() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let host = try fixture(dir)
+        var settings = host.config.extensions
+        var info = FreeSettings(enabled: true, intervalMinutes: 2880)
+        info.owner = UUID()
+        info.expires = Int(Date().timeIntervalSince1970) - 1
+        try info.write(to: &settings)
+        try host.saveOrganization(settings)
+        let a = client(host), b = client(host), calls = Calls()
+        let fetch: FreeExtension.Fetch = { remote in
+            #expect(CoreConfigRedaction.containsPlaceholder(remote))
+            await calls.increment()
+            try await Task.sleep(for: .milliseconds(80))
+            return ["alpha-free"]
+        }
+        let first = FreeExtension(fetch: fetch), second = FreeExtension(fetch: fetch)
+        first.start(in: a)
+        second.start(in: b)
+        try await waitForSync(host)
+        a.acceptCoreSnapshot(host.coreSnapshot(), port: 8788)
+        b.acceptCoreSnapshot(host.coreSnapshot(), port: 8788)
+        try await Task.sleep(for: .milliseconds(450))
+        #expect(await calls.count == 3)
+        #expect(FreeSettings.read(host.config.extensions).owner == nil)
+        #expect(host.config.fakes.count == 1)
+        #expect(host.config.fakes.first?.orderedRemoteIDs.count == 3)
+        #expect(a.configSaveError == nil && b.configSaveError == nil)
+        withExtendedLifetime((first, second)) {}
     }
 }

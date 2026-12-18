@@ -130,7 +130,7 @@ enum CoreConfigPlanner {
         }
         // 还原即地址绑定的执行点：占位符只会沿用给原来的地址 / 供应商，否则抛 `unresolvedPlaceholder`
         // （正文写明原因并要求重新输入），不会把真实密钥发往改过的地址。
-        let restored = try CoreConfigRedaction.restore(edit.config, from: current)
+        let restored = try CoreConfigRedaction.restore(edit.config, from: current, templates: edit.templates)
         let changed = CoreConfigValidator.changedRemoteIDs(restored, versus: current)
         if let problem = CoreConfigValidator.residualPlaceholderProblem(restored, remoteIDs: changed) {
             throw CoreConfigError.invalid(problem)

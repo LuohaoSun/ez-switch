@@ -25,7 +25,8 @@ import Foundation
         }
     }
 
-    static func apply(to config: inout AppConfig, catalogs: [String: [String]], state: inout FreeSettings) throws {
+    @discardableResult
+    static func apply(to config: inout AppConfig, catalogs: [String: [String]], state: inout FreeSettings) throws -> [UUID: UUID] {
         try validateRoute(in: config, state: state)
         let index = config.fakes.firstIndex { $0.id == state.routeID && $0.fakeModelID == "free" }
         var route = index.map { config.fakes[$0] }
@@ -41,6 +42,7 @@ import Foundation
         var removed = Set<UUID>()
         var imported: [String: String] = [:]
         var candidates: [UUID] = []
+        var templates: [UUID: UUID] = [:]
         for provider in providers.keys.sorted(by: naturalOrder) {
             guard let members = providers[provider], let template = members.first, let last = members.last else { continue }
             // 缺失表示拉取失败。成功但为空的目录则应移除这个供应商的所有候选。
@@ -66,6 +68,7 @@ import Foundation
                 remote.id = UUID()
                 remote.name = "\(provider) · \(model)"
                 remote.model = model
+                templates[remote.id] = template.id
                 return remote
             }
             var added: [RemoteModel] = []
@@ -108,6 +111,7 @@ import Foundation
         if let index { config.fakes[index] = route } else { config.fakes.append(route) }
         state.routeID = route.id
         state.imported = imported
+        return templates
     }
 }
 #endif

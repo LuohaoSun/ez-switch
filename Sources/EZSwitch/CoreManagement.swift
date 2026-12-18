@@ -4,7 +4,7 @@ import Combine
 /// Core owns all durable application state. HTTP commands execute on the same actor as the CLI and file watcher.
 @MainActor final class CoreManagement {
     // 安装目录按版本隔离。发布包含核心变更的构建时递增，保留旧版本用于回滚。
-    static let version = "2.0.6"
+    static let version = "2.0.7"
     let store: ConfigStore
     let auth: CoreAuthService
     private let shutdown: () -> Void
@@ -15,7 +15,10 @@ import Combine
     private lazy var icons = ProviderIconCache(directory: store.configURL.deletingLastPathComponent()
         .appendingPathComponent("ProviderIcons", isDirectory: true))
 
-    init(store: ConfigStore, auth: CoreAuthService, shutdown: @escaping () -> Void) {
+    private let catalogs: ProviderCatalogAPI
+
+    init(store: ConfigStore, auth: CoreAuthService, catalogs: ProviderCatalogAPI? = nil, shutdown: @escaping () -> Void) {
+        self.catalogs = catalogs ?? ProviderCatalogAPI()
         self.store = store
         self.auth = auth
         self.shutdown = shutdown
@@ -79,8 +82,11 @@ import Combine
             case ("GET", "/api/v1/version"), ("GET", "/api/v1/health"):
                 return response(200, try JSONSerialization.data(withJSONObject: [
                     "status":"ok", "version":Self.version, "apiVersion":1, "minApiVersion":1,
+                    "capabilities": [ProviderCatalogAPI.capability],
                     "pid":getpid(), "port":store.runningPort ?? 0, "activeRequests":ActivityStore.shared.activeCount
                 ]))
+            case ("POST", ProviderCatalogAPI.path):
+                return response(200, try await catalogs.handle(body: req.body, store: store))
             case ("POST", ProviderCopy.path):
                 let copy = try JSONDecoder().decode(ProviderCopy.self, from: req.body)
                 return response(200, try JSONEncoder().encode(copy.apply(in: store)))

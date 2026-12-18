@@ -52,15 +52,17 @@ struct CoreHealth: Equatable, Sendable {
     /// 进行中的请求数。
     var activeRequests: Int
     var port: Int?
+    var supportsProviderCatalog: Bool
 
     init(status: String = "ok", version: String, apiVersion: Int? = nil, minClientAPIVersion: Int? = nil,
-         activeRequests: Int = 0, port: Int? = nil) {
+         activeRequests: Int = 0, port: Int? = nil, supportsProviderCatalog: Bool = false) {
         self.status = status
         self.version = version
         self.apiVersion = apiVersion
         self.minClientAPIVersion = minClientAPIVersion
         self.activeRequests = activeRequests
         self.port = port
+        self.supportsProviderCatalog = supportsProviderCatalog
     }
 
     init(data: Data) throws {
@@ -82,7 +84,8 @@ struct CoreHealth: Equatable, Sendable {
                   version: (CoreJSONFields.string(object, CoreJSONFields.versionKeys) ?? "")
                       .trimmingCharacters(in: .whitespacesAndNewlines),
                   apiVersion: api.version, minClientAPIVersion: api.minClient,
-                  activeRequests: max(0, active ?? 0), port: CoreJSONFields.int(object, ["port"]))
+                  activeRequests: max(0, active ?? 0), port: CoreJSONFields.int(object, ["port"]),
+                  supportsProviderCatalog: (object["capabilities"] as? [String])?.contains(ProviderCatalogAPI.capability) == true)
     }
 
     /// 核心明确报告了非就绪状态（缺省视为就绪）。

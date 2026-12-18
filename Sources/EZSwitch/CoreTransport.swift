@@ -300,6 +300,8 @@ final class URLSessionCoreHTTPClient: CoreHTTPClient, @unchecked Sendable {
 
     init(requestTimeout: TimeInterval = 30) {
         let configuration = URLSessionConfiguration.ephemeral
+        // 所有管理请求都走同一个回环地址。目录并发查询时给事件流、心跳和配置写入留出连接。
+        configuration.httpMaximumConnectionsPerHost = 64
         configuration.connectionProxyDictionary = [:]
         configuration.httpCookieStorage = nil
         configuration.httpShouldSetCookies = false

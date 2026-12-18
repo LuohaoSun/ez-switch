@@ -882,8 +882,15 @@ private struct ModelCatalogSheet: View {
         draft.error = nil
         draft.applyError = nil
         do {
-            let fetched = try await ProviderModelCatalog.fetch(
-                for: remote, settings: store.config.extensions, registry: store.registry)
+            let fetched: [String]
+            if let sync = store.coreSync, CoreSession.shared.health?.supportsProviderCatalog == true {
+                fetched = try await ProviderCatalogAPI.fetch(id: remote.id, interactive: true, request: sync.catalogRequest)
+            } else {
+                // 本地配置和旧核心仍可查询公开目录，已脱敏的凭据不会发送到供应商。
+                fetched = try await ProviderModelCatalog.fetch(
+                    for: remote, settings: store.config.extensions, registry: store.registry)
+            }
+            try Task.checkCancellation()
             draft.models = fetched
             draft.selected = previouslyDisplayed.isEmpty
                 ? ModelCatalogSelection.initialSelection(models: fetched, existing: existingModelIDs)
