@@ -242,44 +242,38 @@ struct RouteWorkspaceView: View {
     // MARK: 供应商面板
 
     private func supplierPanelHeader(names: [String]) -> some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                panelTitle("供应商", count: names.count, help: "显示 \(names.count) 个供应商")
-                Spacer(minLength: 0)
-                WorkspaceSearchField(query: $ui.query, kind: .provider)
-                    .frame(minWidth: 74, idealWidth: 160, maxWidth: 220)
-                NewGroupButton(store: store, kind: .provider)
-            }
-            .frame(minHeight: CollapsibleMetrics.panelHeaderHeight)
-            HStack(spacing: 4) {
+        HStack(spacing: 6) {
+            panelTitle("供应商", count: names.count, help: "显示 \(names.count) 个供应商")
+            Spacer(minLength: 0)
+            WorkspaceSearchField(query: $ui.query, kind: .provider)
+                .frame(minWidth: 74, idealWidth: 160, maxWidth: 220)
+            Menu {
                 Picker("筛选供应商", selection: $ui.filter) {
                     ForEach(ProviderFilter.allCases, id: \.self) { filter in
                         Text(filter.rawValue).tag(filter)
                     }
                 }
-                .pickerStyle(.segmented)
-                .labelsHidden()
-                .controlSize(.small)
-                .frame(maxWidth: 300)
-                Spacer(minLength: 0)
-                Menu {
-                    Picker("显示密度", selection: $compact) {
-                        Text("标准视图").tag(false)
-                        Text("紧凑视图").tag(true)
-                    }
-                    .pickerStyle(.inline)
-                } label: {
-                    Image(systemName: compact ? "list.bullet" : "rectangle.grid.1x2")
-                        .frame(width: 22, height: 22)
+                .pickerStyle(.inline)
+                Divider()
+                Picker("显示密度", selection: $compact) {
+                    Text("标准视图").tag(false)
+                    Text("紧凑视图").tag(true)
                 }
-                .fixedSize()
-                .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .help("显示密度")
-                .accessibilityLabel("显示密度")
-                collapseAllButton(names: names)
+                .pickerStyle(.inline)
+            } label: {
+                Image(systemName: ui.filter == .all ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                    .foregroundStyle(ui.filter == .all ? Color.secondary : AppDesign.brand)
+                    .frame(width: 22, height: 22)
             }
-            .frame(height: 24)
+            .fixedSize()
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .help("筛选与显示密度（\(ui.filter.rawValue)）")
+            .accessibilityLabel("筛选与显示密度")
+            .accessibilityValue(ui.filter.rawValue)
+            collapseAllButton(names: names)
+            NewGroupButton(store: store, kind: .provider)
         }
+        .frame(minHeight: CollapsibleMetrics.panelHeaderHeight)
     }
 
     private var supplierPanel: some View {
