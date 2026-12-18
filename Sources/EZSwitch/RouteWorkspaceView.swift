@@ -281,8 +281,11 @@ struct RouteWorkspaceView: View {
             ) {
                 // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
                 HStack(spacing: 10) {
-                    ProviderBrandTile(brandKey: icons.brandKey(for: group.provider), label: group.provider, size: 28,
-                                      source: icons.source(for: group.provider))
+                    // 图标放大到原 16.8 pt 的 137.5%，保留原来的 28 pt 占位。
+                    ProviderGlyph(brandKey: icons.brandKey(for: group.provider), label: group.provider,
+                                  size: 23.1, source: icons.source(for: group.provider))
+                        .frame(width: 28, height: 28)
+                        .accessibilityHidden(true)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(group.provider)
                             .font(.subheadline.weight(.semibold))
