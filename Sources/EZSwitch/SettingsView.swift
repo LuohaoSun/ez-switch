@@ -142,8 +142,8 @@ struct SettingsView: View {
                 NativeSettingsSplit(isSidebarVisible: $nav.sidebarVisible,
                                     sidebar: sidebar,
                                     detail: detail)
-                // 让整个分栏位于工具栏下方，滚动时裁掉越过内容边界的部分。
-                .clipped()
+                // 侧栏材质延伸到窗口顶部。右侧正文在自己的安全区内裁剪。
+                .ignoresSafeArea(.container, edges: .top)
                 .toolbar {
                     ToolbarItem(placement: .navigation) {
                         Button {
@@ -166,7 +166,7 @@ struct SettingsView: View {
             }
         }
         .navigationTitle(nav.section.title)
-        .toolbarBackground(.visible, for: .windowToolbar)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .background(WindowActivator().frame(width: 0, height: 0))
         .frame(minWidth: 1000, minHeight: 640)
     }
@@ -265,7 +265,8 @@ struct SettingsView: View {
                 .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppDesign.canvas)
+        .clipped()
+        .background(AppDesign.canvas.ignoresSafeArea(.container, edges: .top))
         .tint(AppDesign.brand)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: nav.section)
     }

@@ -39,14 +39,19 @@ struct SettingsLayoutTests {
             if #available(macOS 14, *) {
                 let split = try #require(firstSplit(in: host.view))
                 let top = window.contentLayoutRect.maxY
-                #expect(split.convert(split.bounds, to: nil).maxY <= top + 1)
+                let sidebar = try #require(split.arrangedSubviews.first)
+                let detail = try #require(split.arrangedSubviews.last)
+                let fullHeight = host.view.convert(host.view.bounds, to: nil).maxY
+                #expect(abs(sidebar.convert(sidebar.bounds, to: nil).maxY - fullHeight) <= 1)
+                let detailTop = detail.convert(detail.safeAreaRect, to: nil).maxY
+                #expect(abs(detailTop - top) <= 1)
                 if section == .general || section == .extensions {
-                    for scroll in scrollViews(in: split) where scroll.hasVerticalScroller {
+                    for scroll in scrollViews(in: detail) where scroll.hasVerticalScroller {
                         let clip = scroll.contentView
                         let offset = max(0, clip.documentRect.height - clip.bounds.height)
                         clip.scroll(to: NSPoint(x: 0, y: offset))
                         scroll.reflectScrolledClipView(clip)
-                        #expect(clip.convert(clip.bounds, to: nil).maxY <= top + 1)
+                        #expect(clip.convert(clip.visibleRect, to: nil).maxY <= top + 1)
                     }
                 }
             }
