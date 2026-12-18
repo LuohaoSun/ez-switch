@@ -5,7 +5,7 @@ import Charts
 /// 用量统计页。数据全部来自本机 UsageStore；不做费用估算，标签统一是 Token 与缓存命中。
 ///
 /// 视觉：`AppDesign.canvas` 画布 + `AppDesign.surface` 卡片；总览是一张卡片里用发丝线分隔的五个指标，
-/// `chartInput` = 输入、`chartOutput` = 输出，图表、图例、比例条与指标色点共用这两条数据色。
+/// `chartInput` = 输入、`chartOutput` = 输出，图表、图例与指标色点共用这两条数据色。
 struct UsageView: View {
     let store: UsageStore
 
@@ -479,7 +479,6 @@ struct UsageView: View {
 
     private var detailsCard: some View {
         let groups = model.sortedUsageGroups
-        let maxTotal = groups.map { $0.totals.total }.max() ?? 0
         return VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 12) {
                 HStack(spacing: 8) {
@@ -505,7 +504,7 @@ struct UsageView: View {
                     HoverableTableRow(horizontalPadding: UsageCardMetrics.tableInset,
                                       isSelected: model.selectedUsageGroupID == row.id,
                                       onSelect: { model.toggleUsageGroupSelection(row) }) {
-                        groupRow(row, maxTotal: maxTotal)
+                        groupRow(row)
                     }
                     if row.id != groups.last?.id {
                         Divider()
@@ -608,7 +607,7 @@ struct UsageView: View {
         }
     }
 
-    private func groupRow(_ row: UsageGroupRow, maxTotal: Int) -> some View {
+    private func groupRow(_ row: UsageGroupRow) -> some View {
         let totals = row.totals
         return columnLayout {
             VStack(alignment: .leading, spacing: 2) {
@@ -628,7 +627,6 @@ struct UsageView: View {
                         .font(.caption2)
                         .foregroundStyle(.tertiary)
                 }
-                shareBar(totals, maxTotal: maxTotal)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
             .help((row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)\n")
@@ -643,20 +641,6 @@ struct UsageView: View {
             cacheRateCell(totals)
         }
         .padding(.vertical, 6)
-    }
-
-    /// 名称下方的比例条：`chartInput` = 输入、`chartOutput` = 输出，长度按全表最大总量归一，行与行之间可直接比较。
-    @ViewBuilder
-    private func shareBar(_ totals: UsageTotals, maxTotal: Int) -> some View {
-        if maxTotal > 0 {
-            let scale = Double(maxTotal)
-            ShareBar(segments: [
-                ShareBar.Segment(fraction: Double(max(totals.input, 0)) / scale, color: AppDesign.chartInput),
-                ShareBar.Segment(fraction: Double(max(totals.output, 0)) / scale, color: AppDesign.chartOutput)
-            ])
-            .frame(maxWidth: 140)
-            .padding(.top, 2)
-        }
     }
 
     private func isPartial(_ totals: UsageTotals) -> Bool {

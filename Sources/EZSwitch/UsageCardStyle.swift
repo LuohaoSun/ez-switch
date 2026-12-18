@@ -474,37 +474,6 @@ struct StatsMeterBar: View {
     }
 }
 
-/// 明细表名称列下方的细比例条：按分段着色，整体不超过轨道，圆角裁切。
-/// 比例以全表最大值为 1，所以同一张表里的条长可以横向比较。
-struct ShareBar: View {
-    struct Segment {
-        let fraction: Double
-        let color: Color
-    }
-
-    let segments: [Segment]
-
-    var body: some View {
-        let total = segments.reduce(0.0) { $0 + max($1.fraction, 0) }
-        let normalizer = total > 1 ? total : 1
-        GeometryReader { geometry in
-            ZStack(alignment: .leading) {
-                Capsule().fill(UsagePalette.track)
-                HStack(spacing: 0) {
-                    ForEach(Array(segments.enumerated()), id: \.offset) { _, segment in
-                        Rectangle()
-                            .fill(segment.color)
-                            .frame(width: geometry.size.width * CGFloat(max(segment.fraction, 0) / normalizer))
-                    }
-                }
-                .clipShape(Capsule())
-            }
-        }
-        .frame(height: 3)
-        .accessibilityHidden(true)
-    }
-}
-
 // MARK: - 表格行 / 列头
 
 /// 明细行悬停底色：只换背景不改变行高与列宽，保证表格逐列对齐。
