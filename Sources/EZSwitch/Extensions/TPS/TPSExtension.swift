@@ -25,6 +25,7 @@ final class TPSDisplayPreference: ObservableObject {
     @Published private(set) var isShown: Bool
     private let defaults: UserDefaults
     private var external: AnyCancellable?
+    private var initialConfig: AnyCancellable?
 
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
@@ -40,7 +41,16 @@ final class TPSDisplayPreference: ObservableObject {
         reload()
     }
 
-    /// 偏好从未写过时，沿用旧配置里的开关一次；已有偏好（含显式关闭）不被覆盖。
+    /// 镜像先安装有效快照，再发布连接状态。只取首次就绪，已就绪时同步读取。
+    func migrateLegacyWhenReady(in store: ConfigStore) {
+        guard initialConfig == nil, defaults.object(forKey: Self.defaultsKey) == nil else { return }
+        initialConfig = store.$isCoreConnected.first(where: { $0 }).sink { [weak self, weak store] _ in
+            guard let store else { return }
+            self?.migrateLegacy(store.config.extensions.tpsEnabled)
+        }
+    }
+
+    /// 快照到达前用户可能已操作过开关，因此写入前再次检查（含显式关闭）。
     func migrateLegacy(_ legacyEnabled: Bool) {
         guard legacyEnabled, defaults.object(forKey: Self.defaultsKey) == nil else { return }
         setShown(true)
@@ -154,7 +164,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     /// 前端入口：只按当前账户的显示偏好创建/移除菜单栏项，读核心镜像，不做任何采样。
     func start(in store: ConfigStore) {
         let preference = TPSDisplayPreference.shared
-        preference.migrateLegacy(store.config.extensions.tpsEnabled)
+        preference.migrateLegacyWhenReady(in: store)
         visibility = preference.$isShown.removeDuplicates().sink { [weak self, weak store] in
             guard let store else { return }
             self?.setShown($0, usage: store.usageStore)

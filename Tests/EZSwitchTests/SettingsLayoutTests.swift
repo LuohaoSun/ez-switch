@@ -11,6 +11,15 @@ struct SettingsLayoutTests {
         var body: some View { SettingsView(store: store, nav: nav) }
     }
 
+    @Test func configWarningUsesActionsAvailableToTheCurrentAccount() {
+        let local = SettingsConfigWarning.guidance(for: .local)
+        let connected = SettingsConfigWarning.guidance(for: .connect)
+        #expect(local.contains("在 Finder 中显示"))
+        #expect(!local.contains("重新加载"))
+        #expect(connected.contains("托管核心"))
+        #expect(!connected.contains("Finder"))
+    }
+
     @Test func nativeTitleFollowsSidebar() async throws {
         _ = NSApplication.shared
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)

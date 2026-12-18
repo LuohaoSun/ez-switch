@@ -183,6 +183,62 @@ struct CoreLiveThroughputTests {
         #expect(!fresh.isShown)
     }
 
+    private func frontendMirror() -> ConfigStore {
+        ConfigStore(remoteRequest: { _, _, _ in Data() },
+                    usageStore: UsageStore(remoteRequest: { _, _, _ in Data() }))
+    }
+
+    @Test func legacyMigrationUsesFirstValidSnapshotBeforeOrAfterStartup() {
+        let store = frontendMirror()
+        let (defaults, name) = suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let early = TPSDisplayPreference(defaults: defaults)
+        early.migrateLegacyWhenReady(in: store)
+        var config = AppConfig()
+        config.extensions.tpsEnabled = true
+        config.port = 0
+        store.acceptCoreSnapshot(.init(config: config, revision: 1), port: 8788)
+        #expect(store.configLoadError != nil)
+        #expect(defaults.object(forKey: TPSDisplayPreference.defaultsKey) == nil)
+        config.port = 8788
+        store.acceptCoreSnapshot(.init(config: config, revision: 2), port: 8788)
+        #expect(early.isShown)
+        let (other, otherName) = suite()
+        defer { other.removePersistentDomain(forName: otherName) }
+        let late = TPSDisplayPreference(defaults: other)
+        late.migrateLegacyWhenReady(in: store)
+        #expect(late.isShown)
+    }
+
+    @Test func legacyMigrationDoesNotOverrideChoiceMadeBeforeSnapshot() {
+        let store = frontendMirror()
+        let (defaults, name) = suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preference = TPSDisplayPreference(defaults: defaults)
+        preference.migrateLegacyWhenReady(in: store)
+        preference.setShown(false)
+        var config = AppConfig()
+        config.extensions.tpsEnabled = true
+        store.acceptCoreSnapshot(.init(config: config, revision: 1), port: 8788)
+        #expect(!preference.isShown)
+    }
+
+    @Test func legacyMigrationIgnoresLaterUpdatesAndReconnects() {
+        let store = frontendMirror()
+        let (defaults, name) = suite()
+        defer { defaults.removePersistentDomain(forName: name) }
+        let preference = TPSDisplayPreference(defaults: defaults)
+        preference.migrateLegacyWhenReady(in: store)
+        var config = AppConfig()
+        store.acceptCoreSnapshot(.init(config: config, revision: 1), port: 8788)
+        config.extensions.tpsEnabled = true
+        store.acceptCoreSnapshot(.init(config: config, revision: 2), port: 8788)
+        store.disconnectCore()
+        store.acceptCoreSnapshot(.init(config: config, revision: 3), port: 8788)
+        #expect(!preference.isShown)
+        #expect(defaults.object(forKey: TPSDisplayPreference.defaultsKey) == nil)
+    }
+
     @Test func displayPreferenceDoesNotTouchSharedConfigOrCoreSampling() async throws {
         let (defaults, name) = suite()
         defer { defaults.removePersistentDomain(forName: name) }

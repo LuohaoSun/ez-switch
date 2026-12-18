@@ -253,6 +253,23 @@ enum MenuPresentation {
     static let candidateLimit = 44
     static let errorLimit = 44
 
+    struct RouteSection: Identifiable {
+        let id: String?
+        let title: String
+        let routes: [FakeModel]
+    }
+
+    /// 组顺序跟随面板，组内保留路由顺序。菜单只列可操作的路由，跳过空组。
+    static func routeSections(_ routes: [FakeModel], groups: [OrganizationGroup],
+                              groupID: (String) -> String?) -> [RouteSection] {
+        WorkspaceSection.partition(routes, groups: groups) { groupID($0.id.uuidString) }
+            .compactMap { section in
+                guard !section.items.isEmpty else { return nil }
+                let title = section.group?.name ?? (groups.isEmpty ? "路由" : "未分组")
+                return RouteSection(id: section.id, title: title, routes: section.items)
+            }
+    }
+
     static func statusSymbol(failed: Bool, running: Bool, updateAvailable: Bool) -> String {
         if failed { return "exclamationmark.triangle" }
         if !running { return "network.slash" }
@@ -407,12 +424,19 @@ struct MenuView: View {
     /// 路由组：小标题 + 每条路由一个子菜单。没有路由时给出去向，不留空白。
     @ViewBuilder
     private var routeSection: some View {
-        if store.config.fakes.isEmpty {
+        let sections = MenuPresentation.routeSections(store.config.fakes, groups: store.groups(.route)) {
+            store.groupID(.route, member: $0)
+        }
+        if sections.isEmpty {
             Text("暂无路由，请在面板中添加")
         } else {
-            Text("路由")
-            ForEach(store.config.fakes) { fake in
-                routeMenu(fake)
+            ForEach(sections) { section in
+                if section.id != sections.first?.id { Divider() }
+                Text(MenuPresentation.truncated(section.title, limit: MenuPresentation.candidateLimit))
+                    .help(section.title)
+                ForEach(section.routes) { fake in
+                    routeMenu(fake)
+                }
             }
         }
     }

@@ -764,8 +764,10 @@ final class ConfigStore: ObservableObject {
         didSet {
             // 核心宿主：config 内容每变一次 revision 就递增。前端镜像的 revision 只来自核心快照。
             if coreSync == nil, config != oldValue { coreRevision &+= 1 }
+            if config.extensions != oldValue.extensions { organizationIndex.removeAll() }
         }
     }
+    var organizationIndex: [OrganizationKind: OrganizationIndex] = [:]
     @Published var serverError: String?
     @Published var configSaveError: String?
     /// 磁盘配置解析失败的原因（nil = 正常）。失败时使用空安全配置、绝不写盘覆盖原文件，
@@ -888,7 +890,8 @@ final class ConfigStore: ObservableObject {
     static func pruneExtensionSelections(_ config: AppConfig) -> (AppConfig, Bool) {
         var out = config
         let changed = BuiltinExtensions.pruneSelections(&out)
-        return (out, changed)
+        out.pruneOrganizationMembers()
+        return (out, changed || out.extensions != config.extensions)
     }
 
     /// 只对「能验证的注册连接器来源」清理悬空绑定：绑定的供应商名不再是该来源的现存
@@ -1240,6 +1243,7 @@ final class ConfigStore: ObservableObject {
     func removeFake(id: UUID) {
         guard let idx = config.fakes.firstIndex(where: { $0.id == id }) else { return }
         let fake = config.fakes.remove(at: idx)
+        config.extensions.replaceGroupMember(.route, old: fake.id.uuidString, new: nil)
         router.update(config)
         save()
         Log.shared.log("fake: 删除 \(fake.fakeModelID)（剩 \(config.fakes.count) 个 fake）")
@@ -1510,6 +1514,9 @@ final class ConfigStore: ObservableObject {
         let name = current.name.range(of: " · ") == nil ? model : "\(provider) · \(model)"
         config.remotes[idx].name = name
         config.remotes[idx].model = model
+        if !config.remotes.contains(where: { splitProviderModel($0.name).provider == provider }) {
+            config.extensions.replaceGroupMember(.provider, old: provider, new: splitProviderModel(name).provider)
+        }
         router.update(config)
         save()
         Log.shared.log("remote: 更新 \(name) → \(config.remotes[idx].endpointSummary)")
@@ -1556,6 +1563,7 @@ final class ConfigStore: ObservableObject {
         }
         if name != provider {
             migrateConnectorProviderName(from: provider, to: name, sources: sources)
+            config.extensions.replaceGroupMember(.provider, old: provider, new: name)
             BuiltinExtensions.providerRenamed(from: provider, to: name, in: &config)
         }
         router.update(config)
@@ -1593,6 +1601,7 @@ final class ConfigStore: ObservableObject {
         binding.enabledEndpoints = enabledEndpoints
         if name != provider {
             binding.providerName = name
+            config.extensions.replaceGroupMember(.provider, old: provider, new: name)
             BuiltinExtensions.providerRenamed(from: provider, to: name, in: &config)
         }
         config.extensions.setConnectorSettings(binding, for: settingsKey)
@@ -1635,6 +1644,7 @@ final class ConfigStore: ObservableObject {
         // 该供应商最后一个模型被删 → 清掉扩展选择与该来源连接器绑定，重新添加同名供应商不会幽灵继承。
         if !config.remotes.contains(where: { splitProviderModel($0.name).provider == provider }) {
             clearConnectorBinding(ifProvider: provider, source: remote.source)
+            config.extensions.replaceGroupMember(.provider, old: provider, new: nil)
             BuiltinExtensions.providerRemoved(provider, in: &config)
         }
         var unbound: [String] = []
@@ -1667,6 +1677,7 @@ final class ConfigStore: ObservableObject {
             clearConnectorBinding(ifProvider: provider, source: source)
         }
         BuiltinExtensions.providerRemoved(provider, in: &config)
+        config.extensions.replaceGroupMember(.provider, old: provider, new: nil)
 
         var unbound: [String] = []
         for i in config.fakes.indices {
@@ -2089,6 +2100,26 @@ final class ConfigStore: ObservableObject {
             buckets[p, default: []].append(r)
         }
         return order.map { RemoteGroup(provider: $0, remotes: buckets[$0]!) }
+    }
+
+    // MARK: 供应商与路由分组
+
+    /// 展示分组不改变路由快照。前端异步写入失败由 CoreConfigSync 统一回滚。
+    func saveOrganization(_ settings: ExtensionSettings) throws {
+        if let reason = coreEditRefusal { throw CoreConfigError.invalid(reason) }
+        guard !writeBlocked else { throw CoreConfigError.writeBlocked }
+        guard settings != config.extensions else { return }
+        let old = config.extensions
+        config.extensions = settings
+        switch save() {
+        case .saved, .submitted: break
+        case .blocked:
+            config.extensions = old
+            throw CoreConfigError.writeBlocked
+        case .failed(let reason):
+            if coreSync == nil { config.extensions = old }
+            throw CoreConfigError.saveFailed(reason)
+        }
     }
 
     // MARK: 连接器扩展（通用）

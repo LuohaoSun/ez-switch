@@ -3,7 +3,8 @@ import Combine
 
 /// Core owns all durable application state. HTTP commands execute on the same actor as the CLI and file watcher.
 @MainActor final class CoreManagement {
-    static let version = "2.0.0"
+    // 安装目录按版本隔离。发布包含核心变更的构建时递增，保留旧版本用于回滚。
+    static let version = "2.0.1"
     let store: ConfigStore
     let auth: CoreAuthService
     private let shutdown: () -> Void

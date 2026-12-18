@@ -1,5 +1,33 @@
 import SwiftUI
 
+private struct ProviderPresentation: ViewModifier {
+    let compact: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if compact {
+            content.padding(.horizontal, 4).padding(.vertical, 1)
+        } else {
+            content.padding(.horizontal, CollapsibleMetrics.cardInsetX)
+                .padding(.vertical, CollapsibleMetrics.cardInsetTop)
+                .ezsCardSurface()
+        }
+    }
+}
+
+/// 悬停只更新当前标题行，避免整个工作区重新筛选或重建模型表格。
+private struct ProviderHeaderActions<Content: View>: View {
+    let compact: Bool
+    @ViewBuilder let content: (Bool) -> Content
+    @StateObject private var hover = ProviderHoverState()
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+
+    var body: some View {
+        content(!compact || hover.isHovering || voiceOver)
+            .providerHoverFill(outsetX: compact ? 4 : 6, outsetY: compact ? 1 : 3)
+            .onHover { hover.isHovering = $0 }
+    }
+}
+
 private enum WorkspaceSheet: Identifiable {
     case newProvider
     case provider(String)
@@ -21,6 +49,28 @@ private enum WorkspaceSheet: Identifiable {
 @MainActor
 private final class WorkspaceDraft: ObservableObject {
     @Published var query = ""
+    @Published var routeQuery = ""
+    @Published var filter: ProviderFilter = .all
+    private let preferences = WorkspacePreferences()
+    @Published var favorites: Set<String> {
+        didSet { preferences[.favorites] = favorites }
+    }
+    @Published var collapsedProviderGroups: Set<String> {
+        didSet { preferences[.collapsedProviderGroups] = collapsedProviderGroups }
+    }
+    @Published var collapsedRouteGroups: Set<String> {
+        didSet { preferences[.collapsedRouteGroups] = collapsedRouteGroups }
+    }
+    private var providerNames: [UUID: String] = [:]
+
+    func reconcile(_ names: [UUID: String]) {
+        guard !names.isEmpty else { return } // 等待 Core 初始快照。
+        let updatedFavorites = ProviderBrowser.reconciled(favorites, previous: providerNames, current: names)
+        let updatedCollapsed = ProviderBrowser.reconciled(collapsedProviders, previous: providerNames, current: names)
+        if updatedFavorites != favorites { favorites = updatedFavorites }
+        if updatedCollapsed != collapsedProviders { collapsedProviders = updatedCollapsed }
+        providerNames = names
+    }
     /// 已收起的供应商卡片。写入 `UserDefaults`：切换页面或重启应用后保持用户的展开/收起选择，
     /// 新增的供应商默认展开。
     @Published var collapsedProviders: Set<String> {
@@ -30,7 +80,9 @@ private final class WorkspaceDraft: ObservableObject {
         }
     }
     private let collapsedStorage = CollapsedProviderStorage()
-    @Published var collapsedRoutes = Set<UUID>()
+    @Published var collapsedRoutes: Set<UUID> {
+        didSet { preferences[.collapsedRoutes] = Set(collapsedRoutes.map(\.uuidString)) }
+    }
     @Published var supplierTableHeights: [String: CGFloat] = [:]
     @Published var sheet: WorkspaceSheet?
     @Published var providerToDelete: String?
@@ -41,6 +93,10 @@ private final class WorkspaceDraft: ObservableObject {
 
     init() {
         collapsedProviders = collapsedStorage.load()
+        favorites = preferences[.favorites]
+        collapsedProviderGroups = preferences[.collapsedProviderGroups]
+        collapsedRouteGroups = preferences[.collapsedRouteGroups]
+        collapsedRoutes = Set(preferences[.collapsedRoutes].compactMap(UUID.init(uuidString:)))
     }
 }
 
@@ -49,9 +105,21 @@ struct RouteWorkspaceView: View {
     /// 通用扩展状态信号：连接器连接变化时 revision 递增，据此重算供应商卡片不可用提示。
     @ObservedObject private var runtime = ExtensionRuntime.shared
     @StateObject private var ui = WorkspaceDraft()
-    /// 供应商卡片按名称排序（与访达一致）；配置里保存的供应商顺序不受影响。
-    private var groups: [RemoteGroup] {
-        ProviderOrdering.sortedByName(store.remoteGroups(matching: ui.query), name: \.provider)
+    @AppStorage("workspace.compactProviders") private var compact = false
+    private var searching: Bool { !ProviderBrowser.normalized(ui.query).isEmpty }
+    private var searchingRoutes: Bool { !ProviderBrowser.normalized(ui.routeQuery).isEmpty }
+    private var providerNames: [UUID: String] {
+        Dictionary(uniqueKeysWithValues: store.config.remotes.map { ($0.id, splitProviderModel($0.name).provider) })
+    }
+    private var providerSections: [WorkspaceSection<RemoteGroup>] {
+        let active = ui.filter == .active ? store.config.fakes.compactMap { store.router.activeRemoteID(fakeID: $0.id) } : []
+        let browser = ProviderBrowser(query: ui.query, filter: ui.filter, favorites: ui.favorites, active: Set(active))
+        return browser.providers(store.groupedRemotes(), groups: store.groups(.provider),
+                                 membership: { store.groupID(.provider, member: $0) }) { provider in
+            provider.modelRemotes.isEmpty || unavailableConnector(provider) != nil || provider.remotes.contains {
+                $0.source == .api && ($0.needsCredentials || ConfigStore.validateEndpoints($0.apiEndpoints) != nil)
+            }
+        }
     }
     private var remoteByID: [UUID: RemoteModel] {
         Dictionary(uniqueKeysWithValues: store.config.remotes.map { ($0.id, $0) })
@@ -78,6 +146,8 @@ struct RouteWorkspaceView: View {
 
     var body: some View {
         NativeWorkspaceSplit(suppliers: supplierPanel, routes: routePanel)
+        .onAppear { ui.reconcile(providerNames) }
+        .onChange(of: providerNames) { ui.reconcile($0) }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(AppDesign.canvas)
         .toolbar {
@@ -131,6 +201,7 @@ struct RouteWorkspaceView: View {
                 if let name = ui.providerToDelete {
                     store.removeProvider(name)
                     ui.collapsedProviders.remove(name)
+                    ui.favorites.remove(name)
                 }
                 ui.providerToDelete = nil
             }
@@ -142,7 +213,10 @@ struct RouteWorkspaceView: View {
         )) {
             Button("取消", role: .cancel) { ui.routeToDelete = nil }
             Button("删除", role: .destructive) {
-                if let id = ui.routeToDelete { store.removeFake(id: id) }
+                if let id = ui.routeToDelete {
+                    store.removeFake(id: id)
+                    ui.collapsedRoutes.remove(id)
+                }
                 ui.routeToDelete = nil
             }
         } message: {
@@ -150,11 +224,6 @@ struct RouteWorkspaceView: View {
             Text(verbatim: RouteCopy.deleteMessage(
                 routeID: store.config.fakes.first { $0.id == ui.routeToDelete }?.fakeModelID))
         }
-    }
-
-    /// 真实模型数：供应商空壳只承载连接配置，不计入「模型」。与供应商卡片内的行数一致。
-    private var configuredModelCount: Int {
-        store.config.remotes.filter { !$0.isProviderShell }.count
     }
 
     /// 两个面板共用的标题 + 数量胶囊；不含 Spacer，由各面板首行自己决定尾部。
@@ -172,50 +241,91 @@ struct RouteWorkspaceView: View {
 
     // MARK: 供应商面板
 
-    /// 首行 = 标题 + 数量 + 搜索 + 全部收起，与路由面板的首行同高（`panelHeaderHeight`），
-    /// 因此两栏第一张卡片同高起笔。搜索框排在“全部收起”按钮之前：键盘焦点环的起点仍是搜索框。
-    private var supplierPanelHeader: some View {
-        HStack(spacing: 8) {
-            panelTitle("供应商与模型", count: configuredModelCount, help: "共 \(configuredModelCount) 个模型")
-            Spacer(minLength: 8)
-            TextField("搜索供应商或模型", text: $ui.query, prompt: Text("搜索"))
-                .textFieldStyle(.roundedBorder)
-                .frame(minWidth: 88, idealWidth: 160, maxWidth: 220)
-                .help("搜索供应商或模型")
-            collapseAllButton
+    private func supplierPanelHeader(names: [String]) -> some View {
+        VStack(spacing: 8) {
+            HStack(spacing: 6) {
+                panelTitle("供应商", count: names.count, help: "显示 \(names.count) 个供应商")
+                Spacer(minLength: 0)
+                WorkspaceSearchField(query: $ui.query, kind: .provider)
+                    .frame(minWidth: 74, idealWidth: 160, maxWidth: 220)
+                NewGroupButton(store: store, kind: .provider)
+            }
+            .frame(minHeight: CollapsibleMetrics.panelHeaderHeight)
+            HStack(spacing: 4) {
+                Picker("筛选供应商", selection: $ui.filter) {
+                    ForEach(ProviderFilter.allCases, id: \.self) { filter in
+                        Text(filter.rawValue).tag(filter)
+                    }
+                }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .controlSize(.small)
+                .frame(maxWidth: 300)
+                Spacer(minLength: 0)
+                Menu {
+                    Picker("显示密度", selection: $compact) {
+                        Text("标准视图").tag(false)
+                        Text("紧凑视图").tag(true)
+                    }
+                    .pickerStyle(.inline)
+                } label: {
+                    Image(systemName: compact ? "list.bullet" : "rectangle.grid.1x2")
+                        .frame(width: 22, height: 22)
+                }
+                .fixedSize()
+                .menuStyle(.borderlessButton).menuIndicator(.hidden)
+                .help("显示密度")
+                .accessibilityLabel("显示密度")
+                collapseAllButton(names: names)
+            }
+            .frame(height: 24)
         }
-        .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.panelHeaderHeight, alignment: .leading)
     }
 
     private var supplierPanel: some View {
         let usage = routeUsageCounts
         let icons = iconCatalog
+        let sections = providerSections
+        let grouped = !store.groups(.provider).isEmpty
         return VStack(alignment: .leading, spacing: 12) {
-            supplierPanelHeader
-            if store.config.remotes.isEmpty {
-                EmptyState(title: "添加第一个供应商",
-                           detail: "填写接口地址和凭据，添加模型。",
-                           symbol: "server.rack",
-                           actionTitle: "添加供应商") { ui.sheet = .newProvider }
-                Spacer()
-            } else if groups.isEmpty {
-                EmptyState(title: "没有匹配的供应商或模型",
-                           detail: "换个搜索词试试。",
-                           symbol: "magnifyingglass")
-                Spacer()
-            } else {
-                // 卡片按名称排序，宽度够时自动分成 2 列、3 列……；每列独立向下堆叠。
-                ScrollView {
-                    AdaptiveColumnsLayout(spacing: 12) {
-                        ForEach(groups) { group in
-                            supplierGroup(group, usage: usage, icons: icons)
-                                .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+            supplierPanelHeader(names: sections.flatMap { $0.items.map(\.provider) })
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(sections) { section in
+                        let collapsed = grouped && !searching && ui.collapsedProviderGroups.contains(section.collapseKey)
+                        if grouped {
+                            OrganizationHeader(store: store, kind: .provider, group: section.group,
+                                               count: section.items.count, collapsed: collapsed, toggle: {
+                                guard !searching else { return }
+                                if collapsed { ui.collapsedProviderGroups.remove(section.collapseKey) }
+                                else { ui.collapsedProviderGroups.insert(section.collapseKey) }
+                            })
+                        }
+                        if !collapsed, !section.items.isEmpty {
+                            if compact {
+                                LazyVStack(alignment: .leading, spacing: 0) {
+                                    supplierCards(section.items, usage: usage, icons: icons)
+                                }
+                            } else {
+                                AdaptiveColumnsLayout(spacing: 12) {
+                                    supplierCards(section.items, usage: usage, icons: icons)
+                                }
+                            }
                         }
                     }
-                    .padding(.bottom, 20)
+                    if store.config.remotes.isEmpty && !searching && ui.filter == .all {
+                        EmptyState(title: "添加第一个供应商", detail: "填写接口地址和凭据，添加模型。",
+                                   symbol: "server.rack", actionTitle: "添加供应商") { ui.sheet = .newProvider }
+                    } else if sections.isEmpty {
+                        EmptyState(title: "没有匹配的供应商或模型", detail: "尝试其他搜索词或筛选条件。",
+                                   symbol: "magnifyingglass")
+                    }
                 }
-                .scrollIndicators(.never)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(.bottom, 20)
+                .background(SupplierScrollAnchor(searching: searching))
             }
+            .scrollIndicators(.never)
         }
         .padding(.horizontal, AppDesign.Space.section)
         .padding(.top, AppDesign.Space.section)
@@ -240,8 +350,7 @@ struct RouteWorkspaceView: View {
     /// 一键收起/展开当前列出的全部供应商：供应商多时先收起，一屏看清全部名称再展开需要的那张。
     /// 搜索时命中的卡片强制展开，此时按钮不可用。
     @ViewBuilder
-    private var collapseAllButton: some View {
-        let names = groups.map(\.provider)
+    private func collapseAllButton(names: [String]) -> some View {
         if names.count > 1 {
             let allCollapsed = names.allSatisfy { ui.collapsedProviders.contains($0) }
             Button {
@@ -255,62 +364,27 @@ struct RouteWorkspaceView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.borderless)
-            .disabled(!ui.query.isEmpty)
+            .disabled(searching)
             .help(allCollapsed ? "展开全部供应商" : "收起全部供应商")
             .accessibilityLabel(allCollapsed ? "展开全部供应商" : "收起全部供应商")
         }
     }
 
+    private func supplierCards(_ groups: [RemoteGroup], usage: [UUID: Int], icons: ProviderIconCatalog) -> some View {
+        ForEach(groups) { group in
+            supplierGroup(group, usage: usage, icons: icons)
+                .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+        }
+    }
+
     private func supplierGroup(_ group: RemoteGroup, usage: [UUID: Int], icons: ProviderIconCatalog) -> some View {
-        let expanded = !ui.query.isEmpty || !ui.collapsedProviders.contains(group.provider)
+        let expanded = searching || !ui.collapsedProviders.contains(group.provider)
         let pendingCredentials = group.modelRemotes.filter(\.needsCredentials).count
         return VStack(alignment: .leading, spacing: 0) {
-            CollapsibleCardHeader(
-                dragID: group.id,
-                // 供应商按名称排序，不再提供拖动排序；模型行拖到右侧路由、供应商内排序不受影响。
-                dragEnabled: false,
-                isExpanded: expanded,
-                toggle: {
-                    guard ui.query.isEmpty else { return }
-                    if expanded { ui.collapsedProviders.insert(group.provider) }
-                    else { ui.collapsedProviders.remove(group.provider) }
-                },
-                accessibilityLabel: "供应商 \(group.provider)，\(group.modelRemotes.count) 个模型"
-                    + (pendingCredentials > 0 ? "，\(pendingCredentials) 个待配置凭据" : ""),
-                help: "展开或收起"
-            ) {
-                // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
-                HStack(spacing: 10) {
-                    // 图标放大到原 16.8 pt 的 137.5%，保留原来的 28 pt 占位。
-                    ProviderGlyph(brandKey: icons.brandKey(for: group.provider), label: group.provider,
-                                  size: 23.1, source: icons.source(for: group.provider))
-                        .frame(width: 28, height: 28)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 1) {
-                        Text(group.provider)
-                            .font(.subheadline.weight(.semibold))
-                            .lineLimit(1)
-                            .truncationMode(.tail)
-                        providerStatusLine(modelCount: group.modelRemotes.count,
-                                           pendingCredentials: pendingCredentials)
-                    }
-                    Spacer(minLength: 4)
-                }
-            } accessory: {
-                Menu {
-                    providerMenu(group)
-                } label: {
-                    Image(systemName: "ellipsis")
-                        .frame(width: 28, height: 24)
-                        .contentShape(Rectangle())
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden)
-                .help("管理 \(group.provider)")
-                .accessibilityLabel("管理 \(group.provider) 供应商")
+            ProviderHeaderActions(compact: compact) { showActions in
+                supplierHeader(group, icons: icons, expanded: expanded, pendingCredentials: pendingCredentials,
+                               showActions: showActions)
             }
-            .contentShape(Rectangle())
-            .contextMenu { providerMenu(group) }
-            .providerHoverFill()
             if let connector = unavailableConnector(group) {
                 Label("\(connector) 连接不可用，请在“扩展”页连接", systemImage: "exclamationmark.triangle.fill")
                     .font(.caption)
@@ -322,53 +396,120 @@ struct RouteWorkspaceView: View {
                                 in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
                     .padding(.top, 8)
             }
-            CollapsibleBody(isExpanded: expanded,
-                            expandedHeight: CollapsibleMetrics.supplierBodyHeight(
-                                tableHeight: group.modelRemotes.isEmpty
-                                    ? CollapsibleMetrics.emptySupplierHintHeight
-                                    : ui.supplierTableHeights[group.provider] ?? 0)) {
-                Divider()
-                    .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
-                    .padding(.top, CollapsibleMetrics.supplierSeparatorTop)
-                if group.modelRemotes.isEmpty {
-                    Text("从右上角菜单获取或添加模型。")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                        .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
-                        .padding(.vertical, 8)
-                }
-                NativeSupplierModelList(
-                    items: group.modelRemotes.map {
-                        SupplierModelItem(id: $0.id, label: $0.model, needsCredentials: $0.needsCredentials,
-                                          routeCount: usage[$0.id] ?? 0)
-                    },
-                    provider: group.provider,
-                    sortEnabled: ui.query.isEmpty,
-                    store: store,
-                    onRename: { store.updateModel(id: $0, model: $1) },
-                    onDelete: { id in
-                        ui.remoteToDelete = id
-                    },
-                    selectedModelID: selectedModelID,
-                    onSelectionChange: { ui.selectedModelID = $0 },
-                    onContentHeightChange: { height in
-                        // 表格上报的真实净高；高度变化不改 identity，拖动/选中/就地重命名不受影响。
-                        if ui.supplierTableHeights[group.provider] != height {
-                            ui.supplierTableHeights[group.provider] = height
-                        }
-                    },
-                    isInteractive: expanded
-                )
-                .padding(.top, CollapsibleMetrics.supplierListTop)
-            } collapsed: {
-                // 供应商卡片收起时不保留摘要，与原有行为一致。
-                EmptyView()
-            }
+            supplierModels(group, usage: usage, expanded: expanded)
         }
-        .padding(.horizontal, CollapsibleMetrics.cardInsetX)
-        .padding(.vertical, CollapsibleMetrics.cardInsetTop)
-        .ezsCardSurface()
+        .modifier(ProviderPresentation(compact: compact))
+    }
+
+    private func supplierHeader(_ group: RemoteGroup, icons: ProviderIconCatalog, expanded: Bool,
+                                pendingCredentials: Int, showActions: Bool) -> some View {
+        CollapsibleCardHeader(
+            dragID: group.id,
+            // 供应商按名称排序，不再提供拖动排序；模型行拖到右侧路由、供应商内排序不受影响。
+            dragEnabled: false,
+            isExpanded: expanded,
+            toggle: {
+                guard !searching else { return }
+                if expanded { ui.collapsedProviders.insert(group.provider) }
+                else { ui.collapsedProviders.remove(group.provider) }
+            },
+            accessibilityLabel: "供应商 \(group.provider)，\(group.modelRemotes.count) 个模型"
+                + (pendingCredentials > 0 ? "，\(pendingCredentials) 个待配置凭据" : ""),
+            help: "展开或收起"
+        ) {
+            // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
+            HStack(spacing: compact ? 6 : 10) {
+                // 图标放大到原 16.8 pt 的 137.5%，保留原来的 28 pt 占位。
+                ProviderGlyph(brandKey: icons.brandKey(for: group.provider), label: group.provider,
+                              size: 23.1, source: icons.source(for: group.provider))
+                    .frame(width: 28, height: 28)
+                    .accessibilityHidden(true)
+                let layout = compact ? AnyLayout(HStackLayout(spacing: 6)) : AnyLayout(VStackLayout(alignment: .leading, spacing: 1))
+                layout {
+                    Text(group.provider)
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                    if compact {
+                        Text("\(group.modelRemotes.count)").font(.caption).foregroundStyle(.secondary)
+                        if pendingCredentials > 0 {
+                            Image(systemName: "exclamationmark.circle.fill")
+                                .foregroundStyle(AppDesign.warning)
+                                .help("\(pendingCredentials) 个模型待配置凭据")
+                        }
+                    } else {
+                        providerStatusLine(modelCount: group.modelRemotes.count,
+                                           pendingCredentials: pendingCredentials)
+                    }
+                }
+                if ui.favorites.contains(group.provider) {
+                    Image(systemName: "star.fill").font(.caption).foregroundStyle(AppDesign.brand)
+                        .help("已收藏")
+                }
+                Spacer(minLength: 4)
+            }
+        } accessory: {
+            Menu {
+                providerMenu(group)
+            } label: {
+                Image(systemName: "ellipsis")
+                    .opacity(showActions ? 1 : 0)
+                    .frame(width: 28, height: 24)
+                    .contentShape(Rectangle())
+            }
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .help("管理 \(group.provider)")
+            .accessibilityLabel("管理 \(group.provider) 供应商")
+        }
+        .contentShape(Rectangle())
+        .contextMenu { providerMenu(group) }
+    }
+
+    private func supplierModels(_ group: RemoteGroup, usage: [UUID: Int], expanded: Bool) -> some View {
+        CollapsibleBody(isExpanded: expanded,
+                        expandedHeight: CollapsibleMetrics.supplierBodyHeight(
+                            tableHeight: group.modelRemotes.isEmpty
+                                ? CollapsibleMetrics.emptySupplierHintHeight
+                                : ui.supplierTableHeights[group.provider] ?? 0)) {
+            Divider()
+                .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
+                .padding(.top, CollapsibleMetrics.supplierSeparatorTop)
+            if group.modelRemotes.isEmpty {
+                Text("从右上角菜单获取或添加模型。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
+                    .padding(.vertical, 8)
+            }
+            NativeSupplierModelList(
+                items: group.modelRemotes.map {
+                    SupplierModelItem(id: $0.id, label: $0.model, needsCredentials: $0.needsCredentials,
+                                      routeCount: usage[$0.id] ?? 0)
+                },
+                provider: group.provider,
+                sortEnabled: !searching,
+                store: store,
+                onRename: { store.updateModel(id: $0, model: $1) },
+                onDelete: { id in
+                    ui.remoteToDelete = id
+                },
+                selectedModelID: selectedModelID,
+                onSelectionChange: { ui.selectedModelID = $0 },
+                onContentHeightChange: { height in
+                    // 表格上报的真实净高；高度变化不改 identity，拖动/选中/就地重命名不受影响。
+                    if ui.supplierTableHeights[group.provider] != height {
+                        ui.supplierTableHeights[group.provider] = height
+                    }
+                },
+                isInteractive: expanded,
+                rowHeight: compact ? 26 : CollapsibleMetrics.rowHeight
+            )
+            .padding(.top, CollapsibleMetrics.supplierListTop)
+        } collapsed: {
+            // 供应商卡片收起时不保留摘要，与原有行为一致。
+            EmptyView()
+        }
     }
 
     /// 标题下的状态行：模型数 + 待凭据提示（只在需要时出现，用警告色）。
@@ -400,6 +541,15 @@ struct RouteWorkspaceView: View {
         }
         Button("编辑供应商…") { ui.sheet = .provider(group.provider) }
         Divider()
+        let favorite = ui.favorites.contains(group.provider)
+        Button {
+            if favorite { ui.favorites.remove(group.provider) }
+            else { ui.favorites.insert(group.provider) }
+        } label: {
+            Label(favorite ? "取消收藏" : "收藏", systemImage: favorite ? "star.slash" : "star")
+        }
+        MoveGroupMenu(store: store, kind: .provider, member: group.provider)
+        Divider()
         Button("删除供应商…", role: .destructive) { ui.providerToDelete = group.provider }
     }
 
@@ -407,6 +557,7 @@ struct RouteWorkspaceView: View {
     private func routeMenu(_ fake: FakeModel) -> some View {
         Button("编辑路由 ID…") { ui.sheet = .route(fake.id) }
         Button("复制路由 ID") { copyText(fake.fakeModelID) }
+        MoveGroupMenu(store: store, kind: .route, member: fake.id.uuidString)
         Divider()
         Button("删除路由…", role: .destructive) { ui.routeToDelete = fake.id }
     }
@@ -424,24 +575,45 @@ struct RouteWorkspaceView: View {
     private var routePanel: some View {
         let modelsByID = remoteByID
         let icons = iconCatalog
+        let groups = store.groups(.route)
+        let sections = ProviderBrowser.routes(store.config.fakes, groups: groups, query: ui.routeQuery,
+                                              models: modelsByID) { store.groupID(.route, member: $0) }
         return VStack(alignment: .leading, spacing: 12) {
-            // 与供应商面板的首行同高：两栏第一张卡片同高起笔。
             HStack(spacing: 8) {
                 panelTitle("路由 ID", count: store.config.fakes.count,
                            help: "共 \(store.config.fakes.count) 条路由")
                 Spacer(minLength: 0)
+                WorkspaceSearchField(query: $ui.routeQuery, kind: .route)
+                    .frame(minWidth: 74, idealWidth: 160, maxWidth: 220)
+                NewGroupButton(store: store, kind: .route)
             }
             .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.panelHeaderHeight, alignment: .leading)
-            if store.config.fakes.isEmpty {
+            if store.config.fakes.isEmpty && groups.isEmpty {
                 EmptyState(title: "添加第一条路由",
                            detail: "设置路由 ID，再从左侧拖入模型。",
                            symbol: "arrow.triangle.branch",
                            actionTitle: "添加路由") { ui.sheet = .route(nil) }
                 Spacer()
             } else {
-                NativeReorderableCards(items: store.config.fakes, spacing: 12,
-                                       move: { store.moveFakes(sources: $0, before: $1) }) { fake in
+                NativeReorderableCards(sections: sections, spacing: 12, enabled: !searchingRoutes,
+                                        collapsed: { !groups.isEmpty && !searchingRoutes && ui.collapsedRouteGroups.contains($0.collapseKey) },
+                                        move: { store.moveFakes(sources: $0, before: $1) }) { section in
+                    if !groups.isEmpty {
+                        let collapsed = !searchingRoutes && ui.collapsedRouteGroups.contains(section.collapseKey)
+                        OrganizationHeader(store: store, kind: .route, group: section.group,
+                                           count: section.items.count, collapsed: collapsed, toggle: {
+                            guard !searchingRoutes else { return }
+                            if collapsed { ui.collapsedRouteGroups.remove(section.collapseKey) }
+                            else { ui.collapsedRouteGroups.insert(section.collapseKey) }
+                        })
+                    }
+                } row: { fake in
                     routeCard(fake, modelsByID: modelsByID, icons: icons)
+                }
+                .overlay(alignment: .top) {
+                    if sections.isEmpty {
+                        EmptyState(title: "没有匹配的路由", detail: "尝试其他搜索词。", symbol: "magnifyingglass")
+                    }
                 }
             }
         }
@@ -453,12 +625,14 @@ struct RouteWorkspaceView: View {
 
     private func routeCard(_ fake: FakeModel, modelsByID: [UUID: RemoteModel],
                            icons: ProviderIconCatalog) -> some View {
-        let expanded = !ui.collapsedRoutes.contains(fake.id)
+        let expanded = searchingRoutes || !ui.collapsedRoutes.contains(fake.id)
         return VStack(alignment: .leading, spacing: 0) {
             CollapsibleCardHeader(
                 dragID: fake.id,
+                dragEnabled: !searchingRoutes,
                 isExpanded: expanded,
                 toggle: {
+                    guard !searchingRoutes else { return }
                     if expanded { ui.collapsedRoutes.insert(fake.id) }
                     else { ui.collapsedRoutes.remove(fake.id) }
                 },

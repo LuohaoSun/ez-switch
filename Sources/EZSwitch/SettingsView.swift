@@ -248,10 +248,7 @@ struct SettingsView: View {
     @ViewBuilder
     private var detail: some View {
         VStack(spacing: 0) {
-            if let error = store.configLoadError {
-                configLoadErrorBanner(error)
-                Divider()
-            }
+            SettingsConfigWarning(store: store)
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
                 .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity)
@@ -261,30 +258,6 @@ struct SettingsView: View {
         .background(AppDesign.canvas.ignoresSafeArea(.container, edges: .top))
         .tint(AppDesign.brand)
         .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: nav.section)
-    }
-
-    /// 配置读取失败时的简洁提示；修正文件后经“通用”页重新加载即可恢复保存。
-    private func configLoadErrorBanner(_ error: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 8) {
-            Image(systemName: "exclamationmark.triangle").foregroundStyle(AppDesign.warning)
-            VStack(alignment: .leading, spacing: 2) {
-                Text("配置读取失败，正在使用默认配置").font(.callout)
-                Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                Text("请修正配置文件后，在“通用”页重新加载以恢复保存。")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Spacer()
-        }
-        .padding(.horizontal, AppDesign.Space.section)
-        .padding(.vertical, 8)
-        .background(AppDesign.warning.opacity(0.10),
-                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous))
-        .overlay(
-            RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
-                .strokeBorder(AppDesign.warning.opacity(0.22), lineWidth: 1)
-        )
-        .padding(.horizontal, 8)
-        .padding(.vertical, 8)
     }
 
     @ViewBuilder
@@ -306,6 +279,49 @@ struct SettingsView: View {
             set: { nav.sidebarVisible = ($0 != .detailOnly) }
         )
     }
+}
+
+/// 单独观察配置错误，收到有效快照后提示随之消失。
+struct SettingsConfigWarning: View {
+    @ObservedObject var store: ConfigStore
+    @ObservedObject private var preferences = CorePreferences.shared
+
+    static func guidance(for mode: CoreMode) -> String {
+        mode == .local
+            ? "请打开“通用”→“高级”→“配置文件”，点击“在 Finder 中显示”并修正文件。"
+            : "请让托管核心的账户检查并修正配置文件。"
+    }
+
+    var body: some View {
+        if let error = store.configLoadError {
+            configLoadErrorBanner(error)
+            Divider()
+        }
+    }
+
+    private func configLoadErrorBanner(_ error: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 8) {
+            Image(systemName: "exclamationmark.triangle").foregroundStyle(AppDesign.warning)
+            VStack(alignment: .leading, spacing: 2) {
+                Text("无法读取配置").font(.callout)
+                Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
+                Text(Self.guidance(for: preferences.mode))
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            Spacer()
+        }
+        .padding(.horizontal, AppDesign.Space.section)
+        .padding(.vertical, 8)
+        .background(AppDesign.warning.opacity(0.10),
+                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous))
+        .overlay(
+            RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
+                .strokeBorder(AppDesign.warning.opacity(0.22), lineWidth: 1)
+        )
+        .padding(.horizontal, 8)
+        .padding(.vertical, 8)
+    }
+
 }
 
 // MARK: - 侧栏底部服务状态

@@ -31,53 +31,81 @@ struct NativeCardDragHandle<ID: Hashable & Codable & Sendable>: ViewModifier {
     }
 }
 
-struct NativeReorderableCards<Item: Identifiable, Row: View>: View where Item.ID: Hashable & Codable & Sendable {
-    let items: [Item]
+struct NativeReorderableCards<Item: Identifiable, Header: View, Row: View>: View where Item.ID: Hashable & Codable & Sendable {
+    let sections: [WorkspaceSection<Item>]
     let spacing: CGFloat
     var enabled = true
+    let collapsed: (WorkspaceSection<Item>) -> Bool
     let move: ([Item.ID], Item.ID?) -> Void
+    @ViewBuilder let header: (WorkspaceSection<Item>) -> Header
     @ViewBuilder let row: (Item) -> Row
 
     @ViewBuilder
     var body: some View {
         if #available(macOS 27, *) {
             ScrollView(showsIndicators: false) {
-                LazyVStack(alignment: .leading, spacing: spacing) {
-                    ForEach(items.map { CardDragItem(item: $0) }) { card in
-                        row(card.item).frame(minWidth: 0, maxWidth: .infinity)
+                VStack(alignment: .leading, spacing: spacing) {
+                    ForEach(sections) { section in
+                        header(section)
+                        if !collapsed(section), !section.items.isEmpty {
+                            reorderableSection(section.items)
+                        }
                     }
-                    .reorderable()
                 }
+                .background(SupplierScrollAnchor(searching: !enabled))
                 .frame(minWidth: 0, maxWidth: .infinity)
                 .padding(.bottom, 20)
             }
             .scrollIndicators(.never)
-            .dragContainer(for: CardDragItem<Item>.self) { ids in
-                let sourceIDs = Set(ids.map(\.value))
-                return items.filter { sourceIDs.contains($0.id) }.map { CardDragItem(item: $0) }
-            }
-            .reorderContainer(for: CardDragItem<Item>.self, isEnabled: enabled) { difference in
-                switch difference.destination.position {
-                case .before(let target): move(difference.sources.map(\.value), target.value)
-                case .end: move(difference.sources.map(\.value), nil)
-                }
-            }
         } else {
             List {
-                ForEach(items) { item in
-                    row(item)
+                ForEach(sections) { section in
+                    header(section)
                         .listRowSeparator(.hidden)
                         .listRowBackground(Color.clear)
                         .listRowInsets(EdgeInsets(top: spacing / 2, leading: 0, bottom: spacing / 2, trailing: 0))
-                        .moveDisabled(!enabled)
-                }
-                .onMove { offsets, destination in
-                    move(offsets.map { items[$0].id }, destination < items.count ? items[destination].id : nil)
+                    if !collapsed(section) {
+                        ForEach(section.items) { item in
+                            row(item)
+                                .listRowSeparator(.hidden)
+                                .listRowBackground(Color.clear)
+                                .listRowInsets(EdgeInsets(top: spacing / 2, leading: 0, bottom: spacing / 2, trailing: 0))
+                                .moveDisabled(!enabled)
+                        }
+                        .onMove { offsets, destination in
+                            guard enabled else { return }
+                            let items = section.items
+                            move(offsets.map { items[$0].id }, destination < items.count ? items[destination].id : nil)
+                        }
+                    }
                 }
             }
             .listStyle(.plain)
             .scrollContentBackground(.hidden)
             .scrollIndicators(.hidden)
+        }
+    }
+
+    // 每组独立排序，跨组移动只通过明确的「移至分组」操作。
+    @available(macOS 27, *)
+    private func reorderableSection(_ items: [Item]) -> some View {
+        LazyVStack(alignment: .leading, spacing: spacing) {
+            ForEach(items.map { CardDragItem(item: $0) }) { card in
+                row(card.item).frame(minWidth: 0, maxWidth: .infinity)
+            }
+            .reorderable()
+        }
+        .dragContainer(for: CardDragItem<Item>.self) { ids in
+            let sourceIDs = Set(ids.map(\.value))
+            return items.filter { sourceIDs.contains($0.id) }.map { CardDragItem(item: $0) }
+        }
+        .reorderContainer(for: CardDragItem<Item>.self, isEnabled: enabled) { difference in
+            let ids = difference.sources.map(\.value)
+            guard enabled, Set(ids).isSubset(of: Set(items.map(\.id))) else { return }
+            switch difference.destination.position {
+            case .before(let target): move(ids, target.value)
+            case .end: move(ids, nil)
+            }
         }
     }
 }
