@@ -297,14 +297,13 @@ struct ActivityRequestRow: View {
     /// 协议徽标：中性底色 + 次色文字 + 0.5pt 细边。颜色留给状态胶囊表达成败，
     /// 协议名称本身已经写在字上，不再用四种色相重复编码（Responses / Gemini 还曾同为绿色系）。
     private var protocolBadge: some View {
-        Text(row.requestShape?.imageOperation ?? row.protocolKind.badgeTitle)
+        Text(row.protocolKind.badgeTitle)
             .font(ActivityTypeScale.badge)
             .foregroundStyle(.secondary)
             .lineLimit(1).minimumScaleFactor(0.8)
             .padding(.horizontal, ActivityColumns.badgeInset).padding(.vertical, 1)
             .background(ActivityTheme.well, in: Capsule())
             .overlay(Capsule().strokeBorder(ActivityTheme.hairline, lineWidth: 0.5))
-            .help(row.protocolKind.badgeTitle)
     }
 
     // MARK: 展开详情

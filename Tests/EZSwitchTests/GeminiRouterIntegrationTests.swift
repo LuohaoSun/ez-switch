@@ -142,7 +142,20 @@ struct GeminiRouterIntegrationTests {
         return spy.records
     }
 
-    @Test func imageGenerationAndEditsRouteAndCountActualOutputs() async throws {
+    @Test func largeImagePayloadDoesNotHideReportedTokens() {
+        for endpoint in [EndpointKind.images, .gemini] {
+            let parser = UsageAccumulator(endpoint: endpoint, contentType: "text/event-stream")
+            parser.ingest(Data("data: {\"b64_json\":\"".utf8))
+            let block = Data(repeating: 66, count: 8192)
+            for _ in 0..<160 { parser.ingest(block) }
+            let key = endpoint == .images ? "\"usage\":{\"output_tokens\":123}" : "\"usageMetadata\":{\"candidatesTokenCount\":123}"
+            parser.ingest(Data("\",\(key)}\n\n".utf8))
+            parser.finish()
+            #expect(parser.tokens.output == 123 && parser.tokens.input == nil)
+        }
+    }
+
+    @Test func imageGenerationAndEditsRecordOneUsagePerRequest() async throws {
         let spy = RequestSpy(), usage = UsageSpy()
         let reply = Data(#"{"data":[{"url":"https://example.test/a"},{"b64_json":"YWJj"}],"usage":{"input_tokens":31,"output_tokens":72}}"#.utf8)
         let session = mockSession { req in
@@ -171,8 +184,8 @@ struct GeminiRouterIntegrationTests {
         #expect(requests[1].value(forHTTPHeaderField: "Content-Type") == "multipart/form-data; boundary=B")
         #expect(requests[1].httpBody == Data(multipart.replacingOccurrences(of: "\r\nart\r\n", with: "\r\nimage-upstream\r\n").utf8))
         let records = await waitFor(usage, count: 2)
-        #expect(records.compactMap(\.imageCount) == [2, 2])
-        #expect(records.allSatisfy { $0.tokens.input == 31 && $0.tokens.output == 72 && $0.performance == nil })
+        #expect(records.count == 2 && Set(records.map(\.requestID)).count == 2)
+        #expect(records.allSatisfy { $0.tokens.input == 31 && $0.tokens.output == 72 && $0.performance?.generationMS == nil })
     }
 
     @Test func geminiImageEditPreservesInputAndDoesNotRetryAmbiguousErrors() async throws {
@@ -196,7 +209,7 @@ struct GeminiRouterIntegrationTests {
         let (_, failed) = try await send(port: port, path: path, body: body)
         #expect(failed.statusCode == 503 && spy.requests.count == 2)
         let records = await waitFor(usage, count: 2)
-        #expect(records.compactMap(\.imageCount) == [1, 0])
+        #expect(records.map(\.status) == [200, 503])
         #expect(records.first?.tokens.output == 20)
     }
 

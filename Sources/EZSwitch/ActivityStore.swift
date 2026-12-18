@@ -381,7 +381,7 @@ final class ActivityStore: @unchecked Sendable {
     /// 在途状态一律忽略，防止在途请求被移入 recent。重复终结（已不在 active）忽略。
     func finish(requestID: UUID, status: ActivityStatus, outcome: String?, statusCode: Int?,
                 reason: String?, selectedAttempt: Int?, tokens: UsageTokens,
-                performance: UsagePerformance?, at: Date, imageCount: Int? = nil) {
+                performance: UsagePerformance?, at: Date) {
         guard Self.isTerminal(status) else { return }
         lock.lock()
         var changed = false
@@ -393,10 +393,6 @@ final class ActivityStore: @unchecked Sendable {
             if let selectedAttempt { record.request.selectedAttempt = selectedAttempt }
             record.request.tokens = tokens
             record.request.performance = performance
-            if let imageCount {
-                record.request.requestShape?.imageCount = imageCount
-                if record.request.requestShape?.imageOperation == nil { record.request.requestShape?.imageOperation = "Gemini 图像" }
-            }
             record.request.endedAt = at
             record.request.elapsedMS = Self.elapsedMS(from: record.startedMonotonic, to: clock())
             recent.insert(record, at: 0)

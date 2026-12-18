@@ -385,8 +385,6 @@ struct ActivityRowModel: Identifiable, Equatable {
     private var requestShapeLine: String? {
         guard let shape = requestShape else { return nil }
         var parts = ["请求 \(ActivityFormat.bytes(shape.bodyBytes))"]
-        if let operation = shape.imageOperation { parts.append(operation) }
-        if !isAttemptRow, let count = shape.imageCount { parts.append("返回 \(count) 张图片") }
         if let count = shape.messageCount { parts.append("\(count) 条消息") }
         if let blocks = shape.reasoningBlocks {
             parts.append(blocks == 0 ? "无推理块" : "\(blocks) 个推理块")

@@ -429,8 +429,6 @@ final class UsageStore: @unchecked Sendable {
             // 可选列：用 table_info 探测逐列补齐（幂等）。兼容 v0/v1 或被外部手工建过的旧表
             // （可能已含部分新列），避免 duplicate column；已是 v2 的旧库也能补上后续新增列。
             try ensureAdditiveColumns(handle)
-            // 先补列再建部分索引；没有图片的历史区间无需重新扫描所有文本请求。
-            try execute(handle, "CREATE INDEX IF NOT EXISTS idx_usage_images ON usage_records(ts) WHERE image_count IS NOT NULL;")
             if version < Self.schemaVersion {
                 try execute(handle, "PRAGMA user_version = \(Self.schemaVersion);")
             }
@@ -492,9 +490,9 @@ final class UsageStore: @unchecked Sendable {
           (id, request_id, ts, route_id, route_name, remote_id, provider, model, endpoint,
            attempt, status, outcome, duration_ms, input_tokens, output_tokens,
            cached_input_tokens, cache_write_tokens, reasoning_tokens,
-           \(Self.performanceColumns), body_bytes, message_count, reasoning_blocks, image_count)
+           \(Self.performanceColumns), body_bytes, message_count, reasoning_blocks)
         VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9, ?10,?11,?12,?13,?14,?15,?16,?17,?18,
-                ?19,?20,?21,?22,?23, ?24,?25,?26,?27,?28, ?29,?30,?31,?32);
+                ?19,?20,?21,?22,?23, ?24,?25,?26,?27,?28, ?29,?30,?31);
         """
         let statement = try prepare(db, sql)
         defer { sqlite3_finalize(statement) }
@@ -516,10 +514,8 @@ final class UsageStore: @unchecked Sendable {
         bindOptionalInt(statement, 16, record.tokens.cachedInput)
         bindOptionalInt(statement, 17, record.tokens.cacheWrite)
         bindOptionalInt(statement, 18, record.tokens.reasoning)
-        // 图像流的预览帧不构成文本 TTFT / TPS 样本。总尝试数、失败率与 Token 仍按原始行统计。
-        bindPerformance(statement, startingAt: 19, record.imageCount == nil ? record.performance : nil)
+        bindPerformance(statement, startingAt: 19, record.performance)
         bindRequestShape(statement, startingAt: 29, record.request)
-        bindOptionalInt(statement, 32, record.imageCount.map { max(0, $0) })
         try stepToDone(db, statement)
     }
 
@@ -574,50 +570,12 @@ final class UsageStore: @unchecked Sendable {
         let lo = from.timeIntervalSince1970
         let hi = to.timeIntervalSince1970
         snapshot.totals = try totals(db, lo: lo, hi: hi)
-        snapshot.images = try imageUsage(db, lo: lo, hi: hi, grouping: nil)[""]
         snapshot.days = try days(db, lo: lo, hi: hi)
         snapshot.groups = try groups(db, lo: lo, hi: hi, grouping: grouping)
-        if snapshot.images != nil {
-            let images = try imageUsage(db, lo: lo, hi: hi, grouping: grouping)
-            for index in snapshot.groups.indices {
-                let id = snapshot.groups[index].id
-                snapshot.groups[index].images = images[id]
-            }
-        }
         if includeHourly {
             snapshot.hours = try hours(db, lo: lo, hi: hi)
         }
         return snapshot
-    }
-
-    private func imageUsage(_ db: OpaquePointer, lo: Double, hi: Double, grouping: UsageGrouping?) throws -> [String: ImageUsage] {
-        let key: String
-        switch grouping {
-        case .route: key = "route_id"
-        case .provider: key = "provider"
-        case .model: key = "provider || char(31) || model"
-        case nil: key = "''"
-        }
-        let sql = """
-        SELECT COUNT(DISTINCT request_id), COUNT(*),
-               COUNT(CASE WHEN NOT (\(Self.successPredicate)) THEN 1 END),
-               TOTAL(CASE WHEN \(Self.successPredicate) THEN image_count END),
-               AVG(CASE WHEN \(Self.successPredicate) AND duration_ms >= 0 THEN duration_ms END), \(key)
-        FROM usage_records
-        WHERE image_count IS NOT NULL AND ts >= ? AND ts < ? \(grouping == nil ? "" : "GROUP BY 6");
-        """
-        let statement = try prepare(db, sql)
-        defer { sqlite3_finalize(statement) }
-        sqlite3_bind_double(statement, 1, lo)
-        sqlite3_bind_double(statement, 2, hi)
-        var results: [String: ImageUsage] = [:]
-        while try nextRow(db, statement) {
-            guard let attempts = optionalInt(statement, 1), attempts > 0 else { continue }
-            results[text(statement, 5) ?? ""] = ImageUsage(requests: Int(sqlite3_column_int64(statement, 0)), attempts: attempts,
-                          failures: Int(sqlite3_column_int64(statement, 2)), count: Int(sqlite3_column_int64(statement, 3)),
-                          meanDurationMS: sanitizedDouble(statement, 4))
-        }
-        return results
     }
 
     private func totals(_ db: OpaquePointer, lo: Double, hi: Double) throws -> UsageTotals {
@@ -1326,8 +1284,7 @@ final class UsageStore: @unchecked Sendable {
         connection_ms REAL,
         upload_ms REAL,
         response_wait_ms REAL,
-        first_output_ms REAL,
-        image_count INTEGER
+        first_output_ms REAL
     );
     CREATE TABLE IF NOT EXISTS transfer_minutes (
         minute INTEGER PRIMARY KEY, sent INTEGER NOT NULL, received INTEGER NOT NULL
@@ -1354,7 +1311,6 @@ final class UsageStore: @unchecked Sendable {
         ("upload_ms", "REAL"),
         ("response_wait_ms", "REAL"),
         ("first_output_ms", "REAL"),
-        ("image_count", "INTEGER"),
     ]
 
     private static let csvHeader = "timestamp,requestID,routeID,routeName,provider,model,endpoint,attempt,status,outcome,durationMS,inputTokens,outputTokens,cachedInputTokens,cacheWriteTokens,reasoningTokens,streaming,ttftMS,requestTTFTMS,generationMS,outputDeltaCount,bodyBytes,messageCount,reasoningBlocks,preparationMS,connectionMS,uploadMS,responseWaitMS,firstOutputMS"

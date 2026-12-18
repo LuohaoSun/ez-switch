@@ -358,8 +358,7 @@ enum RequestProcessor {
         if !isGemini && endpoint != .images {
             requested = parsedBody?["model"] as? String
         }
-        var shape = RequestShape.inspect(endpoint: endpoint, parsed: parsedBody, bodyBytes: bodyData.count)
-        if let imageEndpoint { shape.imageOperation = imageEndpoint.isEdit ? "图片编辑" : "图片生成" }
+        let shape = RequestShape.inspect(endpoint: endpoint, parsed: parsedBody, bodyBytes: bodyData.count)
 
         // 请求开始时的权威代次快照：完成成功时若代次已变（手动选择或更晚的一次成功），
         // 迟到的完成不得覆盖新的首选。
@@ -400,13 +399,12 @@ enum RequestProcessor {
 
         let fake = route.fake
         let compatible = route.candidates
-        // Gemini 大型内联图片请求跳过完整解析。模型名和请求中的输出模态用于提前识别，响应另核对实际张数。
-        if isGemini && account && (ImageOutputCounter.isGeminiImageRequest(parsedBody)
+        // 仅用于决定是否允许重试，避免重复扣费。统计沿用统一的请求和 Token 口径。
+        let generation = (parsedBody?["generationConfig"] ?? parsedBody?["generation_config"]) as? [String: Any]
+        let modes = (generation?["responseModalities"] ?? generation?["response_modalities"]) as? [String]
+        let isImage = endpoint == .images || (isGemini && account && (modes?.contains { $0.uppercased() == "IMAGE" } == true
             || compatible.contains(where: { $0.remote.model.localizedCaseInsensitiveContains("image") })
-            || (parsedBody == nil && bodyData.range(of: Data("\"IMAGE\"".utf8)) != nil)) {
-            shape.imageOperation = "Gemini 图像"
-        }
-        let isImage = shape.imageOperation != nil
+            || (parsedBody == nil && bodyData.range(of: Data("\"IMAGE\"".utf8)) != nil)))
         guard !compatible.isEmpty else {
             // 未绑定任何远端，或候选都不支持该入站协议。
             let unbound = fake.orderedRemoteIDs.isEmpty
@@ -613,8 +611,6 @@ enum RequestProcessor {
         let isSSE = (upstream.response.value(forHTTPHeaderField: "content-type") ?? "")
             .lowercased().contains("text/event-stream")
         let isSuccess = (200..<300).contains(upstream.response.statusCode)
-        var imageCounter = isSuccess && account && (endpoint == .images || isGemini)
-            ? ImageOutputCounter(gemini: isGemini, streaming: isSSE) : nil
         let reorderer: SSEReorderer? = (endpoint == .responses && isSuccess && isSSE) ? SSEReorderer() : nil
 
         func write(_ chunk: ByteBuffer) async throws -> Int {
@@ -655,7 +651,6 @@ enum RequestProcessor {
                         }
                     }
                     bytes += try await write(chunk)
-                    imageCounter?.append(Data(chunk.readableBytesView))
                     // 首个响应字节开始转发（含 SSE 心跳/role 帧；不代表首字内容）。
                     if !sawFirstResponse, bytes > 0 {
                         sawFirstResponse = true
@@ -719,13 +714,8 @@ enum RequestProcessor {
         }
         // 选中的那次尝试在“结束时”恰好记一次（含取消 / 流中途错误 / body 错误）。
         // countTokens 不记账。
-        let returned = outcome == "success" ? (imageCounter?.finish() ?? 0) : 0
-        if isImage || returned > 0 { shape.imageCount = returned }
-        let performance = shape.imageCount == nil ? upstream.performance?.performance : nil
-        // 大图可能超过文本解析器的缓存上限。优先采用去掉图像内容后的响应元数据，只记一次。
-        let projected = imageCounter?.tokens
-        let tokens = shape.imageCount != nil && (projected?.input != nil || projected?.output != nil)
-            ? projected : upstream.usage?.tokens
+        let performance = upstream.performance?.performance
+        let tokens = upstream.usage?.tokens
         if account {
             recordAttempt(recordUsage, requestID: requestID, timestamp: requestStarted,
                           fake: fake, remote: remote, endpoint: endpoint,
@@ -743,7 +733,7 @@ enum RequestProcessor {
         activity.complete(attempt: selectedAttempt, statusCode: upstream.response.statusCode,
                           outcome: outcome, reason: terminalReason,
                           tokens: tokens ?? UsageTokens(),
-                          performance: performance, at: Date(), imageCount: shape.imageCount)
+                          performance: performance, at: Date())
     }
 
     /// 请求级客户端错误：请求体本身不被适配器接受，应在发往上游前返回 400 且不回退。
@@ -778,9 +768,8 @@ enum RequestProcessor {
                                       started: Date, tokens: UsageTokens?,
                                       performance: UsagePerformance? = nil,
                                       shape: RequestShape? = nil) {
-        let imageCount = shape?.imageCount ?? (shape?.imageOperation == nil ? nil : 0)
         if let tokens {
-            BuiltinExtensions.recordUsage(tokens, started: started, performance: imageCount == nil ? performance : nil)
+            BuiltinExtensions.recordUsage(tokens, started: started, performance: performance)
         }
         guard let recordUsage else { return }
         var record = UsageRecord(requestID: requestID,
@@ -797,8 +786,7 @@ enum RequestProcessor {
                                  durationMS: max(0, Int(Date().timeIntervalSince(started) * 1000)),
                                  tokens: tokens ?? UsageTokens())
         // 成功 / 失败 / 取消都记可观测的性能字段；统计层自行排除失败与取消。
-        record.performance = imageCount == nil ? performance : nil
-        record.imageCount = imageCount
+        record.performance = performance
         record.request = shape
         recordUsage(record)
     }
@@ -999,7 +987,7 @@ private final class ActivityTracker {
     /// 选中 attempt 的终态：先终结该 attempt，再终结请求。
     /// `outcome` 与 `UsageRecord.outcome` 同口径（success/httpError/streamError/cancelled）。
     func complete(attempt: Int, statusCode: Int?, outcome: String, reason: String?,
-                  tokens: UsageTokens, performance: UsagePerformance?, at date: Date, imageCount: Int? = nil) {
+                  tokens: UsageTokens, performance: UsagePerformance?, at date: Date) {
         guard let store, started, !finished else { return }
         let attemptOutcome: ActivityAttemptOutcome
         let status: ActivityStatus
@@ -1014,7 +1002,7 @@ private final class ActivityTracker {
                             performance: performance, at: date)
         store.finish(requestID: requestID, status: status, outcome: outcome, statusCode: statusCode,
                      reason: reason, selectedAttempt: attempt, tokens: tokens,
-                     performance: performance, at: date, imageCount: imageCount)
+                     performance: performance, at: date)
         finished = true
     }
 

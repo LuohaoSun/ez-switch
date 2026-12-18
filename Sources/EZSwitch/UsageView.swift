@@ -326,7 +326,6 @@ struct UsageView: View {
                         warningBanner(error)
                     }
                     overviewCard
-                    if let images = scopedImages { imageSummary(images) }
                     chartCard
                     detailsCard
                 }
@@ -337,27 +336,6 @@ struct UsageView: View {
     }
 
     // MARK: - 总览
-
-    private var scopedImages: ImageUsage? {
-        guard let id = model.selectedUsageGroupID else { return model.scopedSnapshot?.images }
-        return model.scopedSnapshot?.groups.first { $0.id == id }?.images
-    }
-
-    private func imageSummary(_ images: ImageUsage) -> some View {
-        HStack(spacing: 0) {
-            StatTile(title: "返回图片", value: UsageFormat.compact(images.count), caption: "张 · 生成与编辑",
-                     help: "实际返回 \(images.count) 张成图，输入图、蒙版和流式预览不计入。", primary: true, accent: AppDesign.chartInput)
-            MetricDivider()
-            StatTile(title: "图像请求", value: UsageFormat.compact(images.requests), caption: "次 · 已去重",
-                     help: "共 \(images.requests) 次请求。同一请求切换供应商只计一次，已包含在总请求数中。", accent: UsagePalette.slate)
-            MetricDivider()
-            StatTile(title: "失败尝试", value: UsageFormat.compact(images.failures), caption: "共 \(UsageFormat.compact(images.attempts)) 次尝试",
-                     help: "上游尝试 \(images.attempts) 次，其中失败或取消 \(images.failures) 次。", accent: UsagePalette.slate)
-            MetricDivider()
-            StatTile(title: "平均耗时", value: PerformanceFormat.milliseconds(images.meanDurationMS), caption: "成功尝试",
-                     help: "成功的单次上游尝试从开始到响应转发完成的平均时长，按请求尝试计，不按图片张数计。", accent: UsagePalette.slate)
-        }.cardSurface(padding: 0)
-    }
 
     /// 卡片与明细都跟随图表选择；取数期间保持上一个 scope 的结构与数据，
     /// 由标题旁的 chip 标明当前状态。
