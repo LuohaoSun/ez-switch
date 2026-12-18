@@ -111,6 +111,33 @@ enum CoreJSONValue: Codable, Sendable, Equatable {
 /// 一条 SSE 事件：核心推送的一个 JSON 对象（配置快照、实时快照、变更提示等）。
 typealias CoreEvent = [String: CoreJSONValue]
 
+/// 直接从 SSE 帧解码，避免为高频快照构建通用 JSON 树。兼容旧的带外层对象的帧。
+enum CoreStreamFrame: Decodable, Sendable {
+    case live(CoreLiveSnapshot)
+    case event(CoreEvent)
+
+    private enum Key: String, CodingKey { case data, snapshot, payload, coreID, sequence, activity }
+
+    init(from decoder: Decoder) throws {
+        let outer = try decoder.container(keyedBy: Key.self)
+        var body = decoder
+        for key in [Key.data, .snapshot, .payload] where outer.contains(key) {
+            if let nested = try? outer.superDecoder(forKey: key),
+               (try? nested.container(keyedBy: Key.self)) != nil {
+                body = nested
+                break
+            }
+        }
+        let keys = try body.container(keyedBy: Key.self)
+        if keys.contains(.coreID), keys.contains(.sequence), keys.contains(.activity),
+           let snapshot = try? CoreLiveSnapshot(from: body) {
+            self = .live(snapshot)
+        } else {
+            self = .event(try CoreEvent(from: decoder))
+        }
+    }
+}
+
 extension Dictionary where Key == String, Value == CoreJSONValue {
     /// 重新编码为 JSON 数据，交给既有的 `Codable` 快照类型解码。
     func jsonData() throws -> Data {
@@ -576,10 +603,23 @@ final class CoreTransport: @unchecked Sendable {
     var events: AsyncThrowingStream<CoreEvent, Error> { events(path: CoreAPI.eventsPath) }
 
     func events(path: String) -> AsyncThrowingStream<CoreEvent, Error> {
-        AsyncThrowingStream(CoreEvent.self, bufferingPolicy: .bufferingNewest(512)) { continuation in
-            let task = Task { [self] in
+        stream(path: path) { try JSONDecoder().decode(CoreEvent.self, from: $0) }
+    }
+
+    /// 原始帧只用于兼容仍需要无损字典的观察者，常规前端只用类型化快照。
+    var frames: AsyncThrowingStream<(CoreStreamFrame, Data), Error> {
+        stream(path: CoreAPI.eventsPath) { data in
+            (try CoreLiveSnapshot.makeDecoder().decode(CoreStreamFrame.self, from: data), data)
+        }
+    }
+
+    private func stream<Element: Sendable>(path: String, decode: @escaping @Sendable (Data) throws -> Element)
+        -> AsyncThrowingStream<Element, Error> {
+        AsyncThrowingStream(Element.self, bufferingPolicy: .bufferingNewest(512)) { continuation in
+            let task = Task.detached { [self] in
                 do {
-                    try await pump(path: path) { event in
+                    try await pump(path: path) { payload in
+                        guard let event = try? decode(payload) else { throw CoreTransportError.invalidEvent }
                         if case .terminated = continuation.yield(event) { return false }
                         return true
                     }
@@ -594,7 +634,7 @@ final class CoreTransport: @unchecked Sendable {
         }
     }
 
-    private func pump(path: String, deliver: (CoreEvent) -> Bool) async throws {
+    private func pump(path: String, deliver: (Data) throws -> Bool) async throws {
         let endpoint = try endpoint()
         var request = URLRequest(url: try Self.url(port: endpoint.port, path: path),
                                  cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: eventIdleTimeout)
@@ -635,10 +675,7 @@ final class CoreTransport: @unchecked Sendable {
         do {
             for try await chunk in chunks {
                 for payload in try parser.feed(chunk) {
-                    guard let event = try? JSONDecoder().decode(CoreEvent.self, from: payload) else {
-                        throw CoreTransportError.invalidEvent
-                    }
-                    guard deliver(event) else { throw CancellationError() }
+                    guard try deliver(payload) else { throw CancellationError() }
                 }
             }
         } catch {

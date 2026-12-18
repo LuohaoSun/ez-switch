@@ -10,6 +10,7 @@ struct UsageView: View {
     let store: UsageStore
 
     @StateObject private var model: UsageViewModel
+    @Environment(\.settingsPageActive) private var pageActive
 
     /// 列宽规格：与性能明细共用 `TableRowLayout.statsDetail`；
     /// 名称列权重最高、五个数值列等宽，表头与数据行逐列严格对齐。
@@ -81,10 +82,13 @@ struct UsageView: View {
         } message: {
             Text("将永久删除此核心的全部用量记录。路由和供应商配置不变。")
         }
-        .task(id: model.reloadKey) {
+        .task(id: pageActive ? model.reloadKey : nil) {
+            guard pageActive else { return }
             await model.runRefreshLoop(store: store)
         }
-        .task(id: model.trendKey) { await model.refreshTrend(store: store) }
+        .task(id: pageActive ? model.trendKey : nil) {
+            if pageActive { await model.refreshTrend(store: store) }
+        }
     }
 
     // MARK: - 顶部标题与区间控制

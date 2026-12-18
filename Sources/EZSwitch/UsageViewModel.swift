@@ -1137,8 +1137,11 @@ final class UsageViewModel: ObservableObject {
         !hasLoadedPerformance && (performancePhase == .idle || performancePhase == .loading)
     }
 
-    /// 仅在页面可见时运行（`.task` 在视图消失时自动取消）。5 秒轮询 + 工具栏手动刷新。
+    /// 只在可见时检查版本。变化在 5 秒内合并，跨日和失败照常刷新，空闲每分钟校准一次。
     func runRefreshLoop(store: UsageStore) async {
+        var revision = store.usageRevision
+        var day = Calendar.current.startOfDay(for: Date())
+        var lastRefresh = ContinuousClock.now
         await refresh(store: store)
         while !Task.isCancelled {
             do {
@@ -1147,6 +1150,13 @@ final class UsageViewModel: ObservableObject {
                 return
             }
             if Task.isCancelled { return }
+            let current = store.usageRevision
+            let today = Calendar.current.startOfDay(for: Date())
+            guard current != revision || today != day || lastError != nil || performanceLastError != nil
+                    || lastRefresh.duration(to: .now) >= .seconds(60) else { continue }
+            revision = current
+            day = today
+            lastRefresh = .now
             await refresh(store: store)
         }
     }
@@ -1155,7 +1165,7 @@ final class UsageViewModel: ObservableObject {
     /// 仅在性能视图可见时才查询性能快照，避免无关查询。
     func refresh(store: UsageStore) async {
         await refreshUsage(store: store)
-        if section == .performance {
+        if !Task.isCancelled, section == .performance {
             await refreshPerformance { [store] from, to, grouping in
                 try await store.performanceSnapshot(from: from, to: to, grouping: grouping)
             }

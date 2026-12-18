@@ -83,7 +83,6 @@ private final class WorkspaceDraft: ObservableObject {
     @Published var collapsedRoutes: Set<UUID> {
         didSet { preferences[.collapsedRoutes] = Set(collapsedRoutes.map(\.uuidString)) }
     }
-    @Published var supplierTableHeights: [String: CGFloat] = [:]
     @Published var sheet: WorkspaceSheet?
     @Published var providerToDelete: String?
     @Published var routeToDelete: UUID?
@@ -106,6 +105,7 @@ struct RouteWorkspaceView: View {
     @ObservedObject private var runtime = ExtensionRuntime.shared
     @StateObject private var ui = WorkspaceDraft()
     @AppStorage("workspace.compactProviders") private var compact = false
+    @Environment(\.settingsPageActive) private var pageActive
     private var searching: Bool { !ProviderBrowser.normalized(ui.query).isEmpty }
     private var searchingRoutes: Bool { !ProviderBrowser.normalized(ui.routeQuery).isEmpty }
     private var providerNames: [UUID: String] {
@@ -145,7 +145,9 @@ struct RouteWorkspaceView: View {
     }
 
     var body: some View {
-        NativeWorkspaceSplit(suppliers: supplierPanel, routes: routePanel)
+        let icons = iconCatalog
+        NativeWorkspaceSplit(suppliers: supplierPanel(icons: icons).environment(\.settingsPageActive, pageActive),
+                             routes: routePanel(icons: icons).environment(\.settingsPageActive, pageActive))
         .onAppear { ui.reconcile(providerNames) }
         .onChange(of: providerNames) { ui.reconcile($0) }
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
@@ -276,9 +278,8 @@ struct RouteWorkspaceView: View {
         .frame(minHeight: CollapsibleMetrics.panelHeaderHeight)
     }
 
-    private var supplierPanel: some View {
+    private func supplierPanel(icons: ProviderIconCatalog) -> some View {
         let usage = routeUsageCounts
-        let icons = iconCatalog
         let sections = providerSections
         let grouped = !store.groups(.provider).isEmpty
         return VStack(alignment: .leading, spacing: 12) {
@@ -460,24 +461,11 @@ struct RouteWorkspaceView: View {
     }
 
     private func supplierModels(_ group: RemoteGroup, usage: [UUID: Int], expanded: Bool) -> some View {
-        CollapsibleBody(isExpanded: expanded,
-                        expandedHeight: CollapsibleMetrics.supplierBodyHeight(
-                            tableHeight: group.modelRemotes.isEmpty
-                                ? CollapsibleMetrics.emptySupplierHintHeight
-                                : ui.supplierTableHeights[group.provider] ?? 0)) {
-            Divider()
-                .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
-                .padding(.top, CollapsibleMetrics.supplierSeparatorTop)
-            if group.modelRemotes.isEmpty {
-                Text("从右上角菜单获取或添加模型。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
-                    .padding(.vertical, 8)
-            }
+        let models = group.modelRemotes
+        let rowHeight: CGFloat = compact ? 26 : CollapsibleMetrics.rowHeight
+        return DeferredSupplierBody(expanded: expanded, rows: models.count, rowHeight: rowHeight) { report in
             NativeSupplierModelList(
-                items: group.modelRemotes.map {
+                items: models.map {
                     SupplierModelItem(id: $0.id, label: $0.model, needsCredentials: $0.needsCredentials,
                                       routeCount: usage[$0.id] ?? 0)
                 },
@@ -490,19 +478,10 @@ struct RouteWorkspaceView: View {
                 },
                 selectedModelID: selectedModelID,
                 onSelectionChange: { ui.selectedModelID = $0 },
-                onContentHeightChange: { height in
-                    // 表格上报的真实净高；高度变化不改 identity，拖动/选中/就地重命名不受影响。
-                    if ui.supplierTableHeights[group.provider] != height {
-                        ui.supplierTableHeights[group.provider] = height
-                    }
-                },
+                onContentHeightChange: report,
                 isInteractive: expanded,
-                rowHeight: compact ? 26 : CollapsibleMetrics.rowHeight
+                rowHeight: rowHeight
             )
-            .padding(.top, CollapsibleMetrics.supplierListTop)
-        } collapsed: {
-            // 供应商卡片收起时不保留摘要，与原有行为一致。
-            EmptyView()
         }
     }
 
@@ -566,12 +545,17 @@ struct RouteWorkspaceView: View {
 
     // MARK: 路由面板
 
-    private var routePanel: some View {
+    private func routePanel(icons: ProviderIconCatalog) -> some View {
         let modelsByID = remoteByID
-        let icons = iconCatalog
         let groups = store.groups(.route)
         let sections = ProviderBrowser.routes(store.config.fakes, groups: groups, query: ui.routeQuery,
                                               models: modelsByID) { store.groupID(.route, member: $0) }
+        // CoreConfigSync.install 在仅活动目标变化时也发布 store.objectWillChange。
+        // 在观察 store 的父层读取，保证即使路由配置本身未变化，内部宿主也能收到新值。
+        var targets: [UUID: UUID] = [:]
+        for section in sections {
+            for fake in section.items { targets[fake.id] = store.router.activeRemoteID(fakeID: fake.id) }
+        }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
                 panelTitle("路由 ID", count: store.config.fakes.count,
@@ -601,8 +585,8 @@ struct RouteWorkspaceView: View {
                             else { ui.collapsedRouteGroups.insert(section.collapseKey) }
                         })
                     }
-                } row: { fake in
-                    routeCard(fake, modelsByID: modelsByID, icons: icons)
+                } row: { [targets] fake in
+                    routeCard(fake, activeID: targets[fake.id], modelsByID: modelsByID, icons: icons)
                 }
                 .overlay(alignment: .top) {
                     if sections.isEmpty {
@@ -617,7 +601,7 @@ struct RouteWorkspaceView: View {
         .background(AppDesign.canvas)
     }
 
-    private func routeCard(_ fake: FakeModel, modelsByID: [UUID: RemoteModel],
+    private func routeCard(_ fake: FakeModel, activeID: UUID?, modelsByID: [UUID: RemoteModel],
                            icons: ProviderIconCatalog) -> some View {
         let expanded = searchingRoutes || !ui.collapsedRoutes.contains(fake.id)
         return VStack(alignment: .leading, spacing: 0) {
@@ -669,19 +653,16 @@ struct RouteWorkspaceView: View {
                 Divider()
                     .padding(.horizontal, CollapsibleMetrics.listInsetX)
                     .padding(.top, CollapsibleMetrics.routeSeparatorTop)
-                RouteCandidateList(store: store, fake: fake, modelsByID: modelsByID,
+                RouteCandidateList(store: store, fake: fake, activeID: activeID, modelsByID: modelsByID,
                                    icons: icons, isInteractive: expanded)
                     .padding(.horizontal, CollapsibleMetrics.listInsetX)
                     .padding(.bottom, CollapsibleMetrics.routeListBottom)
             } collapsed: {
-                TimelineView(.periodic(from: .now, by: 2)) { _ in
-                    currentSummary(current: store.router.activeRemoteID(fakeID: fake.id).flatMap { modelsByID[$0] },
-                                   icons: icons)
-                }
-                .frame(height: CollapsibleMetrics.routeSummaryLine, alignment: .leading)
-                .padding(.leading, CollapsibleMetrics.headerTitleInset)
-                .padding(.top, CollapsibleMetrics.routeSummaryTop)
-                .padding(.bottom, CollapsibleMetrics.routeSummaryBottom)
+                currentSummary(current: activeID.flatMap { modelsByID[$0] }, icons: icons)
+                    .frame(height: CollapsibleMetrics.routeSummaryLine, alignment: .leading)
+                    .padding(.leading, CollapsibleMetrics.headerTitleInset)
+                    .padding(.top, CollapsibleMetrics.routeSummaryTop)
+                    .padding(.bottom, CollapsibleMetrics.routeSummaryBottom)
             }
         }
         // 与供应商卡片同一套外圈内缩；底部留白在 `CollapsibleBody` 内（展开时由表格的末尾落点区承担）。
@@ -734,25 +715,23 @@ struct RouteWorkspaceView: View {
 /// 单条路由的候选项列表：行几何、拖动发起与插入落点全部交给原生 `NSTableView`（见 `NativeRouteCandidateList`），
 /// 空路由的占位提示与非空路由的末尾落点区也由该表格提供；这里只把当前配置映射成行模型。
 private struct RouteCandidateList: View {
-    @ObservedObject var store: ConfigStore
+    let store: ConfigStore
     let fake: FakeModel
+    let activeID: UUID?
     let modelsByID: [UUID: RemoteModel]
     let icons: ProviderIconCatalog
     /// 收起时传给表格：不参与键盘焦点循环、不暴露辅助功能元素。
     let isInteractive: Bool
 
     var body: some View {
-        // 每 2s 取一次“当前”远端；行标识不变时代表层只就地更新指示，不会 reload 表格或打断拖动。
-        TimelineView(.periodic(from: .now, by: 2)) { _ in
-            NativeRouteCandidateList(
-                items: candidateItems,
-                activeRemoteID: store.router.activeRemoteID(fakeID: fake.id),
-                store: store,
-                fakeID: fake.id,
-                isInteractive: isInteractive
-            )
-            .padding(.top, CollapsibleMetrics.routeListTop)
-        }
+        NativeRouteCandidateList(
+            items: candidateItems,
+            activeRemoteID: activeID,
+            store: store,
+            fakeID: fake.id,
+            isInteractive: isInteractive
+        )
+        .padding(.top, CollapsibleMetrics.routeListTop)
     }
 
     private var candidateItems: [RouteCandidateItem] {

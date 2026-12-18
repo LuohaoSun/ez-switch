@@ -159,6 +159,7 @@ final class LoginItemDraft: ObservableObject {
 }
 
 struct GeneralPane: View {
+    @Environment(\.settingsPageActive) private var pageActive
     @ObservedObject var store: ConfigStore
     @StateObject private var draft = GeneralDraft()
     @StateObject private var loginItem = LoginItemDraft()
@@ -199,7 +200,7 @@ struct GeneralPane: View {
         }
         .onAppear { refreshSystemStatus() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refreshSystemStatus()
+            if pageActive { refreshSystemStatus() }
         }
     }
 

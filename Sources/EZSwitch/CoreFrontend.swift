@@ -13,7 +13,8 @@ extension ConfigStore: CoreConfigMirroring {
     static func start() {
         let store = ConfigStore.shared
         let session = CoreSession.shared
-        _ = session.addObserver { event in
+        // 实时帧由 CoreFrontendConnection 直接接收，这里只订阅连接、用量与回退通知。
+        _ = session.addObserver(live: { _ in }) { event in
             switch event {
             case .connected:
                 if session.mode == .connect { BuiltinExtensions.forwardCLI(.shared, store: store) }

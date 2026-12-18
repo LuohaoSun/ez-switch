@@ -255,7 +255,12 @@ final class CoreSession: ObservableObject {
     private let configuration: CoreSessionConfiguration
     private let sleeper: @Sendable (TimeInterval) async throws -> Void
     private let random: @Sendable () -> Double
-    private var observers: [(token: UUID, handler: @MainActor (CoreSessionEvent) -> Void)] = []
+    private struct Observer {
+        let token: UUID
+        let live: (@MainActor (CoreLiveSnapshot) -> Void)?
+        let handler: @MainActor (CoreSessionEvent) -> Void
+    }
+    private var observers: [Observer] = []
 
     private var controllerFactory: (@MainActor (Int) -> CoreProcessControlling?)?
     private var controller: CoreProcessControlling?
@@ -282,9 +287,10 @@ final class CoreSession: ObservableObject {
 
     /// 订阅会话事件（连接 / SSE 事件 / 断开）。回调在主线程同步触发，按注册顺序。返回的令牌用于取消。
     @discardableResult
-    func addObserver(_ handler: @escaping @MainActor (CoreSessionEvent) -> Void) -> UUID {
+    func addObserver(live: (@MainActor (CoreLiveSnapshot) -> Void)? = nil,
+                     _ handler: @escaping @MainActor (CoreSessionEvent) -> Void) -> UUID {
         let token = UUID()
-        observers.append((token, handler))
+        observers.append(Observer(token: token, live: live, handler: handler))
         return token
     }
 
@@ -652,9 +658,20 @@ final class CoreSession: ObservableObject {
         let tolerance = max(1, configuration.healthFailureTolerance)
         try await withThrowingTaskGroup(of: Void.self) { group in
             group.addTask { [weak self] in
-                for try await event in transport.events {
+                for try await (frame, data) in transport.frames {
                     guard let self else { return }
-                    await self.deliver(event, generation: gen)
+                    switch frame {
+                    case .event(let event):
+                        await self.deliver(event, generation: gen)
+                    case .live(let snapshot):
+                        // 旧接口的订阅者可能需要未知字段，直接在后台解析原始帧，不做重编码。
+                        if await self.hasRawObservers {
+                            let raw = try JSONDecoder().decode(CoreEvent.self, from: data)
+                            await self.deliverLive(snapshot, raw: raw, generation: gen)
+                        } else {
+                            await self.deliverLive(snapshot, raw: nil, generation: gen)
+                        }
+                    }
                 }
             }
             group.addTask { [weak self] in
@@ -681,6 +698,16 @@ final class CoreSession: ObservableObject {
     private func deliver(_ event: CoreEvent, generation gen: Int) {
         guard isCurrent(gen), connected else { return }
         emit(.event(event))
+    }
+
+    private var hasRawObservers: Bool { observers.contains { $0.live == nil } }
+
+    private func deliverLive(_ snapshot: CoreLiveSnapshot, raw: CoreEvent?, generation gen: Int) {
+        guard isCurrent(gen), connected else { return }
+        for observer in observers {
+            if let live = observer.live { live(snapshot) }
+            else if let raw { observer.handler(.event(raw)) }
+        }
     }
 
     private func refreshHealth(generation gen: Int, port: Int) async throws {

@@ -35,6 +35,9 @@ final class UsageStore: @unchecked Sendable {
     /// 非 nil 即远程模式：不碰数据库，入口全部转发（见 `CoreUsageRemote.swift`）。
     let remote: RemoteRequest?
     private let notificationCenter: NotificationCenter
+    private let revisionLock = NSLock()
+    private var revision: UInt64 = 0
+    var usageRevision: UInt64 { revisionLock.withLock { revision } }
     /// 小时分桶使用的日历（含时区）；默认 `.current`。
     private let calendar: Calendar
     private let queue = DispatchQueue(label: "com.ezswitch.usage-store", qos: .utility)
@@ -333,6 +336,7 @@ final class UsageStore: @unchecked Sendable {
 
     /// 在 `queue` 上发出失效信号（NotificationCenter 线程安全）。通知不携带任何数据。
     private func postDidChange() {
+        revisionLock.withLock { revision &+= 1 }
         notificationCenter.post(name: Self.didChangeNotification, object: self)
     }
 

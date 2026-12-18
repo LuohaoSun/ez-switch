@@ -126,12 +126,13 @@ struct SettingsView: View {
     // 子页面自行观察配置；外层只转发对象，避免每次排序都更新整个设置宿主。
     let store: ConfigStore
     @ObservedObject var nav: SettingsNav
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
             if #available(macOS 14.0, *) {
                 NativeSettingsSplit(isSidebarVisible: $nav.sidebarVisible,
+                                    section: nav.section == .remotes ? .models : nav.section,
+                                    storeID: ObjectIdentifier(store),
                                     sidebar: sidebar,
                                     detail: detail)
                 // 侧栏材质延伸到窗口顶部。右侧正文在自己的安全区内裁剪。
@@ -251,20 +252,18 @@ struct SettingsView: View {
             SettingsConfigWarning(store: store)
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .clipped()
         .background(AppDesign.canvas.ignoresSafeArea(.container, edges: .top))
         .tint(AppDesign.brand)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: nav.section)
     }
 
     @ViewBuilder
     private var detailContent: some View {
         switch nav.section {
         case .models, .remotes: RouteWorkspaceView(store: store)
-        case .activity: LogWindowView()
+        case .activity: LogWindowView(standalone: false)
         // 两个入口需独立身份，避免 StateObject 在页面之间复用。
         case .usage: UsageView(store: store.usageStore, initialSection: .usage).id(SettingsSection.usage)
         case .performance: UsageView(store: store.usageStore, initialSection: .performance).id(SettingsSection.performance)

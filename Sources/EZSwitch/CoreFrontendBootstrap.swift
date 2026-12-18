@@ -133,7 +133,10 @@ final class CoreFrontendConnection {
 
     func start() {
         guard token == nil else { return }
-        token = session.addObserver { [weak self] event in self?.handle(event) }
+        token = session.addObserver(live: { [weak self] snapshot in
+            guard self != nil else { return }
+            CoreLive.accept(snapshot)
+        }) { [weak self] event in self?.handle(event) }
     }
 
     /// 取消订阅并关闭会话（核心继续运行，不会被停止）。用于应用退出。

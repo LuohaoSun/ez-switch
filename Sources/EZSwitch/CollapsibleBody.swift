@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// 折叠卡片几何：展开高度取真实排版值，不做行数估算。
+/// 折叠卡片几何：展开高度使用原生表格的固定行几何。
 /// 两栏卡片共用同一套外圈内缩、标题栏高度、分隔线留白与行高，左右首行才能对齐。
 /// 供应商 = 分隔线及其留白 + 原生表格真实行区净高（`tightContentHeight`）；
 /// 路由 = 分隔线及留白 + 候选表高度（`routeListHeight`）+ 底部留白。
@@ -40,7 +40,7 @@ enum CollapsibleMetrics {
     static let routeSummaryLine: CGFloat = 18
     static let routeSummaryBottom: CGFloat = 10
 
-    /// 表格高度未量到前返回 0（首帧后回填，回填不触发动画）。
+    /// 没有内容时不显示分隔线。
     static func supplierBodyHeight(tableHeight: CGFloat) -> CGFloat {
         guard tableHeight > 0 else { return 0 }
         return separator + supplierSeparatorTop + supplierListTop + tableHeight
@@ -61,7 +61,72 @@ enum CollapsibleMetrics {
     static var routeSummaryHeight: CGFloat { routeSummaryTop + routeSummaryLine + routeSummaryBottom }
 }
 
-/// 展开/收起容器：两段内容始终挂载（原生表格 identity 稳定），内层固定自然高度，
+/// 每张卡片独立控制建表和校准高度，避免一张表格的高度回调重建整个工作区。
+private final class SupplierMountState: ObservableObject {
+    @Published var mounted = false
+    @Published var measured: (rows: Int, rowHeight: CGFloat, height: CGFloat)?
+}
+
+struct DeferredSupplierBody<Table: View>: View {
+    let expanded: Bool
+    let rows: Int
+    let rowHeight: CGFloat
+    let table: (@escaping (CGFloat) -> Void) -> Table
+    @Environment(\.settingsPageActive) private var pageActive
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @StateObject private var state = SupplierMountState()
+
+    private var height: CGFloat {
+        if rows == 0 { return CollapsibleMetrics.emptySupplierHintHeight }
+        if let m = state.measured, m.rows == rows, m.rowHeight == rowHeight { return m.height }
+        // NSTableView 禁用自动行高，行距为零。提前留出行区净高，避免首帧所有卡片挤在顶部。
+        return CGFloat(rows) * rowHeight
+    }
+
+    var body: some View {
+        let eligible = pageActive && expanded && rows > 0
+        CollapsibleBody(isExpanded: expanded,
+                        expandedHeight: CollapsibleMetrics.supplierBodyHeight(tableHeight: height)) {
+            Divider()
+                .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
+                .padding(.top, CollapsibleMetrics.supplierSeparatorTop)
+            if rows == 0 {
+                Text("从右上角菜单获取或添加模型。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, CollapsibleMetrics.supplierSelectionInset)
+                    .padding(.vertical, 8)
+            } else if state.mounted || (eligible && voiceOver) {
+                table { measured in
+                    if measured > 0 && measured != height { state.measured = (rows, rowHeight, measured) }
+                }
+                .padding(.top, CollapsibleMetrics.supplierListTop)
+            }
+        } collapsed: {
+            EmptyView()
+        }
+        .onGeometryChange(for: Bool.self) { geometry in
+            guard eligible else { return false }
+            if #available(macOS 14, *), let viewport = geometry.bounds(of: .scrollView) {
+                // 提前一张短卡片建表；滚出后保留原生拖放源和正在编辑的字段。
+                return viewport.height > 0 && viewport.insetBy(dx: 0, dy: -100)
+                    .intersects(CGRect(origin: .zero, size: geometry.size))
+            }
+            return true
+        } action: { visible in
+            if visible && !state.mounted { state.mounted = true }
+        }
+        .task(id: expanded) {
+            guard !expanded, state.mounted else { return }
+            if !reduceMotion { try? await Task.sleep(nanoseconds: 220_000_000) }
+            if !Task.isCancelled { state.mounted = false }
+        }
+    }
+}
+
+/// 展开/收起容器：两段内容始终挂载，内层固定自然高度，
 /// 外层只插值裁剪高度；命中与 AX 按目标 `isExpanded` 切换，不跟随中间帧。
 struct CollapsibleBody<Expanded: View, Collapsed: View>: View {
     let isExpanded: Bool

@@ -11,16 +11,29 @@ struct ProviderSiteIcon: Hashable {
 
 @MainActor private final class SiteImage: ObservableObject {
     @Published var result: (ProviderSiteIcon, NSImage)?
+    // 同一来源在供应商卡片和多个路由中共享已解码的图标。失败不驻留，避免屏蔽后续成功。
+    private static let images: NSCache<NSString, NSImage> = {
+        let cache = NSCache<NSString, NSImage>()
+        cache.countLimit = 128
+        return cache
+    }()
 
     func load(_ source: ProviderSiteIcon) async {
         guard !source.origins.isEmpty, result?.0 != source else { return }
+        let key = source.origins.map(\.absoluteString).joined(separator: "\n") as NSString
         do {
             for attempt in 0..<60 {
                 try Task.checkCancellation()
+                if let image = Self.images.object(forKey: key) {
+                    result = (source, image)
+                    return
+                }
                 let data = try await CoreTransport.shared.request("/api/v1/provider-icon", method: "POST", body: JSONEncoder().encode(source.id))
                 let reply = try JSONDecoder().decode(ProviderIconReply.self, from: data)
                 if !reply.pending {
-                    if let png = reply.png, png.count <= 65536, let image = NSImage(data: png), !Task.isCancelled {
+                    if let png = reply.png, png.count <= 65536, !Task.isCancelled,
+                       let image = Self.images.object(forKey: key) ?? NSImage(data: png) {
+                        Self.images.setObject(image, forKey: key)
                         result = (source, image)
                     }
                     return
@@ -32,6 +45,7 @@ struct ProviderSiteIcon: Hashable {
 }
 
 struct ProviderSiteGlyph: View {
+    @Environment(\.settingsPageActive) private var pageActive
     let label: String
     let source: ProviderSiteIcon?
     @StateObject private var icon = SiteImage()
@@ -47,7 +61,7 @@ struct ProviderSiteGlyph: View {
                         .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.6)
                 }
             }
-        }.task(id: source) { if let source { await icon.load(source) } }
+        }.task(id: pageActive ? source : nil) { if pageActive, let source { await icon.load(source) } }
             .allowsHitTesting(false).accessibilityHidden(true)
     }
 }

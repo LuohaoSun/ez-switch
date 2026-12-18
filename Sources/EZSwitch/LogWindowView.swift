@@ -182,8 +182,11 @@ struct LogWindowView: View {
         + ActivityColumns.cardInset * 2 + compactPadding * 2 + 16
 
     @StateObject private var model: ActivityViewModel
+    @Environment(\.settingsPageActive) private var pageActive
+    private let standalone: Bool
 
-    init(snapshotProvider: @escaping () -> ActivitySnapshot = { CoreLive.mirroredActivity() }) {
+    init(standalone: Bool = true, snapshotProvider: @escaping () -> ActivitySnapshot = { CoreLive.mirroredActivity() }) {
+        self.standalone = standalone
         _model = StateObject(wrappedValue: ActivityViewModel(snapshotProvider: snapshotProvider))
     }
 
@@ -212,7 +215,7 @@ struct LogWindowView: View {
         // 活动页也作为独立小窗口显示，保留自己的标题；设置窗口内由 SettingsView 提供窗口标题。
         .navigationTitle(SettingsSection.activity.title)
         .searchable(text: $model.query, prompt: "搜索路由、供应商、模型或 #ID")
-        .background(WindowActivator().frame(width: 0, height: 0))
+        .background { if standalone { WindowActivator().frame(width: 0, height: 0) } }
         .toolbar {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
@@ -228,13 +231,15 @@ struct LogWindowView: View {
                 .disabled(model.visibleRows.isEmpty)
             }
         }
-        .onAppear { model.start() }
+        .onAppear { if pageActive { model.start() } }
+        .onChange(of: pageActive) { active in
+            if active { model.start() } else { model.stop() }
+        }
         .onDisappear { model.stop() }
     }
 
     /// 限制流向图占用的高度，较矮的窗口仍能查看请求表。
     private func graphSection(height: CGFloat) -> some View {
-        let graphHeight = ActivityRouteGraph.height(forNodeCount: model.graphRows.count)
         let available = max(90, height - 275)
         return VStack(alignment: .leading, spacing: 0) {
             statusLine
@@ -242,6 +247,7 @@ struct LogWindowView: View {
                 ActivityTimeline(model: model, height: max(52, min(available - 66, height * 0.305)))
                     .padding(.top, 12)
             } else if model.chartExpanded {
+                let graphHeight = ActivityRouteGraph.height(forNodeCount: model.graphRows.count)
                 Spacer().frame(height: 8)
                 if graphHeight > available {
                     ScrollView { routeGraph }.frame(height: available)
