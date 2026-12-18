@@ -511,15 +511,21 @@ struct ShareBar: View {
 struct HoverableTableRow<Content: View>: View {
     private let horizontalPadding: CGFloat
     private let verticalPadding: CGFloat
+    private let isSelected: Bool
+    private let onSelect: (() -> Void)?
     private let content: Content
 
     @StateObject private var hover = HoverState()
 
     init(horizontalPadding: CGFloat = 0,
          verticalPadding: CGFloat = 0,
+         isSelected: Bool = false,
+         onSelect: (() -> Void)? = nil,
          @ViewBuilder content: () -> Content) {
         self.horizontalPadding = horizontalPadding
         self.verticalPadding = verticalPadding
+        self.isSelected = isSelected
+        self.onSelect = onSelect
         self.content = content()
     }
 
@@ -528,13 +534,17 @@ struct HoverableTableRow<Content: View>: View {
             .padding(.horizontal, horizontalPadding)
             .padding(.vertical, verticalPadding)
             .background(
-                hover.isHovered ? AppDesign.hover.opacity(0.55) : Color.clear,
+                isSelected ? AppDesign.brand.opacity(0.12)
+                    : (hover.isHovered ? AppDesign.hover.opacity(0.55) : Color.clear),
                 in: RoundedRectangle(cornerRadius: UsageCardMetrics.rowCornerRadius, style: .continuous)
             )
             .contentShape(RoundedRectangle(cornerRadius: UsageCardMetrics.rowCornerRadius, style: .continuous))
             .onHover { hovering in
                 withAnimation(.easeOut(duration: 0.12)) { hover.isHovered = hovering }
             }
+            .onTapGesture { onSelect?() }
+            .accessibilityAddTraits(.isButton)
+            .accessibilityHint("选择此分组并更新上方总览；再次点击取消选择")
     }
 }
 
@@ -795,9 +805,9 @@ struct TableRowLayout: Layout {
 }
 
 extension TableRowLayout {
-    /// 用量明细：名称列 3 份，四个数值列各 1 份。
-    static let statsDetail = TableRowLayout(minWidths: [120, 96, 112, 112, 72],
-                                            weights: [3, 1, 1, 1, 1],
+    /// 用量明细：名称列 3 份，五个数值列各 1 份。
+    static let statsDetail = TableRowLayout(minWidths: [120, 96, 96, 96, 96, 72],
+                                            weights: [3, 1, 1, 1, 1, 1],
                                             spacing: 12)
 
     /// 为建连和上传占比留出一列，保持原有的最小总宽度。

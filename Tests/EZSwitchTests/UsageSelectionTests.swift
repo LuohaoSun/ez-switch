@@ -138,6 +138,38 @@ struct UsageSelectionTests {
         #expect(model.snapshot.totals.input == 800)
     }
 
+    @Test func selectingUsageDetailRowScopesOverviewAndTogglesOff() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let store = UsageStore(url: url)
+        let day = localMidnight(daysAgo: 0)
+        store.record(record(timestamp: day.addingTimeInterval(10 * 3600), routeID: "r1",
+                            routeName: "R1", input: 100, output: 10, cached: 40))
+        store.record(record(timestamp: day.addingTimeInterval(11 * 3600), routeID: "r2",
+                            routeName: "R2", input: 200, output: 20, cached: 0))
+        try await store.flush()
+
+        let model = UsageViewModel(section: .usage)
+        await model.refresh(store: store)
+        let row = try #require(model.snapshot.groups.first { $0.id == "r1" })
+
+        model.toggleUsageGroupSelection(row)
+        #expect(model.selectedUsageGroupID == "r1")
+        #expect(model.selectedUsageGroupTitle == "R1")
+        #expect(model.scopedTotals.input == 100)
+        #expect(model.scopedTotals.output == 10)
+        #expect(model.scopedTotals.total == 110)
+        #expect(model.scopedSnapshot?.groups.count == 2)
+
+        model.toggleUsageGroupSelection(row)
+        #expect(model.selectedUsageGroupID == nil)
+        #expect(model.scopedTotals.input == 300)
+
+        model.toggleUsageGroupSelection(row)
+        model.grouping = .provider
+        #expect(model.selectedUsageGroupID == nil)
+    }
+
     @Test func selectingSameDayBarTwiceClearsBackToFullRange() async throws {
         let url = try makeDatabaseURL()
         defer { cleanup(url) }

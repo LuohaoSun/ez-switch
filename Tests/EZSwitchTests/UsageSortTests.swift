@@ -77,6 +77,17 @@ struct UsageSortTests {
         #expect(ascending.map(\.title) == ["small", "large", "unknown"])
     }
 
+    @Test func sortByTotalTokensAddsInputAndOutputAndPutsUnknownLast() {
+        let rows = [
+            makeRow("small", input: 100, inputAttempts: 1, output: 10, outputAttempts: 1),
+            makeRow("large", input: 50, inputAttempts: 1, output: 200, outputAttempts: 1),
+            makeRow("unknown", input: 9_999, output: 8_888),
+        ]
+
+        #expect(UsageSort.sorted(rows, by: .total, ascending: false).map(\.title)
+                == ["large", "small", "unknown"])
+    }
+
     @Test func sortByCachedPutsUnreportedRowsLast() {
         let rows = [
             makeRow("low", cached: 10, cachedAttempts: 1),
@@ -114,8 +125,9 @@ struct UsageSortTests {
     }
 
     @Test func sortKeysHaveExpectedTitlesAndDefaults() {
-        #expect(UsageSortKey.allCases.map(\.title) == ["名称", "输入", "输出", "缓存", "缓存率"])
+        #expect(UsageSortKey.allCases.map(\.title) == ["名称", "总 Token", "输入", "输出", "缓存", "缓存率"])
         #expect(UsageSortKey.name.defaultAscending)
+        #expect(!UsageSortKey.total.defaultAscending)
         #expect(!UsageSortKey.input.defaultAscending)
         #expect(!UsageSortKey.output.defaultAscending)
         #expect(!UsageSortKey.cached.defaultAscending)

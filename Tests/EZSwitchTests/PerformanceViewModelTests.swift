@@ -91,9 +91,34 @@ struct PerformanceViewModelTests {
         #expect(PerformanceFormat.networkShare(1.01) == "—")
         #expect(PerformanceFormat.networkShare(0.375) == "37.5%")
         let model = UsageViewModel()
-        model.expandedTimingGroups.insert("A")
+        model.togglePerformanceGroupSelection(a)
         model.performanceGrouping = .route
-        #expect(model.expandedTimingGroups.isEmpty)
+        #expect(model.selectedPerformanceGroupID == nil)
+    }
+
+    @Test func selectingPerformanceDetailRowScopesSummaryAndTogglesOff() async {
+        let model = UsageViewModel(section: .performance)
+        let selected = makeRow("A", ttftMean: 50, requestTTFTMean: 80,
+                               tpsIncluding: 20, requestTpsIncluding: 15, tpsExcluding: 30,
+                               ttftSamples: 2, tpsSamples: 2, requestSamples: 2,
+                               attempts: 3, requests: 2)
+        let other = makeRow("B", attempts: 7, requests: 5)
+        var snapshot = makeSnapshot(attempts: 10, ttftMean: 100, requestSamples: 8,
+                                    groups: [selected, other])
+        snapshot.summary.requests = 6
+        await load(snapshot, into: model)
+
+        model.togglePerformanceGroupSelection(selected)
+        #expect(model.selectedPerformanceGroupID == "A")
+        #expect(model.scopedPerformanceSummary.attempts == 3)
+        #expect(model.scopedPerformanceSummary.requests == 2)
+        #expect(model.scopedPerformanceSummary.ttftMeanMS == 50)
+        #expect(model.sortedPerformanceGroups.count == 2)
+
+        model.togglePerformanceGroupSelection(selected)
+        #expect(model.selectedPerformanceGroupID == nil)
+        #expect(model.scopedPerformanceSummary.attempts == 10)
+        #expect(model.scopedPerformanceSummary.requests == 6)
     }
 
     private func makeSnapshot(attempts: Int,

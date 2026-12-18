@@ -390,6 +390,7 @@ enum PerformanceSort {
 /// 用量表（使用明细）的排序列。nil 表示未排序——保持后端默认顺序（总 Token 降序）。
 enum UsageSortKey: String, CaseIterable, Identifiable {
     case name
+    case total
     case input
     case output
     case cached
@@ -400,6 +401,7 @@ enum UsageSortKey: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .name: return "名称"
+        case .total: return "总 Token"
         case .input: return "输入"
         case .output: return "输出"
         case .cached: return "缓存"
@@ -411,7 +413,7 @@ enum UsageSortKey: String, CaseIterable, Identifiable {
     var defaultAscending: Bool {
         switch self {
         case .name: return true
-        case .input, .output, .cached, .cacheRate: return false
+        case .total, .input, .output, .cached, .cacheRate: return false
         }
     }
 }
@@ -424,6 +426,8 @@ enum UsageSort {
         switch key {
         case .name:
             return nil
+        case .total:
+            return totals.inputAttempts > 0 || totals.outputAttempts > 0 ? Double(totals.total) : nil
         case .input:
             return totals.inputAttempts > 0 ? Double(totals.input) : nil
         case .output:
@@ -512,15 +516,22 @@ final class UsageViewModel: ObservableObject {
     /// 数字输入缓冲；仅合法正整数提交到 `customLastNDays`，非法输入不改变区间。
     @Published var customLastNDaysInput: String = "7"
     @Published var section: UsageSection = .usage
-    @Published var grouping: UsageGrouping = .route
+    @Published var grouping: UsageGrouping = .route {
+        didSet { if oldValue != grouping { clearUsageGroupSelection() } }
+    }
 
     /// 性能视图独立分组（默认按模型 = 供应商 + 模型），与用量表的分组互不影响。
     @Published var performanceGrouping: UsageGrouping = .model {
-        didSet { if oldValue != performanceGrouping { expandedTimingGroups.removeAll() } }
+        didSet { if oldValue != performanceGrouping { clearPerformanceGroupSelection() } }
     }
-    @Published var expandedTimingGroups: Set<String> = []
     @Published var performanceSortKey: PerformanceSortKey = .ttftMean
     @Published var performanceSortAscending: Bool = true
+
+    /// 明细行点选只收敛上方总览；图表仍保留整个区间作为时间趋势上下文。
+    @Published private(set) var selectedUsageGroupID: String?
+    @Published private(set) var selectedUsageGroupTitle: String?
+    @Published private(set) var selectedPerformanceGroupID: String?
+    @Published private(set) var selectedPerformanceGroupTitle: String?
 
     /// 用量表排序：nil 表示未排序，保持后端默认顺序（总 Token 降序）。
     /// 排序只影响本地派生行序，不进入 `reloadKey`，因此不会触发重新查询。
@@ -565,6 +576,47 @@ final class UsageViewModel: ObservableObject {
         self.section = section
         currentSelectionContext = selectionContext
         currentPerformanceSelectionContext = performanceSelectionContext
+    }
+
+    func toggleUsageGroupSelection(_ row: UsageGroupRow) {
+        guard selectedUsageGroupID != row.id else {
+            clearUsageGroupSelection()
+            return
+        }
+        selectedUsageGroupID = row.id
+        selectedUsageGroupTitle = row.title
+    }
+
+    func clearUsageGroupSelection() {
+        selectedUsageGroupID = nil
+        selectedUsageGroupTitle = nil
+    }
+
+    func togglePerformanceGroupSelection(_ row: PerformanceGroupRow) {
+        guard selectedPerformanceGroupID != row.id else {
+            clearPerformanceGroupSelection()
+            return
+        }
+        selectedPerformanceGroupID = row.id
+        selectedPerformanceGroupTitle = row.title
+    }
+
+    func clearPerformanceGroupSelection() {
+        selectedPerformanceGroupID = nil
+        selectedPerformanceGroupTitle = nil
+    }
+
+    var shownSelectedGroupTitle: String? {
+        section == .performance ? selectedPerformanceGroupTitle : selectedUsageGroupTitle
+    }
+
+    var shownSelectedGroupGrouping: UsageGrouping {
+        section == .performance ? performanceGrouping : grouping
+    }
+
+    func clearShownGroupSelection() {
+        if section == .performance { clearPerformanceGroupSelection() }
+        else { clearUsageGroupSelection() }
     }
 
     /// `.task(id:)` 键：区间/分组/视图变化即重启刷新；近 N 天只在自定义预设下计入。
@@ -634,7 +686,10 @@ final class UsageViewModel: ObservableObject {
         selection.bucket == nil ? snapshot : selection.snapshot
     }
 
-    var scopedTotals: UsageTotals { scopedSnapshot?.totals ?? UsageTotals() }
+    var scopedTotals: UsageTotals {
+        guard let selectedUsageGroupID else { return scopedSnapshot?.totals ?? UsageTotals() }
+        return scopedSnapshot?.groups.first(where: { $0.id == selectedUsageGroupID })?.totals ?? UsageTotals()
+    }
 
     /// 缓存命中率；nil = 未知（上游没上报缓存，或上报缓存的尝试没有输入）。
     var cacheHitRate: Double? { UsageCacheRate.value(for: scopedTotals) }
@@ -790,7 +845,11 @@ final class UsageViewModel: ObservableObject {
         performanceSelection.bucket == nil ? performanceSnapshot : (performanceSelection.snapshot ?? performanceSnapshot)
     }
 
-    var scopedPerformanceSummary: PerformanceSummary { scopedPerformanceSnapshot.summary }
+    var scopedPerformanceSummary: PerformanceSummary {
+        guard let selectedPerformanceGroupID else { return scopedPerformanceSnapshot.summary }
+        return scopedPerformanceSnapshot.groups.first(where: { $0.id == selectedPerformanceGroupID })?.summary
+            ?? PerformanceSummary()
+    }
 
     /// 顶部状态 chip 的 section 分派：用量页看 `selection`，性能页看 `performanceSelection`。
     var shownPendingBucket: UsageChartSelection? {

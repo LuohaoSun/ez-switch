@@ -4,7 +4,7 @@ import Charts
 
 /// 用量统计页。数据全部来自本机 UsageStore；不做费用估算，标签统一是 Token 与缓存命中。
 ///
-/// 视觉：`AppDesign.canvas` 画布 + `AppDesign.surface` 卡片；总览是一张卡片里用发丝线分隔的四个指标，
+/// 视觉：`AppDesign.canvas` 画布 + `AppDesign.surface` 卡片；总览是一张卡片里用发丝线分隔的五个指标，
 /// `chartInput` = 输入、`chartOutput` = 输出，图表、图例、比例条与指标色点共用这两条数据色。
 struct UsageView: View {
     let store: UsageStore
@@ -12,11 +12,11 @@ struct UsageView: View {
     @StateObject private var model: UsageViewModel
 
     /// 列宽规格：与性能明细共用 `TableRowLayout.statsDetail`；
-    /// 名称列权重最高、四个数值列等宽，表头与数据行逐列严格对齐。
+    /// 名称列权重最高、五个数值列等宽，表头与数据行逐列严格对齐。
     private let columnLayout = TableRowLayout.statsDetail
 
-    /// 总览指标块的最小宽度：四个同排，放不下时由 `ViewThatFits` 回落成 2×2。
-    private static let tileMinWidth: CGFloat = 140
+    /// 总览指标块的最小宽度：五个同排，放不下时由 `ViewThatFits` 回落成 3+2。
+    private static let tileMinWidth: CGFloat = 120
 
     /// `initialSection` 由侧栏入口决定：用量入口传 .usage，性能入口传 .performance。
     /// 在 init 里写入 ViewModel，配合调用方的稳定视图身份，不依赖 onAppear 重置。
@@ -124,6 +124,7 @@ struct UsageView: View {
             || model.shownPendingBucket != nil
             || model.shownSelectionError != nil
             || model.shownSelectedBucket != nil
+            || model.shownSelectedGroupTitle != nil
     }
 
     /// 状态：导出 / 清除进度与图表选择 chip，按内容宽度排布，不参与标题换行。
@@ -138,6 +139,9 @@ struct UsageView: View {
                 selectionErrorIndicator(error)
             } else if let bucket = model.shownSelectedBucket {
                 selectionIndicator(bucket)
+            }
+            if let title = model.shownSelectedGroupTitle {
+                groupSelectionIndicator(title: title, grouping: model.shownSelectedGroupGrouping)
             }
         }
         .fixedSize()
@@ -223,6 +227,21 @@ struct UsageView: View {
         .accessibilityElement(children: .combine)
     }
 
+    private func groupSelectionIndicator(title: String, grouping: UsageGrouping) -> some View {
+        HStack(spacing: 6) {
+            Image(systemName: "line.3.horizontal.decrease.circle.fill")
+            Text("已选\(grouping.title)：\(title)")
+                .lineLimit(1)
+            Button { model.clearShownGroupSelection() } label: {
+                Image(systemName: "xmark.circle.fill")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("清除所选分组")
+        }
+        .statusChip(tint: AppDesign.brand)
+        .accessibilityElement(children: .contain)
+    }
+
     /// 加载失败：保留上一个 scope，仅就地提示，不改变布局。
     private func selectionErrorIndicator(_ message: String) -> some View {
         HStack(spacing: 6) {
@@ -283,7 +302,7 @@ struct UsageView: View {
     }
 
     /// 单一滚动区：总览 + 完整图表 + 明细表头与行都在同一 ScrollView 内，
-    /// 避免上下两个滚动区互相争高。明细行用 LazyVStack（无需选中/交互）。
+    /// 避免上下两个滚动区互相争高。明细行选择后只收敛总览，不裁剪趋势图。
     @ViewBuilder
     private var loadedContent: some View {
         if model.isEmpty {
@@ -309,11 +328,13 @@ struct UsageView: View {
     /// 卡片与明细都跟随图表选择；取数期间保持上一个 scope 的结构与数据，
     /// 由标题旁的 chip 标明当前状态。
     ///
-    /// 一张卡片、四个指标，指标之间只有发丝分隔线；主指标（输入）用 `AppDesign.brand` 放大。
-    /// 常规宽度同排，窄到放不下时回落成 2×2，避免数值被压到截断。
+    /// 一张卡片、五个指标，指标之间只有发丝分隔线；主指标（总 Token）用 `AppDesign.brand` 放大。
+    /// 常规宽度同排，窄到放不下时回落成 3+2，避免数值被压到截断。
     private var overviewCard: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 0) {
+                totalTile.frame(minWidth: Self.tileMinWidth)
+                MetricDivider()
                 inputTile.frame(minWidth: Self.tileMinWidth)
                 MetricDivider()
                 outputTile.frame(minWidth: Self.tileMinWidth)
@@ -324,6 +345,8 @@ struct UsageView: View {
             }
             VStack(spacing: 0) {
                 HStack(spacing: 0) {
+                    totalTile
+                    MetricDivider()
                     inputTile
                     MetricDivider()
                     outputTile
@@ -341,11 +364,19 @@ struct UsageView: View {
 
     private var overviewTotals: UsageTotals { model.scopedTotals }
 
+    private var totalTile: some View {
+        metricTile(title: "总 Token", value: overviewTotals.total,
+                   reported: max(overviewTotals.inputAttempts, overviewTotals.outputAttempts),
+                   attempts: overviewTotals.attempts, unit: "Tokens",
+                   helpNote: "总 Token = 输入 + 输出；缓存命中已包含在输入中，未上报的分项不作估算。",
+                   primary: true, accent: AppDesign.brand)
+    }
+
     private var inputTile: some View {
         metricTile(title: "输入", value: overviewTotals.input,
                    reported: overviewTotals.inputAttempts,
                    attempts: overviewTotals.attempts, unit: "Tokens",
-                   helpNote: coverageSummary, primary: true,
+                   helpNote: coverageSummary,
                    accent: AppDesign.chartInput)
     }
 
@@ -437,7 +468,9 @@ struct UsageView: View {
             tableHeader
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(groups) { row in
-                    HoverableTableRow(horizontalPadding: UsageCardMetrics.tableInset) {
+                    HoverableTableRow(horizontalPadding: UsageCardMetrics.tableInset,
+                                      isSelected: model.selectedUsageGroupID == row.id,
+                                      onSelect: { model.toggleUsageGroupSelection(row) }) {
                         groupRow(row, maxTotal: maxTotal)
                     }
                     if row.id != groups.last?.id {
@@ -456,6 +489,7 @@ struct UsageView: View {
     private var tableHeader: some View {
         columnLayout {
             headerCell(.name)
+            headerCell(.total)
             headerCell(.input)
             headerCell(.output)
             headerCell(.cached)
@@ -474,6 +508,7 @@ struct UsageView: View {
     /// 列头文案：与总览指标同名（缓存命中 / 缓存命中率），表头、指标卡与口径说明用同一套词。
     private func displayTitle(_ key: UsageSortKey) -> String {
         switch key {
+        case .total: return "总 Token"
         case .cached: return "缓存命中"
         case .cacheRate: return "缓存命中率"
         case .name, .input, .output: return key.title
@@ -516,7 +551,7 @@ struct UsageView: View {
         switch key {
         case .name:
             return "\(base)。"
-        case .input, .output, .cached, .cacheRate:
+        case .total, .input, .output, .cached, .cacheRate:
             return "\(base)；无值（—）恒定置后。"
         }
     }
@@ -526,6 +561,8 @@ struct UsageView: View {
         switch key {
         case .name:
             return "名称：当前分组（路由 ID / 供应商 / 模型）的显示名。"
+        case .total:
+            return "总 Token = 输入 + 输出；缓存命中已包含在输入中。"
         case .input:
             return "输入 token 总量（含缓存命中）。"
         case .output:
@@ -560,8 +597,12 @@ struct UsageView: View {
                 shareBar(totals, maxTotal: maxTotal)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .help(row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)")
+            .help((row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)\n")
+                  + "点击行以更新上方总览；再次点击取消筛选。")
 
+            numberCell(value: totals.total,
+                       reported: max(totals.inputAttempts, totals.outputAttempts),
+                       attempts: totals.attempts)
             numberCell(value: totals.input, reported: totals.inputAttempts, attempts: totals.attempts)
             numberCell(value: totals.output, reported: totals.outputAttempts, attempts: totals.attempts)
             numberCell(value: totals.cachedInput, reported: totals.cachedInputAttempts, attempts: totals.attempts)

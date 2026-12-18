@@ -7,13 +7,12 @@ import Charts
 /// 在同一张卡片里用发丝线分隔，其下是 TTFT 分段条与请求数柱状图（今天按小时、其余区间按天）；
 /// 点击柱子会把指标与性能明细收敛到该时段，图表本身保留整个区间，
 /// 再次点击同一根柱或点清除按钮回到整段。悬停图表时在所悬停的柱旁浮出该时段的请求数。
-/// 再往下是可切换分组（路由 / 供应商 / 模型）的比较表；
-/// 全部七列都可排序，点击建连+上传占比展开该组的首输出分段。
+/// 再往下是可切换分组（路由 / 供应商 / 模型）的比较表；点击行可将上方指标收敛到该组。
 /// 点击某列按其默认方向排序，再次点击同一列反向，当前排序列显示方向箭头。
 /// 路由维度的 TTFT / 含 TTFT 的 TPS 是含自动切换的请求口径；供应商 / 模型维度是单次上游尝试口径。
 /// 失败率始终是上游尝试口径：失败尝试 / 全部尝试，取消也计入。
 /// 不含 TTFT 的 TPS 只算生成时长，两维度共用，仅作对照。
-/// 顶部总览固定为请求口径（与旧的 overall requestTTFT 一致）。
+/// 未选明细行时顶部总览使用请求口径；选中路由仍使用请求口径，选中供应商 / 模型时切换为尝试口径。
 struct PerformanceView: View {
     @ObservedObject var model: UsageViewModel
     let store: UsageStore
@@ -28,16 +27,31 @@ struct PerformanceView: View {
         content
     }
 
-    /// 指标卡与性能明细跟随选中的柱；未选中时是整个区间。
+    /// 指标卡与性能明细跟随所选时段；点选明细行后总览进一步收敛到该组。
     private var summary: PerformanceSummary { model.scopedPerformanceSummary }
 
     /// 路由维度用含自动切换的请求口径，其余维度用单次上游尝试口径。
     private var isRouteGrouping: Bool { model.performanceGrouping == .route }
 
-    // MARK: - 总览取值（固定请求口径）
+    /// 未选择明细行时总览保持原有请求口径；选中非路由行时切换到上游尝试口径。
+    private var summaryUsesRequestScope: Bool {
+        model.selectedPerformanceGroupID == nil || isRouteGrouping
+    }
 
-    private var summaryTTFTValue: Double? { summary.requestTTFTMeanMS }
-    private var summaryTPSIncludingValue: Double? { summary.requestTpsIncludingTTFT }
+    // MARK: - 总览取值
+
+    private var summaryTTFTValue: Double? {
+        summaryUsesRequestScope ? summary.requestTTFTMeanMS : summary.ttftMeanMS
+    }
+    private var summaryTTFTSamples: Int {
+        summaryUsesRequestScope ? summary.requestTTFTSamples : summary.ttftSamples
+    }
+    private var summaryBreakdown: TTFTBreakdownSummary? {
+        summaryUsesRequestScope ? summary.requestBreakdown : summary.breakdown
+    }
+    private var summaryTPSIncludingValue: Double? {
+        summaryUsesRequestScope ? summary.requestTpsIncludingTTFT : summary.tpsIncludingTTFT
+    }
     private var summaryTPSExcludingValue: Double? { summary.tpsExcludingTTFT }
 
     /// 当前分组对应的有效 TTFT 样本：路由用 requestTTFT 样本，其余用尝试 TTFT 样本。
@@ -78,11 +92,11 @@ struct PerformanceView: View {
                         noSamplesBanner
                     }
                     metricsCard
-                    if let timing = summary.requestBreakdown {
+                    if let timing = summaryBreakdown {
                         TTFTBreakdownView(timing: timing.mean, samples: timing.samples,
-                                          available: summary.requestTTFTSamples)
+                                          available: summaryTTFTSamples)
                             .cardSurface(padding: UsageCardMetrics.cardPadding)
-                    } else if summary.requestTTFTSamples > 0 {
+                    } else if summaryTTFTSamples > 0 {
                         StatusBanner(tone: .info,
                                      systemImage: "info.circle",
                                      message: "没有计时完整的 HTTP 流式样本。")
@@ -160,8 +174,8 @@ struct PerformanceView: View {
         metricTile(title: PerformanceSortKey.ttftMean.title(for: .route),
                    value: PerformanceFormat.milliseconds(summaryTTFTValue),
                    unit: "总等待",
-                   samples: summary.requestTTFTSamples,
-                   help: "\(ttftMeanHelp(requestScope: true))\n\(coverageHelp)",
+                   samples: summaryTTFTSamples,
+                   help: "\(ttftMeanHelp(requestScope: summaryUsesRequestScope))\n\(coverageHelp)",
                    accent: UsagePalette.slate)
     }
 
@@ -170,7 +184,7 @@ struct PerformanceView: View {
                    value: PerformanceFormat.tps(summaryTPSIncludingValue),
                    unit: "Tokens/秒",
                    samples: summary.tpsSamples,
-                   help: "\(tpsMeanHelp(includingTTFT: true))\n\(coverageHelp)",
+                   help: "\(tpsMeanHelp(includingTTFT: true, requestScope: summaryUsesRequestScope))\n\(coverageHelp)",
                    accent: AppDesign.chartOutput)
     }
 
@@ -179,7 +193,7 @@ struct PerformanceView: View {
                    value: PerformanceFormat.tps(summaryTPSExcludingValue),
                    unit: "Tokens/秒",
                    samples: summary.tpsSamples,
-                   help: "\(tpsMeanHelp(includingTTFT: false))\n\(coverageHelp)",
+                   help: "\(tpsMeanHelp(includingTTFT: false, requestScope: summaryUsesRequestScope))\n\(coverageHelp)",
                    accent: AppDesign.chartOutput.opacity(0.45))
     }
 
@@ -217,10 +231,13 @@ struct PerformanceView: View {
 
     /// 含 TTFT 的吞吐分母覆盖整个响应期，攒批一次性下发也不失真；
     /// 不含 TTFT 的版本只算生成时长，作为服务端"纯生成速度"的对照，攒批下发时会偏高。
-    private func tpsMeanHelp(includingTTFT: Bool) -> String {
-        includingTTFT
+    private func tpsMeanHelp(includingTTFT: Bool, requestScope: Bool = true) -> String {
+        if !includingTTFT {
+            return "平均 TPS = 输出 Token 总数 ÷ 生成总时长（秒）。从首个有效输出计时到流结束，输出包含推理 Token。上游集中返回时数值可能偏高，可对照 TPS(含TTFT)。"
+        }
+        return requestScope
             ? "平均 TPS(含TTFT) = 输出 Token 总数 ÷（请求 TTFT 总和 + 生成总时长）。时间以秒计，包含自动切换等待。输出包含推理 Token。"
-            : "平均 TPS = 输出 Token 总数 ÷ 生成总时长（秒）。从首个有效输出计时到流结束，输出包含推理 Token。上游集中返回时数值可能偏高，可对照 TPS(含TTFT)。"
+            : "平均 TPS(含TTFT) = 输出 Token 总数 ÷（单次尝试 TTFT 总和 + 生成总时长）。时间以秒计，不含此前的自动切换等待。输出包含推理 Token。"
     }
 
     /// 分母解释：只统计成功流式请求，以及包含升级前无性能数据的全部尝试历史。
@@ -248,7 +265,7 @@ struct PerformanceView: View {
                 HStack(spacing: 8) {
                     Text("性能明细")
                         .font(.headline)
-                        .help("数值悬停可查看该分组的有效样本数；顶部卡片显示所选范围的总样本数。")
+                        .help("点击行将上方总览更新为该分组；再次点击可恢复全部数据。建连+上传占比仅展示，不展开。")
                     CountBadge(count: rows.count)
                 }
                 Spacer(minLength: 8)
@@ -268,18 +285,10 @@ struct PerformanceView: View {
             tableHeader
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { row in
-                    HoverableTableRow(horizontalPadding: UsageCardMetrics.tableInset) {
+                    HoverableTableRow(horizontalPadding: UsageCardMetrics.tableInset,
+                                      isSelected: model.selectedPerformanceGroupID == row.id,
+                                      onSelect: { model.togglePerformanceGroupSelection(row) }) {
                         groupRow(row, maxRequests: maxRequests)
-                    }
-                    if model.expandedTimingGroups.contains(row.id), let timing = breakdown(row.summary) {
-                        TTFTBreakdownView(timing: timing.mean, samples: timing.samples,
-                                          available: ttftSampleCount(row.summary))
-                            .padding(12)
-                            .background(
-                                AppDesign.inset,
-                                in: RoundedRectangle(cornerRadius: UsageCardMetrics.tileCornerRadius, style: .continuous)
-                            )
-                            .padding(.bottom, 8)
                     }
                     if row.id != rows.last?.id {
                         Divider()
@@ -420,7 +429,8 @@ struct PerformanceView: View {
                 requestShareBar(s, maxRequests: maxRequests)
             }
             .frame(minWidth: 0, maxWidth: .infinity, alignment: .leading)
-            .help(row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)")
+            .help((row.subtitle.isEmpty ? row.title : "\(row.title)\n\(row.subtitle)\n")
+                  + "点击行以更新上方性能总览；再次点击取消筛选。")
 
             failureRateCell(s)
             valueCell(ttft, help: "\(PerformanceSortKey.ttftMean.columnTitle(for: model.performanceGrouping))：\(sampleCount) 个 TTFT 样本")
@@ -452,28 +462,10 @@ struct PerformanceView: View {
     @ViewBuilder
     private func timingCell(_ row: PerformanceGroupRow) -> some View {
         if let timing = breakdown(row.summary) {
-            let expanded = model.expandedTimingGroups.contains(row.id)
             let share = PerformanceFormat.networkShare(timing.mean.networkShare)
-            Button {
-                if expanded { model.expandedTimingGroups.remove(row.id) }
-                else { model.expandedTimingGroups.insert(row.id) }
-            } label: {
-                HStack(spacing: 4) {
-                    Text(share)
-                        .font(.system(.callout, design: .rounded))
-                        .monospacedDigit()
-                        .lineLimit(1)
-                        .minimumScaleFactor(0.85)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down")
-                        .font(.system(size: 8, weight: .bold))
-                }
-                .foregroundStyle(AppDesign.brand)
-                .frame(maxWidth: .infinity, alignment: .trailing)
-                .contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityLabel("\(row.title) 建连+上传占比 \(share)，\(expanded ? "收起" : "展开") TTFT 分段")
-            .help("\(timing.samples) 个完整样本，点击\(expanded ? "收起" : "展开") TTFT 分段。\n\(TTFTBreakdownView.shareHelp)")
+            StatsNumberCell(text: share,
+                            help: "\(timing.samples) 个完整样本。\n\(TTFTBreakdownView.shareHelp)",
+                            isZero: timing.mean.networkShare == 0)
         } else {
             valueCell("—", help: "该分组没有计时完整的 TTFT 分段样本。")
         }
