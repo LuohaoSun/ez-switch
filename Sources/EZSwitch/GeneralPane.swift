@@ -45,19 +45,18 @@ enum HarnessTarget: String, CaseIterable, Identifiable {
 enum HarnessPrompt {
     static func make(harness: HarnessTarget, endpoint: String, modelIDs: [String]) -> String {
         let models: String
-        if let first = modelIDs.first {
-            let preferred = modelIDs.contains("main") ? "main" : first
-            models = "使用这些路由 ID 作为模型名（\(modelIDs.joined(separator: "、"))），优先使用 \(preferred)。"
-        } else {
+        if modelIDs.isEmpty {
             let base = harness == .claudeCode ? endpoint + "/v1" : endpoint
-            models = "从 \(base)/models 获取路由 ID，选用兼容的模型，优先使用 main。"
+            models = "从 \(base)/models 获取路由 ID 作为模型名。"
+        } else {
+            models = "可用的模型名（路由 ID）：\(modelIDs.joined(separator: "、"))。"
         }
         let instruction: String
         switch harness {
         case .codex:
             instruction = "使用 OpenAI Responses，base_url = \"\(endpoint)\"，wire_api = \"responses\"。"
         case .claudeCode:
-            instruction = "使用 Anthropic Messages，设置 ANTHROPIC_BASE_URL=\(endpoint)、ANTHROPIC_AUTH_TOKEN=ez-switch-local 和 ANTHROPIC_MODEL。"
+            instruction = "使用 Anthropic Messages，为 EZ Switch 单独配置 ANTHROPIC_BASE_URL=\(endpoint) 和 ANTHROPIC_AUTH_TOKEN=ez-switch-local。"
         case .opencode:
             instruction = "使用 @ai-sdk/openai-compatible，baseURL = \"\(endpoint)\"，将所有路由加入该供应商的 models。"
         }
@@ -65,6 +64,7 @@ enum HarnessPrompt {
         请直接修改本机 \(harness.displayName) 的配置，将 EZ Switch 添加为模型供应商，保留其他供应商。
         \(instruction)\(harness == .claudeCode ? "" : "API Key 用占位值 ez-switch-local。")
         \(models)
+        保持现有默认供应商和默认模型不变。如果配置或验证必须指定模型，先问我选哪个。
         配置完成后验证接入，并告诉我如何切换到 EZ Switch。
         """
     }
