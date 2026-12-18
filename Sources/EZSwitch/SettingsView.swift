@@ -197,7 +197,7 @@ struct SettingsView: View {
         } icon: {
             Image(systemName: symbol).font(.system(size: 15, weight: .medium))
                 .symbolVariant(nav.section == section ? .fill : .none)
-                .foregroundStyle(nav.section == section ? Color.primary : Color.secondary)
+                .foregroundStyle(nav.section == section ? Color.primary : AppDesign.brand)
                 .frame(width: 18)
         }
         .frame(minHeight: 30)
