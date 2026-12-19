@@ -1,8 +1,21 @@
-import Foundation
+import AppKit
 import Testing
 @testable import EZSwitch
 
 @MainActor struct CardGroupDropTests {
+    @Test func actualDragProvidersLoadOnlyInTheirOwnColumn() async throws {
+        for card in [CardDragSource.provider("测试 · 供应商"), .route(UUID())] {
+            let item = card.itemProvider()
+            #expect(!ModelDragPayload.accepts(item))
+            #expect(!CardDragSource.load(item, kind: card.kind == .route ? .provider : .route) { _ in
+                Issue.record("不应跨栏接收卡片")
+            })
+            var received: CardDragSource?
+            try #require(CardDragSource.load(item, kind: card.kind) { received = $0 })
+            #expect(await eventually { received == card })
+        }
+    }
+
     @Test func independentCardPayloadsCannotBeMistakenForModels() throws {
         let id = UUID()
         let route = try JSONEncoder().encode(RouteCardDrag(id))

@@ -303,12 +303,12 @@ struct RouteWorkspaceView: View {
                         if !collapsed, !section.items.isEmpty {
                             if compact {
                                 LazyVStack(alignment: .leading, spacing: 0) {
-                                    supplierCards(section.items, usage: usage, icons: icons)
+                                    supplierCards(section, usage: usage, icons: icons)
                                 }
                                 .transition(.workspaceGroup)
                             } else {
                                 AdaptiveColumnsLayout(spacing: 12) {
-                                    supplierCards(section.items, usage: usage, icons: icons)
+                                    supplierCards(section, usage: usage, icons: icons)
                                 }
                                 .transition(.workspaceGroup)
                             }
@@ -371,10 +371,17 @@ struct RouteWorkspaceView: View {
         }
     }
 
-    private func supplierCards(_ groups: [RemoteGroup], usage: [UUID: Int], icons: ProviderIconCatalog) -> some View {
-        ForEach(groups) { group in
+    private func supplierCards(_ section: WorkspaceSection<RemoteGroup>, usage: [UUID: Int], icons: ProviderIconCatalog) -> some View {
+        let enabled = !searching && !store.groups(.provider).isEmpty
+        return ForEach(section.items) { group in
             supplierGroup(group, usage: usage, icons: icons)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
+                .modifier(CardDropTarget(kind: .provider, enabled: enabled) { source, _ in
+                    guard case .provider(let name) = source,
+                          store.groupID(.provider, member: name) != section.id else { return }
+                    do { try store.moveToGroup(.provider, member: name, id: section.id) }
+                    catch { store.configSaveError = error.localizedDescription }
+                })
         }
     }
 
@@ -415,7 +422,7 @@ struct RouteWorkspaceView: View {
             },
             accessibilityLabel: "供应商 \(group.provider)，\(group.modelRemotes.count) 个模型"
                 + (pendingCredentials > 0 ? "，\(pendingCredentials) 个待配置凭据" : ""),
-            help: !searching && !store.groups(.provider).isEmpty ? "展开或收起，拖动卡片标题到分组标题可移动分组" : "展开或收起"
+            help: !searching && !store.groups(.provider).isEmpty ? "拖动标题到目标分组标题或组内卡片可移动供应商" : "展开或收起"
         ) {
             // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
             HStack(spacing: compact ? 6 : 10) {
