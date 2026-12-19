@@ -305,10 +305,12 @@ struct RouteWorkspaceView: View {
                                 LazyVStack(alignment: .leading, spacing: 0) {
                                     supplierCards(section.items, usage: usage, icons: icons)
                                 }
+                                .transition(.workspaceGroup)
                             } else {
                                 AdaptiveColumnsLayout(spacing: 12) {
                                     supplierCards(section.items, usage: usage, icons: icons)
                                 }
+                                .transition(.workspaceGroup)
                             }
                         }
                     }

@@ -82,6 +82,24 @@ private struct GroupNameSheet: View {
     }
 }
 
+/// 下方分组随布局移动，内容从标题下揭开，不缩放卡片和原生表格。
+private struct GroupReveal: AnimatableModifier {
+    var animatableData: CGFloat
+
+    func body(content: Content) -> some View {
+        content.mask(alignment: .top) {
+            Rectangle().scaleEffect(x: 1, y: animatableData, anchor: .top)
+        }
+    }
+}
+
+extension AnyTransition {
+    static var workspaceGroup: AnyTransition {
+        .modifier(active: GroupReveal(animatableData: 0), identity: GroupReveal(animatableData: 1))
+            .combined(with: .opacity)
+    }
+}
+
 struct OrganizationHeader: View {
     let store: ConfigStore
     let kind: OrganizationKind
@@ -91,13 +109,18 @@ struct OrganizationHeader: View {
     let toggle: () -> Void
     var acceptsCards = true
     @StateObject private var draft = GroupDraft()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
-            Button(action: toggle) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { toggle() }
+            } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold)).frame(width: 12)
+                        .rotationEffect(.degrees(collapsed ? 0 : 90))
+                        .accessibilityHidden(true)
                     Text(group?.name ?? "未分组").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(String(count)).font(.caption.monospacedDigit())
                     Spacer(minLength: 0)

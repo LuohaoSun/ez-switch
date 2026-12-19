@@ -72,6 +72,7 @@ struct NativeReorderableCards<Header: View, Row: View>: View {
                                 }
                                 .reorderable(collectionID: section.collapseKey)
                             }
+                            .transition(.workspaceGroup)
                         }
                     }
                 }
