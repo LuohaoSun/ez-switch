@@ -3,8 +3,8 @@ import SwiftUI
 /// 可折叠卡片的标题栏：整条标题栏是一个按钮（箭头在内，点箭头等同点标题）；
 /// 尾部 `accessory` 是标题按钮的兄弟视图，独立命中，不触发展开/折叠。
 /// 排序拖动仍由调用方经 `NativeCardDragHandle` 挂在标题按钮上。
-struct CollapsibleCardHeader<DragID: Hashable & Codable & Sendable, Title: View, Accessory: View>: View {
-    let dragID: DragID
+struct CollapsibleCardHeader<Title: View, Accessory: View>: View {
+    let dragID: CardDragSource
     var dragEnabled = true
     let isExpanded: Bool
     let toggle: () -> Void
@@ -27,11 +27,11 @@ struct CollapsibleCardHeader<DragID: Hashable & Codable & Sendable, Title: View,
                         .accessibilityHidden(true)
                     title()
                 }
-                .frame(maxWidth: .infinity, minHeight: 26, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.headerMinHeight, alignment: .leading)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .modifier(NativeCardDragHandle(id: dragID, enabled: dragEnabled))
+            .modifier(NativeCardDragHandle(source: dragID, enabled: dragEnabled))
             .help(help)
             .accessibilityLabel(accessibilityLabel)
             .accessibilityValue(isExpanded ? "已展开" : "已收起")

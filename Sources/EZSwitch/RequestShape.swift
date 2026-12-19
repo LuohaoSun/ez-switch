@@ -16,6 +16,7 @@ struct RequestShape: Codable, Equatable, Sendable {
         // 请求体解析失败时只保留字节数，计数未知（不猜 0）。
         guard let parsed else { return RequestShape(bodyBytes: bodyBytes) }
         switch endpoint {
+        case .images: return RequestShape(bodyBytes: bodyBytes)
         case .chat:
             let messages = parsed["messages"] as? [Any]
             return RequestShape(bodyBytes: bodyBytes,

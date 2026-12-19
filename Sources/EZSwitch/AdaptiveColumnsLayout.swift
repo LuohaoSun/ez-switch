@@ -81,17 +81,36 @@ struct AdaptiveColumnsLayout: Layout {
     var spacing: CGFloat = 10
     var maxColumns: Int = 6
 
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+    /// 只缓存最近一次测量。子视图的内容或尺寸变化（含折叠动画）时由 Layout 清空。
+    struct Cache {
+        private var plan: AdaptiveColumnsPlan?
+        private var gap: CGFloat = 0
+
+        mutating func resolve(metrics: AdaptiveColumnsPlan.Metrics, spacing: CGFloat, count: Int,
+                              heights: () -> [CGFloat]) -> AdaptiveColumnsPlan {
+            if let plan, plan.metrics == metrics, plan.frames.count == count, gap == spacing { return plan }
+            let fresh = AdaptiveColumnsPlan(itemHeights: heights(), metrics: metrics, spacing: spacing)
+            gap = spacing
+            plan = fresh
+            return fresh
+        }
+    }
+
+    func makeCache(subviews: Subviews) -> Cache { Cache() }
+
+    func updateCache(_ cache: inout Cache, subviews: Subviews) { cache = Cache() }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) -> CGSize {
         // 没有明确宽度（理想尺寸查询）时不测量子视图，只报告单列最小宽度。
         guard let width = proposal.width, width.isFinite else {
             return CGSize(width: minColumnWidth, height: 0)
         }
-        let plan = plan(availableWidth: width, subviews: subviews)
+        let plan = plan(availableWidth: width, subviews: subviews, cache: &cache)
         return CGSize(width: width, height: plan.size.height)
     }
 
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let plan = plan(availableWidth: bounds.width, subviews: subviews)
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout Cache) {
+        let plan = plan(availableWidth: bounds.width, subviews: subviews, cache: &cache)
         for (subview, frame) in zip(subviews, plan.frames) {
             subview.place(at: CGPoint(x: bounds.minX + frame.minX, y: bounds.minY + frame.minY),
                           anchor: .topLeading,
@@ -99,13 +118,14 @@ struct AdaptiveColumnsLayout: Layout {
         }
     }
 
-    private func plan(availableWidth: CGFloat, subviews: Subviews) -> AdaptiveColumnsPlan {
+    private func plan(availableWidth: CGFloat, subviews: Subviews, cache: inout Cache) -> AdaptiveColumnsPlan {
         let metrics = AdaptiveColumnsPlan.metrics(availableWidth: availableWidth,
                                                   minColumnWidth: minColumnWidth,
                                                   spacing: spacing, maxColumns: maxColumns)
-        let heights = subviews.map {
-            $0.sizeThatFits(ProposedViewSize(width: metrics.columnWidth, height: nil)).height
+        return cache.resolve(metrics: metrics, spacing: spacing, count: subviews.count) {
+            subviews.map {
+                $0.sizeThatFits(ProposedViewSize(width: metrics.columnWidth, height: nil)).height
+            }
         }
-        return AdaptiveColumnsPlan(itemHeights: heights, metrics: metrics, spacing: spacing)
     }
 }

@@ -15,6 +15,9 @@ final class RouterServer {
     private let session: URLSession
     private let extensionRegistry: ExtensionRegistry
     private let maxPendingRequests: Int
+    private let management: ManagementHandler?
+    /// 管理传输层限额（默认即生产值）；测试可在 `start` 之前覆盖。
+    var managementLimits: ManagementLimits = .standard
     private let group: MultiThreadedEventLoopGroup
     private var channel: Channel?
 
@@ -23,13 +26,17 @@ final class RouterServer {
     /// `activityStore` 提供结构化实时活动快照（默认 `.shared`；传 nil 可关闭，测试可注入独立实例）。
     /// `onAutoFallback` 在每次真正开始下一个候选之前回调一次（默认 nil = 不通知）。
     /// `extensionRegistry` 提供已注册的连接器定义（默认为内置扩展），连接器来源经它转发。
+    /// `management` 处理同端口 `/api/v1/` 管理命名空间（见 `ManagementTransport`）；
+    /// 该命名空间始终与模型入口隔离，nil 时一律 404。
     init(router: Router, usageStore: UsageStore? = nil, recordUsage: UsageRecorder? = nil,
          activityStore: ActivityStore? = .shared,
          session: URLSession = Forwarder.session,
          extensionRegistry: ExtensionRegistry = .builtIn,
          maxPendingRequests: Int = RouterServer.defaultMaxPendingRequests,
-         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil) {
+         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil,
+         management: ManagementHandler? = nil) {
         self.router = router
+        self.management = management
         if let recordUsage {
             self.recordUsage = recordUsage
         } else if let store = usageStore {
@@ -53,6 +60,7 @@ final class RouterServer {
         let session = self.session
         let extensionRegistry = self.extensionRegistry
         let maxPendingRequests = self.maxPendingRequests
+        let managementTransport = ManagementTransport(handler: management, limits: managementLimits)
         let bootstrap = ServerBootstrap(group: group)
             .serverChannelOption(ChannelOptions.backlog, value: 256)
             .serverChannelOption(ChannelOptions.socketOption(.so_reuseaddr), value: 1)
@@ -67,7 +75,8 @@ final class RouterServer {
                                                         session: session,
                                                         extensionRegistry: extensionRegistry,
                                                         maxPendingRequests: maxPendingRequests,
-                                                        onAutoFallback: onAutoFallback))
+                                                        onAutoFallback: onAutoFallback,
+                                                        management: managementTransport))
                 }
             }
         channel = try bootstrap.bind(host: "127.0.0.1", port: port).wait()
@@ -90,10 +99,18 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
     typealias InboundIn = HTTPServerRequestPart
     typealias OutboundOut = HTTPServerResponsePart
 
+    /// 请求去向：模型入口，或 `/api/v1/` 管理命名空间（`.managementOversize` = body 超限，只回 413）。
+    private enum RequestKind {
+        case model
+        case management
+        case managementOversize
+    }
+
     private struct PendingRequest {
         let head: HTTPRequestHead
         let body: ByteBuffer
         let closeAfter: Bool
+        let kind: RequestKind
     }
 
     private let router: Router
@@ -103,6 +120,7 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
     private let session: URLSession
     private let extensionRegistry: ExtensionRegistry
     private let maxPendingRequests: Int
+    private let management: ManagementTransport
 
     private var head: HTTPRequestHead?
     private var body: ByteBuffer?
@@ -110,12 +128,17 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
     private var task: Task<Void, Never>?
     private var closing = false
     private var disconnected = false
+    /// 当前正在接收的请求属于管理命名空间（需按 `management.limits.maxBodyBytes` 限制缓冲）。
+    private var receivingManagement = false
+    /// 管理请求 body 超限后：丢弃该连接后续全部入站数据，等 413 写出并关闭。
+    private var discardInbound = false
 
     init(router: Router, recordUsage: UsageRecorder?, activityStore: ActivityStore?,
          session: URLSession,
          extensionRegistry: ExtensionRegistry = .builtIn,
          maxPendingRequests: Int = RouterServer.defaultMaxPendingRequests,
-         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil) {
+         onAutoFallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil,
+         management: ManagementTransport = ManagementTransport()) {
         self.router = router
         self.recordUsage = recordUsage
         self.activityStore = activityStore
@@ -123,25 +146,49 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
         self.session = session
         self.extensionRegistry = extensionRegistry
         self.maxPendingRequests = max(1, maxPendingRequests)
+        self.management = management
     }
 
     // MARK: ChannelInboundHandler
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
-        guard !disconnected, !closing else { return }
+        guard !disconnected, !closing, !discardInbound else { return }
         let part = unwrapInboundIn(data)
         switch part {
         case .head(let h):
             head = h
             body = context.channel.allocator.buffer(capacity: 0)
+            receivingManagement = ManagementTransport.isManagementURI(h.uri)
+            // 声明长度已超限：不缓冲、不等 body，直接排队 413。
+            if receivingManagement,
+               let declared = h.headers.first(name: "content-length").flatMap({ Int($0) }),
+               declared > management.limits.maxBodyBytes {
+                rejectOversizeManagement(channel: context.channel, head: h)
+            }
         case .body(var chunk):
+            if receivingManagement, let h = head,
+               (body?.readableBytes ?? 0) + chunk.readableBytes > management.limits.maxBodyBytes {
+                rejectOversizeManagement(channel: context.channel, head: h)
+                return
+            }
             body?.writeBuffer(&chunk)
         case .end:
             guard let h = head, let buf = body else { return }
+            let kind: RequestKind = receivingManagement ? .management : .model
             head = nil
             body = nil
-            enqueue(channel: context.channel, head: h, body: buf)
+            receivingManagement = false
+            enqueue(channel: context.channel, head: h, body: buf, kind: kind)
         }
+    }
+
+    private func rejectOversizeManagement(channel: Channel, head h: HTTPRequestHead) {
+        discardInbound = true
+        head = nil
+        body = nil
+        receivingManagement = false
+        enqueue(channel: channel, head: h, body: channel.allocator.buffer(capacity: 0),
+                kind: .managementOversize)
     }
 
     func channelInactive(context: ChannelHandlerContext) {
@@ -155,14 +202,21 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
 
     // MARK: 队列（仅 event loop）
 
-    private func enqueue(channel: Channel, head h: HTTPRequestHead, body buf: ByteBuffer) {
+    private func enqueue(channel: Channel, head h: HTTPRequestHead, body buf: ByteBuffer,
+                         kind: RequestKind) {
         let outstanding = queue.count + (task == nil ? 0 : 1)
         guard outstanding < maxPendingRequests else {
             Log.shared.log("pipeline: 单连接积压超过 \(maxPendingRequests)，将在响应结束后关闭连接")
             stopAcceptingAndCloseWhenIdle(channel: channel)
             return
         }
-        queue.append(PendingRequest(head: h, body: buf, closeAfter: !h.isKeepAlive))
+        // 管理请求一条连接一个请求：响应后总是关闭连接。
+        let closeAfter: Bool
+        switch kind {
+        case .model: closeAfter = !h.isKeepAlive
+        case .management, .managementOversize: closeAfter = true
+        }
+        queue.append(PendingRequest(head: h, body: buf, closeAfter: closeAfter, kind: kind))
         startNextIfIdle(channel: channel)
     }
 
@@ -170,11 +224,17 @@ final class ProxyHandler: ChannelInboundHandler, @unchecked Sendable {
         guard !disconnected, !closing, channel.isActive, task == nil, !queue.isEmpty else { return }
         let next = queue.removeFirst()
         task = Task {
-            await RequestProcessor.process(channel: channel, head: next.head, body: next.body,
-                                           router: router, recordUsage: recordUsage,
-                                           activityStore: activityStore, session: session,
-                                           extensionRegistry: extensionRegistry,
-                                           onAutoFallback: onAutoFallback)
+            switch next.kind {
+            case .model:
+                await RequestProcessor.process(channel: channel, head: next.head, body: next.body,
+                                               router: router, recordUsage: recordUsage,
+                                               activityStore: activityStore, session: session,
+                                               extensionRegistry: extensionRegistry,
+                                               onAutoFallback: onAutoFallback)
+            case .management, .managementOversize:
+                await management.serve(channel: channel, head: next.head, body: next.body,
+                                       oversize: next.kind == .managementOversize)
+            }
             // 回到 event loop 串行化下一个请求（连接已关闭则不再调度）。
             guard channel.isActive else { return }
             channel.eventLoop.execute {
@@ -217,6 +277,7 @@ enum RequestProcessor {
         let path = String(split[0])
         let query = split.count > 1 ? String(split[1]) : ""
         let lower = path.lowercased()
+        let imageEndpoint = ImageEndpoint.parse(path: path)
 
         // 0. 原生 Gemini 本地路由：严格按路径识别（/v1beta/models… 及显式
         //    /v1/models/{id}:{op}）。绝不按 x-goog-api-key 请求头猜协议，
@@ -255,7 +316,15 @@ enum RequestProcessor {
             }
 
             // 2. 路径判定（纯反向代理：入站路径决定上游路径，不预检上游是否支持）
-            if lower.hasSuffix("/chat/completions") {
+            if imageEndpoint != nil {
+                guard head.method == .POST, head.headers["content-type"].count <= 1,
+                      !head.headers.contains(name: "content-encoding") else {
+                    await writeJSON(channel: channel, status: head.method == .POST ? 415 : 405,
+                                    object: ["error": ["message": "Images requires an uncompressed POST request"]])
+                    return
+                }
+                endpoint = .images
+            } else if lower.hasSuffix("/chat/completions") {
                 endpoint = .chat
             } else if lower.hasSuffix("/responses") {
                 endpoint = .responses
@@ -277,10 +346,16 @@ enum RequestProcessor {
         // 但两种协议都尽量解析 body 以统计请求形状。Gemini 超限（多为内联图片）只记字节数。
         let bodyData = body.getBytes(at: body.readerIndex, length: body.readableBytes).map { Data($0) } ?? Data()
         var parsedBody: [String: Any]?
-        if !isGemini || bodyData.count <= RequestShape.geminiParseLimit {
+        if let imageEndpoint, endpoint == .images {
+            do { requested = try imageEndpoint.model(in: bodyData, contentType: head.headers.first(name: "content-type")) }
+            catch {
+                await writeJSON(channel: channel, status: 400, object: ["error": ["message": error.localizedDescription]])
+                return
+            }
+        } else if !isGemini || bodyData.count <= RequestShape.geminiParseLimit {
             parsedBody = (try? JSONSerialization.jsonObject(with: bodyData)) as? [String: Any]
         }
-        if !isGemini {
+        if !isGemini && endpoint != .images {
             requested = parsedBody?["model"] as? String
         }
         let shape = RequestShape.inspect(endpoint: endpoint, parsed: parsedBody, bodyBytes: bodyData.count)
@@ -324,8 +399,14 @@ enum RequestProcessor {
 
         let fake = route.fake
         let compatible = route.candidates
+        // 仅用于决定是否允许重试，避免重复扣费。统计沿用统一的请求和 Token 口径。
+        let generation = (parsedBody?["generationConfig"] ?? parsedBody?["generation_config"]) as? [String: Any]
+        let modes = (generation?["responseModalities"] ?? generation?["response_modalities"]) as? [String]
+        let isImage = endpoint == .images || (isGemini && account && (modes?.contains { $0.uppercased() == "IMAGE" } == true
+            || compatible.contains(where: { $0.remote.model.localizedCaseInsensitiveContains("image") })
+            || (parsedBody == nil && bodyData.range(of: Data("\"IMAGE\"".utf8)) != nil)))
         guard !compatible.isEmpty else {
-            // 未绑定任何远端，或候选都不支持该入站协议（含选中转换但 Chat 不可用 → 直接无效）。
+            // 未绑定任何远端，或候选都不支持该入站协议。
             let unbound = fake.orderedRemoteIDs.isEmpty
             let message = unbound
                 ? "model '\(fake.fakeModelID)' has no usable remote (bind one via menu bar)"
@@ -364,7 +445,6 @@ enum RequestProcessor {
         activity.start(at: requestStarted)
         var headWritten = false
         var selected: (remote: RemoteModel, upstream: UpstreamResponse)?
-        var selectedAdapter: ProtocolAdapter = .passthrough
         var selectedAttempt = 0
         var selectedStarted = requestStarted
         var lastError: Error?
@@ -376,7 +456,6 @@ enum RequestProcessor {
         for (index, candidate) in compatible.enumerated() {
             let remote = candidate.remote
             let adapter = candidate.adapter
-            let upstreamEndpoint: EndpointKind = adapter == .chatToResponses ? .chat : endpoint
             if let pending = pendingFallback {
                 pendingFallback = nil
                 // 连接已取消/断开就不再启动下一个候选，也不通知。
@@ -396,12 +475,12 @@ enum RequestProcessor {
             }
             let attempt = index + 1
             let attemptStarted = Date()
-            // 单调起点在建请求之前捕获：TTFT 覆盖连接/建包/桥接准备，且不会
+            // 单调起点在建请求之前捕获：TTFT 覆盖连接/建包准备，且不会
             // 因上游 body 被 URLSession 后台预读而失真。
             let attemptStartMonotonic = DispatchTime.now()
-            let onOutput = activity.startAttempt(attempt: attempt, remote: remote, upstreamEndpoint: upstreamEndpoint,
+            let onOutput = activity.startAttempt(attempt: attempt, remote: remote, upstreamEndpoint: endpoint,
                                                  at: attemptStarted, monotonicStart: attemptStartMonotonic)
-            let endpointBaseURL = remote.endpointSetting(for: upstreamEndpoint).baseURL
+            let endpointBaseURL = remote.endpointSetting(for: endpoint).baseURL
             Log.shared.log("[\(endpoint.rawValue)] \(head.method) \(path) model=\(fake.fakeModelID) → \(remote.name) \(hostOf(endpointBaseURL))/\(remote.model)")
             do {
                 let upstream = try await Forwarder.makeRequest(clientHead: head, body: bodyData,
@@ -417,8 +496,10 @@ enum RequestProcessor {
                 // 除成功外的任何状态码都换下一个候选；要不要冷却由 `FallbackPolicy` 分叉：
                 // 请求侧错误（400/409/413/415/422…）只跳过这一次，不把这个远端记恨六十秒。
                 let disposition = FallbackPolicy.disposition(forStatus: status)
-                if index < compatible.count - 1, disposition != .none {
-                    let body = await FallbackDiagnostics.readErrorBody(upstream)
+                // 出图可能已经计费。仅在明确拒绝时换候选，不重试超时、断流或服务端不确定的失败。
+                if index < compatible.count - 1, disposition != .none,
+                   !isImage || [401, 403, 404, 429].contains(status) {
+                    let body = isImage ? Data() : await FallbackDiagnostics.readErrorBody(upstream)
                     let reason = FallbackDiagnostics.summary(response: upstream.response, body: body, remote: remote)
                     Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) attempt=\(attempt)/\(compatible.count) failed=\(remote.name) reason=\(reason) disposition=\(disposition) → next=\(compatible[index + 1].remote.name)")
                     // countTokens：复用回退但绝不记账 / 冷却，也不发通知。
@@ -449,13 +530,12 @@ enum RequestProcessor {
                     continue
                 }
                 selected = (remote, upstream)
-                selectedAdapter = adapter
                 selectedAttempt = attempt
                 selectedStarted = attemptStarted
                 break
             } catch {
                 lastError = error
-                // 请求本身在发往上游前就被拒绝（Responses 转换 / 连接器适配）：没有
+                // 请求本身在发往上游前就被拒绝（连接器适配）：没有
                 // HTTP attempt，不算可计费，直接返回客户端错误，不回退。
                 if isClientError(error) {
                     activity.finishAttempt(attempt: attempt, outcome: .clientError, statusCode: nil,
@@ -476,7 +556,7 @@ enum RequestProcessor {
                 }
                 let nsError = error as NSError
                 let reason = FallbackDiagnostics.clean("\(nsError.domain)(\(nsError.code)): \(error)", remote: remote)
-                let next = index + 1 < compatible.count ? "next=\(compatible[index + 1].remote.name)" : "候选耗尽"
+                let next = isImage ? "图像请求不重试" : (index + 1 < compatible.count ? "next=\(compatible[index + 1].remote.name)" : "候选耗尽")
                 Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) attempt=\(attempt)/\(compatible.count) failed=\(remote.name) reason=\(reason) → \(next)")
                 // countTokens：继续尝试下一个候选，但不冷却 / 不记账 / 不通知。
                 if account {
@@ -489,15 +569,16 @@ enum RequestProcessor {
                                   attempt: attempt, status: nil, outcome: "networkError",
                                   started: attemptStarted, tokens: nil, performance: nil, shape: shape)
                     // 仅当确实还有下一个候选要开始时，才留下回退事件。
-                    if index + 1 < compatible.count {
+                    if !isImage && index + 1 < compatible.count {
                         pendingFallback = (from: remote.routeLabel,
                                            reason: .connectionFailure)
                     }
                 }
                 // 只存域+码，不存 error 描述（可能含 URL/query）。
                 activity.finishAttempt(attempt: attempt, outcome: .networkError, statusCode: nil,
-                                       reason: "\(nsError.domain)(\(nsError.code))",
-                                       tokens: UsageTokens(), performance: nil)
+                                        reason: "\(nsError.domain)(\(nsError.code))",
+                                        tokens: UsageTokens(), performance: nil)
+                if isImage { break }
             }
         }
         guard let (remote, upstream) = selected else {
@@ -530,8 +611,7 @@ enum RequestProcessor {
         let isSSE = (upstream.response.value(forHTTPHeaderField: "content-type") ?? "")
             .lowercased().contains("text/event-stream")
         let isSuccess = (200..<300).contains(upstream.response.statusCode)
-        let converting = selectedAdapter == .chatToResponses
-        let reorderer: SSEReorderer? = (endpoint == .responses && isSuccess && isSSE && !converting) ? SSEReorderer() : nil
+        let reorderer: SSEReorderer? = (endpoint == .responses && isSuccess && isSSE) ? SSEReorderer() : nil
 
         func write(_ chunk: ByteBuffer) async throws -> Int {
             guard let reorderer else {
@@ -564,7 +644,7 @@ enum RequestProcessor {
                 var iterator = upstream.body.makeAsyncIterator()
                 while let chunk = try await iterator.next() {
                     if Task.isCancelled { break }
-                    if upstreamFailed, errorBody.count < FallbackDiagnostics.bodyLimit {
+                    if upstreamFailed, !isImage, errorBody.count < FallbackDiagnostics.bodyLimit {
                         let count = min(chunk.readableBytes, FallbackDiagnostics.bodyLimit - errorBody.count)
                         if let data = chunk.getBytes(at: chunk.readerIndex, length: count) {
                             errorBody.append(contentsOf: data)
@@ -634,12 +714,14 @@ enum RequestProcessor {
         }
         // 选中的那次尝试在“结束时”恰好记一次（含取消 / 流中途错误 / body 错误）。
         // countTokens 不记账。
+        let performance = upstream.performance?.performance
+        let tokens = upstream.usage?.tokens
         if account {
             recordAttempt(recordUsage, requestID: requestID, timestamp: requestStarted,
                           fake: fake, remote: remote, endpoint: endpoint,
                           attempt: selectedAttempt, status: upstream.response.statusCode, outcome: outcome,
-                          started: selectedStarted, tokens: upstream.usage?.tokens,
-                          performance: upstream.performance?.performance, shape: shape)
+                          started: selectedStarted, tokens: tokens,
+                          performance: performance, shape: shape)
         }
         // 活动终结与是否记账无关（countTokens 也终结）。选中 attempt 的 tokens/性能此时才完整。
         let terminalReason: String?
@@ -650,17 +732,14 @@ enum RequestProcessor {
         }
         activity.complete(attempt: selectedAttempt, statusCode: upstream.response.statusCode,
                           outcome: outcome, reason: terminalReason,
-                          tokens: upstream.usage?.tokens ?? UsageTokens(),
-                          performance: upstream.performance?.performance, at: Date())
+                          tokens: tokens ?? UsageTokens(),
+                          performance: performance, at: Date())
     }
 
     /// 请求级客户端错误：请求体本身不被适配器接受，应在发往上游前返回 400 且不回退。
-    /// 连接器适配器以 `ClientRequestFailure.clientError` 标记这一语义；Responses 转换器
-    /// 的 `ResponseTranslationError` 同样以 `clientError` 标记（它不是本类型族成员，
-    /// 故专门判断）。
+    /// 连接器适配器以 `ClientRequestFailure.clientError` 标记这一语义。
     private static func isClientError(_ error: Error?) -> Bool {
         if let failure = error as? any ClientRequestFailure { return failure.clientError }
-        if let error = error as? ResponseTranslationError { return error.clientError }
         return false
     }
 

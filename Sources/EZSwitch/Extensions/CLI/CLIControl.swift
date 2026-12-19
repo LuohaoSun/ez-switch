@@ -14,8 +14,33 @@ enum CLIControlPath {
     }
 }
 
+/// 控制协议的响应编码。非主线程隔离，事件循环线程可直接调用。
+/// 响应永远是单行紧凑 JSON；超过 1 MiB（含结尾换行）改为明确错误，绝不截断 JSON。
+enum CLIReplyEncoding {
+    static func failure(_ message: String) -> Data {
+        (try? JSONSerialization.data(withJSONObject: ["ok": false, "message": message]))
+            ?? Data(#"{"ok":false,"message":"serialization failed"}"#.utf8)
+    }
+
+    static func encode(_ reply: [String: Any]) -> Data {
+        guard let data = try? JSONSerialization.data(withJSONObject: reply) else {
+            return failure("serialization failed")
+        }
+        return capped(data)
+    }
+
+    static func capped(_ data: Data) -> Data {
+        data.count + 1 > CLIUsage.maxResponseBytes
+            ? failure("response too large; reduce limit or narrow the date range")
+            : data
+    }
+}
+
 @MainActor
 final class CLIControlServer {
+    /// 单行请求（不含换行）→ 单个 JSON 响应（不含换行）。本机处理与转发给核心共用同一个套接字实现。
+    typealias Respond = @MainActor @Sendable (Data) async -> Data
+
     private var group: MultiThreadedEventLoopGroup?
     private let socketURL: URL
     private var channel: Channel?
@@ -24,7 +49,12 @@ final class CLIControlServer {
         socketURL = CLIControlPath.socket(for: configURL)
     }
 
+    /// 本机处理：命令在 `store` 上执行（核心宿主，无需 GUI）。
     func start(store: ConfigStore) throws {
+        try start(respond: { [store] line in await CoreCLI.dispatch(line, store: store) })
+    }
+
+    func start(respond: @escaping Respond) throws {
         guard channel == nil else { return }
         let directory = socketURL.deletingLastPathComponent()
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -68,7 +98,7 @@ final class CLIControlServer {
         self.group = group
         let bootstrap = ServerBootstrap(group: group)
             .childChannelInitializer { channel in
-                channel.pipeline.addHandler(CLIControlHandler(store: store))
+                channel.pipeline.addHandler(CLIControlHandler(respond: respond))
             }
         do {
             channel = try bootstrap.bind(unixDomainSocketPath: socketURL.path).wait()
@@ -95,11 +125,13 @@ private final class CLIControlHandler: ChannelInboundHandler {
     typealias InboundIn = ByteBuffer
     typealias OutboundOut = ByteBuffer
 
-    private let store: ConfigStore
+    private let respond: CLIControlServer.Respond
     private var input = Data()
     private var submitted = false
+    /// 仅在本连接的事件循环线程读写。连接提前断开时取消，避免转发请求悬挂。
+    private var pending: Task<Void, Never>?
 
-    init(store: ConfigStore) { self.store = store }
+    init(respond: @escaping CLIControlServer.Respond) { self.respond = respond }
 
     func channelRead(context: ChannelHandlerContext, data: NIOAny) {
         guard !submitted else { return }
@@ -108,36 +140,33 @@ private final class CLIControlHandler: ChannelInboundHandler {
         input.append(contentsOf: bytes)
         guard input.count <= 64 * 1024 else {
             submitted = true
-            respond(["ok": false, "message": "command too large"], context: context)
+            Self.write(CLIReplyEncoding.failure("command too large"), to: context.channel)
             return
         }
         guard let newline = input.firstIndex(of: 10) else { return }
         submitted = true
-        let line = input.prefix(upTo: newline)
+        let line = Data(input.prefix(upTo: newline))
         let channel = context.channel
-        Task { @MainActor [store] in
-            guard channel.isActive else { return }
-            // `usage` 的 snapshot 查询在非阻塞的 await 路径上完成；list/set 仍同步处理。
-            let reply = await store.handleCLICommandAsync(Data(line))
-            guard channel.isActive else { return }
+        pending = Task { @MainActor [respond] in
+            guard channel.isActive, !Task.isCancelled else { return }
+            // `usage` 的 snapshot 查询或转发都在非阻塞的 await 路径上完成，不占用主线程。
+            let reply = await respond(line)
+            guard channel.isActive, !Task.isCancelled else { return }
             channel.eventLoop.execute {
                 Self.write(reply, to: channel)
             }
         }
     }
 
-    private func respond(_ reply: [String: Any], context: ChannelHandlerContext) {
-        Self.write(reply, to: context.channel)
+    func channelInactive(context: ChannelHandlerContext) {
+        pending?.cancel()
+        pending = nil
+        context.fireChannelInactive()
     }
 
-    private static func write(_ reply: [String: Any], to channel: Channel) {
-        var data = (try? JSONSerialization.data(withJSONObject: reply)) ?? Data(#"{"ok":false,"message":"serialization failed"}"#.utf8)
+    private static func write(_ reply: Data, to channel: Channel) {
         // 守住 1 MiB 上限（含结尾换行）：过大的完整响应改为明确错误，绝不截断 JSON。
-        if data.count + 1 > CLIUsage.maxResponseBytes {
-            data = (try? JSONSerialization.data(withJSONObject:
-                ["ok": false, "message": "response too large; reduce limit or narrow the date range"]))
-                ?? Data(#"{"ok":false,"message":"response too large"}"#.utf8)
-        }
+        var data = CLIReplyEncoding.capped(reply)
         data.append(10)
         var buffer = channel.allocator.buffer(capacity: data.count)
         buffer.writeBytes(data)

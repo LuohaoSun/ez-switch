@@ -5,40 +5,43 @@ import AppKit
 
 /// 全应用共享的语义色、间距与圆角。
 ///
-/// 所有颜色都是动态色：固定色用 `adaptiveColor` 成对声明浅/深值，页面画布直接取
-/// AppKit 的 `controlBackgroundColor`；同一份声明在 Aqua 与 Dark Aqua 下解析出不同值，
-/// 页面不需要自己读取 `colorScheme`。层次只靠三档中性面建立：
-/// `canvas`（页面）→ `surface`（卡片）→ `inset`（卡片内嵌块）。
-/// 这里不使用渐变、发光或彩色图标基座，品牌蓝只用于主操作、选中态和主指标。
+/// 冷灰画布、纸白表面与内嵌底色在暗色外观下切换为三档石墨色。
 enum AppDesign {
     // MARK: 语义色
 
     /// 品牌强调：克制的中性蓝，只用于主操作、选中态与主指标数值。
-    static let brand: Color = adaptiveColor(light: 0x2F6BE0, dark: 0x6F9DF0)
-    /// 页面画布：系统原生的内容底色（`controlBackgroundColor`）。浅色下与白色标题栏同色、
-    /// 连续过渡，深色下随 Aqua 自动变暗；卡片改由 0.5pt `cardBorder` 淡描边与极轻投影立起。
-    static let canvas: Color = Color(nsColor: .controlBackgroundColor)
-    /// 卡片表面：浅色为纯白，与画布同色，靠 0.5pt 淡描边与轻投影区分；深色比画布亮一档。
-    static let surface: Color = adaptiveColor(light: 0xFFFFFF, dark: 0x262629)
+    static let brand: Color = adaptiveColor(light: 0x265DDB, dark: 0x83AAFF)
+    static let canvas: Color = adaptiveColor(light: 0xF3F5F9, dark: 0x17191E)
+    static let surface: Color = adaptiveColor(light: 0xFFFFFF, dark: 0x22252C)
     /// 内嵌块：指标块、代码块、地址胶囊等卡片内部的次级表面。
-    static let inset: Color = adaptiveColor(light: 0xF5F5F7, dark: 0x1F1F22)
+    static let inset: Color = adaptiveColor(light: 0xF4F6FA, dark: 0x1B1E25)
     /// 悬停底色：表格行、可点击卡片的悬停反馈。
-    static let hover: Color = adaptiveColor(light: 0xECECEF, dark: 0x333338)
+    static let hover: Color = adaptiveColor(light: 0xEAEFF7, dark: 0x303644)
     /// 分隔描边：输入框、胶囊与图表节点的 1pt 边界。卡片改用更淡的 `cardBorder`。
-    static let border: Color = adaptiveColor(light: 0xDCDCE1, dark: 0x3D3D42)
+    static let border: Color = adaptiveColor(light: 0xD7DDE8, dark: 0x404652)
     /// 卡片描边：比 `border` 更淡，配合 0.5pt 描边与极轻投影，避免边框压过卡片内容。
-    static let cardBorder: Color = adaptiveColor(light: 0xE8E8EC, dark: 0x38383D)
-    static let success: Color = adaptiveColor(light: 0x1C8B54, dark: 0x4DBE7D)
-    static let warning: Color = adaptiveColor(light: 0xB26B00, dark: 0xE0A84E)
+    static let cardBorder: Color = adaptiveColor(light: 0xDDE3ED, dark: 0x383D49)
+    static let success: Color = adaptiveColor(light: 0x107C60, dark: 0x56D4AD)
+    static let warning: Color = adaptiveColor(light: 0x995800, dark: 0xE0A84E)
     static let danger: Color = adaptiveColor(light: 0xC43C33, dark: 0xF0736A)
+    // Fixed sRGB backgrounds keep white initials legible in both appearances.
+    static let monogramColors: [UInt32] = [
+        0x365998, 0x48519C, 0x6B4997, 0x8C416F, 0x934555, 0x914C36,
+        0x795821, 0x52662F, 0x246949, 0x186A6A, 0x246284, 0x505C72
+    ]
+    static func monogram(_ name: String) -> Color {
+        let index = name.utf8.reduce(0) { ($0 * 31 + Int($1)) % monogramColors.count }
+        return Color(nsColor: NSColor(srgbRGB: monogramColors[index]))
+    }
+
     /// 图表输入序列色。
-    static let chartInput: Color = adaptiveColor(light: 0x3F79DD, dark: 0x7BA3EE)
+    static let chartInput: Color = adaptiveColor(light: 0x396DE4, dark: 0x7BA3EE)
     /// 图表输出序列色。
-    static let chartOutput: Color = adaptiveColor(light: 0x2C9A80, dark: 0x4CBFA2)
+    static let chartOutput: Color = adaptiveColor(light: 0x159C87, dark: 0x4CBFA2)
 
     /// 间距：页面外边距 / 卡片内边距 / 区块间距。
     enum Space {
-        static let page: CGFloat = 24
+        static let page: CGFloat = 16
         static let card: CGFloat = 16
         static let section: CGFloat = 16
     }
@@ -78,7 +81,7 @@ private extension NSColor {
 ///   原生 `NSTableView` 放在裁剪容器里会失去部分绘制余量，所以默认关闭。
 /// - `trailingInset`：给投影留出水平余量，保持既有页面宽度不回跳。
 ///
-/// 外圈固定 0.5pt `cardBorder` 淡描边与 0.03 黑阴影，让卡片边界存在但不抢内容。
+/// 外圈固定 0.5pt `cardBorder` 淡描边与 柔和投影，让卡片边界存在但不抢内容。
 struct CardSurfaceModifier: ViewModifier {
     var cornerRadius: CGFloat = AppDesign.Radius.card
     var padding: CGFloat = 0
@@ -93,7 +96,7 @@ struct CardSurfaceModifier: ViewModifier {
             .background {
                 shape
                     .fill(AppDesign.surface)
-                    .shadow(color: Color.black.opacity(0.03), radius: 3, y: 1)
+                    .shadow(color: Color.black.opacity(0.045), radius: 6, y: 2)
             }
             .overlay(shape.strokeBorder(AppDesign.cardBorder, lineWidth: 0.5))
             .padding(.trailing, trailingInset)
@@ -117,27 +120,6 @@ private struct CardSurfaceClip: ViewModifier {
 
 // MARK: - 页面级组件
 
-/// 紧凑页面标题：标题 + 一句说明。需要主操作时由页面自己用 `HStack` 包住，
-/// 这里不预留 actions 参数，避免每个页面都把按钮塞进标题组件。
-struct AppPageHeader: View {
-    let title: String
-    let subtitle: String
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 3) {
-            Text(title)
-                .font(.title2.weight(.semibold))
-            Text(subtitle)
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .accessibilityElement(children: .combine)
-        .accessibilityAddTraits(.isHeader)
-    }
-}
-
 /// 数量胶囊：列表标题旁的轻量计数，不抢标题和主操作的注意力。
 struct CountBadge: View {
     let count: Int
@@ -151,7 +133,6 @@ struct CountBadge: View {
             .padding(.horizontal, 7)
             .padding(.vertical, 2)
             .background(AppDesign.inset, in: Capsule())
-            .overlay(Capsule().strokeBorder(AppDesign.border, lineWidth: 1))
             .accessibilityLabel("\(count) 项")
     }
 }
@@ -162,13 +143,15 @@ struct AppPageState: View {
     let title: String
     let detail: String
     let symbol: String
+    var tone: Color = .secondary
+    var bottomInset: CGFloat = 44
 
     var body: some View {
         VStack(spacing: 14) {
             Image(systemName: symbol)
                 .font(.system(size: 24, weight: .regular))
-                .foregroundStyle(.secondary)
-                .frame(width: 60, height: 60)
+                .foregroundStyle(tone)
+                .frame(width: 52, height: 52)
                 .background(
                     AppDesign.inset,
                     in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
@@ -190,7 +173,28 @@ struct AppPageState: View {
             }
         }
         .frame(maxWidth: .infinity)
-        .padding(.vertical, 44)
+        .padding(.top, 44)
+        .padding(.bottom, bottomInset)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+/// 紧凑列表 / 时间线内的空状态：同一图标、字体和对齐方式，避免每个页面各自拼装。
+struct AppInlineEmptyState: View {
+    let title: String
+    let symbol: String
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: symbol)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.tertiary)
+                .accessibilityHidden(true)
+            Text(title)
+                .font(.callout)
+                .foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, minHeight: 44)
         .accessibilityElement(children: .combine)
     }
 }

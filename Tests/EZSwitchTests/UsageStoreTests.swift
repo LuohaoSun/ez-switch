@@ -92,6 +92,46 @@ struct UsageStoreTests {
 
     // MARK: - 回退语义
 
+    @Test func imageAndTextRequestsShareTotalsAndOnlyValidTimingSamplesCount() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let store = UsageStore(url: url)
+        let start = day(2026, 5, 10)
+        let end = start.addingTimeInterval(60)
+        let id = UUID()
+        let failed = record(requestID: id, timestamp: start, endpoint: "images", status: 429,
+                            outcome: "failed", durationMS: 8000, input: nil, output: nil)
+        store.record(failed)
+        let retry = record(requestID: id, timestamp: start.addingTimeInterval(1), endpoint: "images", attempt: 2,
+                           durationMS: 1000)
+        store.record(retry)
+        store.record(retry) // 同一尝试重复上报。
+        let second = record(timestamp: start.addingTimeInterval(2), endpoint: "gemini", durationMS: 2001)
+        store.record(second)
+        store.record(record(timestamp: start.addingTimeInterval(3), performance: UsagePerformance(
+            streaming: true, ttftMS: 120, requestTTFTMS: 120, generationMS: 400, outputDeltaCount: 3)))
+        store.record(record(timestamp: end, endpoint: "images", outcome: "cancelled"))
+        try await store.flush()
+
+        let reopened = UsageStore(url: url)
+        let mirror = UsageStore(remoteRequest: { path, _, body in
+            try await CoreUsageAPI.handle(path: path, body: body ?? Data(), store: reopened)
+        })
+        let snapshot = try await mirror.snapshot(from: start, to: end, grouping: .model, includeHourly: true)
+        for grouping in UsageGrouping.allCases {
+            let slice = try await mirror.snapshot(from: start, to: end, grouping: grouping)
+            #expect(slice.groups.map(\.totals.total).reduce(0, +) == 45)
+        }
+        #expect(snapshot.totals.requests == 3 && snapshot.totals.attempts == 4)
+        #expect(snapshot.totals.total == 45 && snapshot.totals.failedAttempts == 1)
+        #expect(snapshot.hours.map(\.requests) == [3])
+        let performance = try await mirror.performanceSnapshot(from: start, to: end, grouping: .model)
+        #expect(performance.summary.requests == 3 && performance.summary.ttftSamples == 1)
+        #expect(performance.summary.ttftMeanMS == 120 && performance.summary.tpsSamples == 1)
+        let failedOnly = try await mirror.snapshot(from: end, to: end.addingTimeInterval(1), grouping: .route)
+        #expect(failedOnly.totals.failedAttempts == 1)
+    }
+
     @Test
     func fallbackCountsTwoAttemptsOneRequest() async throws {
         let url = try makeDatabaseURL()
@@ -585,6 +625,11 @@ struct UsageStoreTests {
             #expect(try rawIsNull(url, "v2", column))
         }
         let reopened = UsageStore(url: url)
+        let old = try await reopened.snapshot(from: start, to: end, grouping: .route)
+        #expect(old.totals.requests == 1)
+        let encoded = try JSONEncoder().encode(old)
+        #expect(!String(decoding: encoded, as: UTF8.self).contains("\"images\""))
+        #expect(try JSONDecoder().decode(UsageSnapshot.self, from: encoded) == old)
         let csv = try await reopened.exportCSV(from: start, to: end)
         #expect(csv.hasSuffix(",4096,,,,,,,\r\n"))
     }

@@ -43,14 +43,15 @@ final class MenuUsageSummary: ObservableObject {
     private var needsRefresh = false
 
     /// 生产入口：只响应本 store 的失效通知。
+    /// 只读总量（`store.totals`），不跑按天/分组聚合；`store` 为远程模式时同样适用——
+    /// 前端收到核心的 SSE 后调用 `store.notifyRemoteChange()` 即可触发刷新。
     convenience init(store: UsageStore,
                      calendar: Calendar = .autoupdatingCurrent,
                      now: @escaping () -> Date = Date.init,
                      coalesceInterval: TimeInterval = MenuUsageSummary.defaultCoalesceInterval,
                      notificationCenter: NotificationCenter = .default) {
         self.init(load: { from, to in
-            let snapshot = try await store.snapshot(from: from, to: to, grouping: .route)
-            let totals = snapshot.totals
+            let totals = try await store.totals(from: from, to: to)
             return TodaySummary(tokens: totals.total,
                                 isCompleteCoverage: totals.knownAttempts >= totals.attempts,
                                 cacheRate: UsageCacheRate.value(for: totals),
@@ -81,21 +82,22 @@ final class MenuUsageSummary: ObservableObject {
         refreshTask?.cancel()
     }
 
+    /// 数值读法：弹窗里各段分开显示，这里给无障碍和提示合成一句。
     var menuTitle: String {
-        guard isAvailable else { return "今日用量: 暂不可用" }
-        guard let tokens = todayTokens else { return "今日用量: 读取中…" }
-        return "今日用量: \(UsageFormat.compact(tokens)) Tokens · 缓存率 \(UsageFormat.cacheRateText(cacheRate))"
+        guard isAvailable else { return "今日用量 暂不可用" }
+        guard let tokens = todayTokens else { return "今日用量 读取中…" }
+        return "今日用量 \(UsageFormat.compact(tokens)) Tokens，缓存率 \(UsageFormat.cacheRateText(cacheRate))"
     }
 
     /// 菜单项的补充说明：缓存率只在「上报了缓存」的那部分尝试里计算。
     var menuHelp: String {
-        var lines = ["打开用量统计，查看今日与本机历史 Token 用量",
-                     "缓存率 = 已上报缓存命中输入 ÷ 上报了缓存的那些尝试的输入 token"]
+        var lines = ["打开用量统计",
+                     "缓存率 = 缓存命中输入 ÷ 已上报缓存的输入"]
         if cacheRate == nil {
-            lines.append("上游未上报缓存用量或上报缓存的尝试没有输入，缓存率显示 —")
+            lines.append("缓存率显示 —：上游未上报缓存，或输入为 0")
         }
         if isCacheCoveragePartial {
-            lines.append("部分记录未上报缓存用量，这些输入不计入分母")
+            lines.append("部分记录未上报缓存用量，不计入缓存率分母")
         }
         if !isCompleteCoverage {
             lines.append("部分上游尝试未上报用量，各字段覆盖可能不同")

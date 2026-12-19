@@ -12,9 +12,19 @@ enum CLIExtension {
         }
     }
 
+    /// 核心宿主（本用户）启动本机 CLI 服务。已 attach 为转发模式时不做任何事。
     @MainActor static func start(in store: ConfigStore, runtime: ExtensionRuntime) {
         service.start(in: store)
     }
+
+    /// 连接者前端：改为只转发给核心。见 `CoreCLI.attach`。
+    @MainActor static func attach(store: ConfigStore, forward: @escaping CLICoreRequest) {
+        service.attach(store: store, forward: forward)
+    }
+
+    @MainActor static func detach() { service.detach() }
+
+    @MainActor static var isForwarding: Bool { service.isForwarding }
 }
 
 extension ExtensionSettings {
@@ -40,11 +50,31 @@ extension ExtensionSettings {
 @MainActor
 final class CLIService: ObservableObject {
     @Published private(set) var errorMessage: String?
+    /// 转发模式：监听同一个私有套接字，但命令只交给核心，本机 store 不执行任何命令。
+    @Published private(set) var isForwarding = false
+    private var forward: CLICoreRequest?
     private var server: CLIControlServer?
     private var subscriptions = Set<AnyCancellable>()
 
     func start(in store: ConfigStore) {
+        // 转发模式下本机 store 不得再提供命令服务，哪怕启动顺序在 attach 之后。
+        guard forward == nil else { return }
         observe(store, running: store.$runningPort.map { $0 != nil }.eraseToAnyPublisher())
+    }
+
+    /// 替换已有的本机服务或转发目标。监听只取决于本机 `cliEnabled`，不依赖本机代理是否运行。
+    func attach(store: ConfigStore, forward: @escaping CLICoreRequest) {
+        stop()
+        self.forward = forward
+        isForwarding = true
+        observe(store, running: Just(true).eraseToAnyPublisher())
+    }
+
+    /// 停止转发并关闭套接字；保持无本机服务状态，不回退到本机执行。
+    func detach() {
+        stop()
+        forward = nil
+        isForwarding = false
     }
 
     func observe(_ store: ConfigStore, running: AnyPublisher<Bool, Never>) {
@@ -80,9 +110,15 @@ final class CLIService: ObservableObject {
         guard server == nil else { return }
         let control = CLIControlServer(configURL: store.configURL)
         do {
-            try control.start(store: store)
+            let path = CLIControlPath.socket(for: store.configURL).path
+            if let forward {
+                try control.start(respond: CoreCLI.forwarder(via: forward))
+                Log.shared.log("cli: forwarding to core on \(path)")
+            } else {
+                try control.start(store: store)
+                Log.shared.log("cli: listening on \(path)")
+            }
             server = control
-            Log.shared.log("cli: listening on \(CLIControlPath.socket(for: store.configURL).path)")
         } catch {
             errorMessage = "命令行服务启动失败，\(error.localizedDescription) 请排除问题后重新启用。"
             Log.shared.log("cli: start failed: \(error)")

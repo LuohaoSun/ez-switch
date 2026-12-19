@@ -61,8 +61,6 @@ ChatUsage = Tuple[int, int]  # (prompt_tokens, completion_tokens)
 CHAT_MODELS: Dict[str, Dict[str, Optional[ChatUsage]]] = {
     "demo-chat-usage": {"nonstream": (11, 7), "stream": (13, 5)},
     "demo-chat-nousage": {"nonstream": None, "stream": None},
-    "demo-resp-convert": {"nonstream": (31, 3), "stream": (37, 2)},
-    "demo-resp-convert-nousage": {"nonstream": None, "stream": None},
 }
 
 RESPONSES_MODELS: Dict[str, Dict[str, ChatUsage]] = {
@@ -100,8 +98,6 @@ REMOTE_SPECS: Dict[str, Dict[str, Any]] = {
     "demo-responses-native": {"provider": PROVIDER_A, "kinds": ["responses"]},
     FAIL_MODEL: {"provider": PROVIDER_A, "kinds": ["chat"]},
     "demo-anthropic": {"provider": PROVIDER_B, "kinds": ["messages"]},
-    "demo-resp-convert": {"provider": PROVIDER_B, "kinds": ["chat"], "transport": "chatCompletions"},
-    "demo-resp-convert-nousage": {"provider": PROVIDER_B, "kinds": ["chat"], "transport": "chatCompletions"},
     "demo-anthropic-cache": {"provider": PROVIDER_B, "kinds": ["messages"], "optional": True},
 }
 
@@ -188,48 +184,6 @@ SCENARIOS: List[Dict[str, Any]] = [
         "stream": True,
         "expect_client": (29, 4),
         "expect_attempts": [{"status": 200, "input": 29, "output": 4}],
-    },
-    {
-        "id": "convert-plain",
-        "route": "usage-convert-plain",
-        "remote": "demo-resp-convert",
-        "inbound": "responses",
-        "client_kind": "responses",
-        "stream": False,
-        "expect_client": (31, 3),
-        "expect_attempts": [{"status": 200, "input": 31, "output": 3}],
-    },
-    {
-        "id": "convert-stream",
-        "route": "usage-convert-stream",
-        "remote": "demo-resp-convert",
-        "inbound": "responses",
-        "client_kind": "responses",
-        "stream": True,
-        "expect_client": (37, 2),
-        "expect_attempts": [{"status": 200, "input": 37, "output": 2}],
-    },
-    {
-        "id": "convert-nousage",
-        "route": "usage-convert-nousage",
-        "remote": "demo-resp-convert-nousage",
-        "inbound": "responses",
-        "client_kind": "responses",
-        "stream": False,
-        "expect_client": None,
-        "expect_attempts": [{"status": 200, "input": None, "output": None}],
-    },
-    {
-        # The bridge may synthesise zero usage when converting a Chat stream
-        # that carried none; the recorder must keep the attempt unknown.
-        "id": "convert-stream-nousage",
-        "route": "usage-convert-stream-nousage",
-        "remote": "demo-resp-convert-nousage",
-        "inbound": "responses",
-        "client_kind": "responses",
-        "stream": True,
-        "expect_client": None,
-        "expect_attempts": [{"status": 200, "input": None, "output": None}],
     },
     {
         "id": "fallback-429",
@@ -351,9 +305,6 @@ def build_config(preview_port: int = 19007, mock_port: int = DEFAULT_PORT,
         spec = REMOTE_SPECS[model]
         kinds = spec["kinds"]
         urls = _base_urls(mock_port, kinds)
-        transport = spec.get("transport", "native")
-        # For the Chat-transport bridge the Responses endpoint is served by the
-        # Chat Base URL, so Config.validateEndpoints requires chat enabled only.
         remotes.append({
             "id": str(uuid.uuid4()),
             "name": f"{spec['provider']} · {model}",
@@ -364,7 +315,6 @@ def build_config(preview_port: int = 19007, mock_port: int = DEFAULT_PORT,
                 "chat": _endpoint("chat" in kinds, urls["chat"]),
                 "responses": _endpoint("responses" in kinds, urls["responses"]),
                 "messages": _endpoint("messages" in kinds, urls["messages"]),
-                "responsesTransport": transport,
             },
         })
         model_to_uuid[model] = remotes[-1]["id"]

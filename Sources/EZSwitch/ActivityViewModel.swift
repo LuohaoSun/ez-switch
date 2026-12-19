@@ -13,7 +13,7 @@ enum ActivityLimits {
 
 /// 活动页展示用的入站协议，对应后端 `ActivityRequest.endpoint`（EndpointKind.rawValue）。
 enum ActivityProtocolKind: String, Identifiable, CaseIterable {
-    case chat, responses, messages, gemini
+    case chat, responses, messages, gemini, images
 
     var id: String { rawValue }
 
@@ -23,13 +23,14 @@ enum ActivityProtocolKind: String, Identifiable, CaseIterable {
         case .responses: return "Responses"
         case .messages: return "Messages"
         case .gemini: return "Gemini"
+        case .images: return "Images"
         }
     }
 }
 
 /// 请求级状态，镜像后端 `ActivityStatus`。
 /// `.receiving` 表示已开始收到并转发上游响应字节，**不代表首字内容已到**。
-/// `.fallenBack` 是展示层状态：该次尝试已被后续候选取代，旧条目保留并标记为「已回退」。
+/// `.fallenBack` 是展示层状态：该次尝试已被后续候选取代，旧条目保留并标记为「已切换」。
 enum ActivityPhase: Equatable {
     case inFlight
     case receiving
@@ -59,20 +60,11 @@ enum ActivityAttemptResult: Equatable {
     }
 }
 
-/// 状态色调；浅深色由 palette 动态色负责。
+/// 状态色调；颜色统一由 `ActivityTheme` 映射到 `AppDesign` 令牌，浅深色由令牌自身负责。
 enum ActivityTone: Equatable {
     case neutral, ok, warn, fail, active, stalled
 
-    var color: Color {
-        switch self {
-        case .neutral: return Color.secondary
-        case .ok: return ActivityPalette.ok
-        case .warn: return ActivityPalette.warn
-        case .fail: return ActivityPalette.fail
-        case .active: return ActivityPalette.active
-        case .stalled: return .purple
-        }
-    }
+    var color: Color { ActivityTheme.color(for: self) }
 }
 
 /// 活动页格式化：未报告一律「—」，绝不伪造 0。
@@ -159,7 +151,7 @@ struct ActivityAttemptModel: Identifiable, Equatable {
         return "\(statusCode)"
     }
 
-    /// 回退链中的一段：如「OpenAI 限流（429，0.8 s）」。
+    /// 自动切换链中的一段：如「OpenAI 限流（429，0.8 s）」。
     var chainPhrase: String {
         "\(displayProvider) \(statusPhrase)（\(statusLabel)，\(ActivityFormat.elapsed(ms: durationMS ?? 0))）"
     }
@@ -229,7 +221,7 @@ struct ActivityRowModel: Identifiable, Equatable {
     var attemptCount: Int = 1
     /// 请求总耗时；逐次尝试行的 `elapsedMS` 只覆盖该次尝试。
     var requestElapsedMS: Int = 0
-    /// 该次尝试被回退时，下一跳的 `provider · model`。
+    /// 该次尝试被自动切换时，下一跳的 `provider · model`。
     var fallbackTo: String? = nil
     /// 尝试结局，用于把状态码翻译成「限流 / 连接失败」等短语。
     var attemptResult: ActivityAttemptResult? = nil
@@ -269,7 +261,7 @@ struct ActivityRowModel: Identifiable, Equatable {
 
     var isAttemptRow: Bool { requestID != nil }
 
-    /// 表格「尝试」列：只有发生过回退的请求才显示序号，单次尝试保持安静。
+    /// 表格「尝试」列：只有发生过自动切换的请求才显示序号，单次尝试保持安静。
     var attemptProgressText: String? {
         attemptCount > 1 ? "\(attemptIndex)/\(attemptCount)" : nil
     }
@@ -297,16 +289,16 @@ struct ActivityRowModel: Identifiable, Equatable {
         switch phase {
         case .inFlight: return "等待响应"
         case .receiving: return "接收响应"
-        case .succeeded: return didFallback ? "✓ 回退成功" : "✓ 已完成"
+        case .succeeded: return didFallback ? "✓ 切换成功" : "✓ 已完成"
         case .failed: return "! 失败"
         case .cancelled: return "已取消"
         case .fallenBack:
-            // 能一眼看出回退原因时直接带上状态码；连接类失败用短语兜底。
-            if let statusCode { return "\(statusCode) 已回退" }
+            // 能一眼看出自动切换原因时直接带上状态码；连接类失败用短语兜底。
+            if let statusCode { return "\(statusCode) 已切换" }
             switch attemptResult {
             case .networkError: return "↩ 连接失败"
             case .streamError: return "↩ 传输中断"
-            default: return "↩ 已回退"
+            default: return "↩ 已切换"
             }
         }
     }
@@ -333,7 +325,7 @@ struct ActivityRowModel: Identifiable, Equatable {
 
     var durationText: String { ActivityFormat.elapsed(ms: elapsedMS) }
 
-    /// 性能明细：逐次尝试行用该次尝试自身的 TTFT；请求级行保留请求口径（含回退等待）。
+    /// 性能明细：逐次尝试行用该次尝试自身的 TTFT；请求级行保留请求口径（含自动切换等待）。
     /// 只有成功完成的尝试/请求才展示最终值；进行中、失败、取消、非流式或数据不足一律为 nil。
     var requestPerformanceDetail: RequestPerformanceDetail? {
         guard phase == .succeeded else { return nil }
@@ -358,16 +350,16 @@ struct ActivityRowModel: Identifiable, Equatable {
     }
 
     /// 流向图请求节点状态短语：只是 `statusText` 去掉对勾 / 叹号的紧凑版，同样只陈述快照已观测的阶段。
-    /// 命中回退（有回退记录或多次尝试）时明确标注「回退后」；快照没有「正在切换上游」的实时证据，因此不这么写。
+    /// 命中自动切换（有切换记录或多次尝试）时明确标注「切换后」；快照没有「正在切换上游」的实时证据，因此不这么写。
     var graphStatusText: String {
         if let liveText { return liveText }
         switch phase {
-        case .inFlight: return didFallback ? "回退后等待" : "等待响应"
-        case .receiving: return didFallback ? "回退后接收" : "接收响应"
-        case .succeeded: return didFallback ? "回退成功" : "已完成"
+        case .inFlight: return didFallback ? "切换后等待" : "等待响应"
+        case .receiving: return didFallback ? "切换后接收" : "接收响应"
+        case .succeeded: return didFallback ? "切换成功" : "已完成"
         case .failed: return "失败"
         case .cancelled: return "已取消"
-        case .fallenBack: return "已回退"
+        case .fallenBack: return "已切换"
         }
     }
 
@@ -375,7 +367,7 @@ struct ActivityRowModel: Identifiable, Equatable {
     /// 耗时沿用后端单调时钟 `elapsedMS`（`durationText`），进行中请求由快照按调用时刻重算。
     var graphNodeSubtitle: String { "#\(shortID) · \(graphStatusText) · \(durationText)" }
 
-    /// 回退链：多次尝试时把每段串起来。
+    /// 自动切换链：多次尝试时把每段串起来。
     var attemptChainText: String? {
         guard attempts.count > 1 else { return nil }
         return attempts.map(\.chainPhrase).joined(separator: " → ")
@@ -409,7 +401,7 @@ struct ActivityRowModel: Identifiable, Equatable {
             lines.append("请求已发送 · 正在等待上游响应。")
         case .receiving:
             lines.append(didFallback
-                ? "回退后上游已开始返回响应，正在转发（可能仍是心跳 / 非正文帧）。"
+                ? "自动切换后上游已开始返回响应，正在转发（可能仍是心跳 / 非正文帧）。"
                 : "上游已开始返回响应，正在转发（可能仍是心跳 / 非正文帧）。")
         case .succeeded:
             lines.append(attemptChainText ?? "1 次尝试，上游已完成响应。")
@@ -424,7 +416,7 @@ struct ActivityRowModel: Identifiable, Equatable {
         case .cancelled:
             lines.append("请求已取消。")
         case .fallenBack:
-            lines.append("该次尝试已回退，请求仍由后续尝试继续。")
+            lines.append("该次尝试已自动切换，请求仍由后续尝试继续。")
         }
 
         if let progressHelp { lines = [progressHelp] }
@@ -541,6 +533,9 @@ enum ActivitySelection: Equatable {
 
 /// 稳定 palette：颜色由请求身份（UUID）决定而非每帧数组下标；
 /// 同一请求左右两条连线同色，同时刻的进行中请求在容量内取不同颜色。
+///
+/// 这里只放「识别色」：用来区分并发请求，不表达状态，`AppDesign` 的少数语义令牌不够用，所以保留这一组。
+/// 成功 / 警告 / 失败 / 进行中等状态色一律走 `ActivityTheme`（即 `AppDesign` 令牌）。
 enum ActivityPalette {
     static let colors: [Color] = [
         dynamic(0x3069BB, 0x8DB7F0),
@@ -554,11 +549,6 @@ enum ActivityPalette {
     ]
 
     static var count: Int { colors.count }
-
-    static let ok = dynamic(0x397249, 0x95CAA2)
-    static let warn = dynamic(0x946214, 0xE5BC7B)
-    static let fail = dynamic(0xB74949, 0xEC9999)
-    static let active = dynamic(0x3069BB, 0x8DB7F0)
 
     static func color(forSlot slot: Int) -> Color {
         let n = count
@@ -629,7 +619,8 @@ final class ActivityViewModel: ObservableObject {
     private(set) var generatedAt: Date = Date()
     private let snapshotProvider: () -> ActivitySnapshot
 
-    init(snapshotProvider: @escaping () -> ActivitySnapshot = { ActivityStore.shared.snapshot() }) {
+    /// 默认读前端内存镜像（核心经传输层每秒推送，见 `CoreLive.accept`），不直接碰核心独占的 `ActivityStore`。
+    init(snapshotProvider: @escaping () -> ActivitySnapshot = { CoreLive.mirroredActivity() }) {
         self.snapshotProvider = snapshotProvider
     }
 
@@ -680,7 +671,7 @@ final class ActivityViewModel: ObservableObject {
     }
 
     /// 列表排序：请求仍按开始时间最新在前；同一请求内按尝试倒序（最新一次在最上面）。
-    /// 这样一次请求的旧尝试不会被其它并发请求插开，回退链在列表里保持相邻。
+    /// 这样一次请求的旧尝试不会被其它并发请求插开，自动切换链在列表里保持相邻。
     private static func newestFirst(_ a: ActivityRowModel, _ b: ActivityRowModel) -> Bool {
         if a.groupStartedAt != b.groupStartedAt { return a.groupStartedAt > b.groupStartedAt }
         if a.groupID != b.groupID { return a.groupID.uuidString > b.groupID.uuidString }
@@ -702,7 +693,7 @@ final class ActivityViewModel: ObservableObject {
 
     /// 图上候选：进行中请求 + 驻留中的终态（`endedAt` 距快照时刻不足 `residentDuration`）。
     /// 统一按开始时间升序，因此请求 active → terminal 时位置不跳变（同一请求开始时间不变）。
-    /// 使用请求级行：一次请求在图上只占一个节点，回退不复制节点。
+    /// 使用请求级行：一次请求在图上只占一个节点，自动切换不复制节点。
     private var graphCandidateRows: [ActivityRowModel] {
         let now = generatedAt
         return requestRows
@@ -738,9 +729,9 @@ final class ActivityViewModel: ObservableObject {
         let active = overflow.filter { $0.isActive }.count
         let resident = overflow.count - active
         switch (active, resident) {
-        case (let a, 0): return "另有 \(a) 条在途请求未在图中展示。"
+        case (let a, 0): return "另有 \(a) 个请求正在进行，未在图中展示。"
         case (0, let r): return "另有 \(r) 条刚结束的请求未在图中展示。"
-        default: return "另有 \(active + resident) 条请求未在图中展示（\(active) 在途，\(resident) 刚结束）。"
+        default: return "另有 \(active + resident) 条请求未在图中展示（\(active) 个进行中，\(resident) 条刚结束）。"
         }
     }
 
@@ -757,7 +748,7 @@ final class ActivityViewModel: ObservableObject {
 
     var filteredRequests: [ActivityRowModel] { searchedRequests.filter(filter.includes) }
 
-    /// 筛选按请求归组，保留每次回退。文本搜索仍精确到尝试。
+    /// 筛选按请求归组，保留每次自动切换。文本搜索仍精确到尝试。
     var visibleRows: [ActivityRowModel] {
         let requests = filteredRequests
         let ids = Set(requests.map(\.id))
@@ -853,7 +844,7 @@ final class ActivityViewModel: ObservableObject {
                 "\(ActivityFormat.tokenCell(row.tokens.input))/\(ActivityFormat.tokenCell(row.tokens.output))",
                 row.durationText,
                 "TPS(含TTFT) \(row.tpsIncludingTTFTText)",
-                "TPS(不含TTFT) \(row.tpsExcludingTTFTText)",
+                "TPS \(row.tpsExcludingTTFTText)",
             ]
             .filter { !$0.isEmpty }
             .joined(separator: "  ")
@@ -861,7 +852,7 @@ final class ActivityViewModel: ObservableObject {
     }
 }
 
-// MARK: - 后端接入缝（唯一引用 ActivityStore 的地方）
+// MARK: - 后端接入缝（只消费 ActivitySnapshot；默认来源是 CoreLive 镜像）
 
 extension ActivityViewModel {
     func refreshFromStore() {
@@ -911,7 +902,7 @@ extension ActivityRowModel {
         )
     }
 
-    /// 把一次请求展开成逐次尝试行：最新尝试在最上，旧尝试在下并标记为「已回退」。
+    /// 把一次请求展开成逐次尝试行：最新尝试在最上，旧尝试在下并标记为「已切换」。
     /// 同一次请求的所有行共享 `requestID` 与短 ID，排序时保持相邻，不会被并发请求插开。
     static func attemptRows(for request: ActivityRequest, asOf: Date) -> [ActivityRowModel] {
         let attempts = request.attempts

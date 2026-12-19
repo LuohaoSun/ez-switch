@@ -3,8 +3,7 @@ import Dispatch
 import NIOCore
 
 /// Which raw upstream protocol produced a streaming body. Performance is always
-/// measured on the *raw upstream* bytes (before Responses→Chat translation, before
-/// reorder).
+/// measured on the *raw upstream* bytes (before reorder).
 enum PerformanceSource: Sendable, Equatable {
     case chat
     case responses
@@ -14,7 +13,7 @@ enum PerformanceSource: Sendable, Equatable {
     init(endpoint: EndpointKind) {
         switch endpoint {
         case .chat: self = .chat
-        case .responses: self = .responses
+        case .responses, .images: self = .responses
         case .messages: self = .messages
         case .gemini: self = .gemini
         }
@@ -25,7 +24,7 @@ enum PerformanceSource: Sendable, Equatable {
 ///
 /// Key constraints (v1, raw upstream arrival — no client-outbound timing):
 /// - `ttftMS` = attemptStart → first valid semantic delta (connect + request build
-///   + bridge preparation included).
+///   included).
 /// - `requestTTFTMS` = router started handling the fully-received request → first
 ///   valid semantic delta; includes earlier fallback waits.
 /// - `generationMS` = first valid semantic delta → upstream body normal end

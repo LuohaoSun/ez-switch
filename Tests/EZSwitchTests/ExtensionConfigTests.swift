@@ -1,14 +1,19 @@
 import Foundation
+import NIOHTTP1
 import Testing
 @testable import EZSwitch
 
+/// Chat → Responses 转换已整体移除。旧配置里的 `responsesTransport` 与
+/// `extensions.chatToResponses` 必须仍能安全读取，但不再产生任何路由、URL 或可用性效果。
 @MainActor
-@Suite("Chat to Responses extension")
+@Suite("Retired Chat to Responses conversion")
 struct ExtensionConfigTests {
-    private func chatOnly(_ provider: String, _ model: String, chatURL: String = "https://chat.test/v1",
-                          responsesEnabled: Bool = false) -> RemoteModel {
+    private let retiredExtension = #"{"chatToResponses":{"enabled":true,"providerNames":["Alpha"]}}"#
+
+    private func chatOnly(_ provider: String, _ model: String,
+                          chatURL: String = "https://chat.test/v1") -> RemoteModel {
         var settings = APIEndpointSettings.all(baseURL: chatURL)
-        settings.responses.enabled = responsesEnabled
+        settings.responses = .disabled
         return RemoteModel(id: UUID(), name: "\(provider) · \(model)", apiKey: "key", model: model,
                            extraHeaders: [:], apiEndpoints: settings)
     }
@@ -23,372 +28,160 @@ struct ExtensionConfigTests {
                                                       messages: .disabled))
     }
 
-    private func selecting(_ providers: Set<String>, enabled: Bool = true) -> ExtensionSettings {
-        ExtensionSettings(chatToResponses: ChatToResponsesSettings(enabled: enabled, providerNames: providers))
-    }
-
     private func tempDir() throws -> URL {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         return dir
     }
 
-    // MARK: 解析
-
-    @Test
-    func defaultsAreDisabledAndEmpty() throws {
-        let config = AppConfig()
-        #expect(!config.extensions.chatToResponses.enabled)
-        #expect(config.extensions.chatToResponses.providerNames.isEmpty)
-        // 无 extensions 字段的旧配置解码后同样是关闭状态。
-        let legacy = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"port":8788,"remotes":[],"fakes":[]}"#.utf8))
-        #expect(!legacy.extensions.chatToResponses.enabled)
-        #expect(legacy.extensions.chatToResponses.providerNames.isEmpty)
-    }
-
-    @Test
-    func adapterAndSupportsResolveByProvider() {
-        let selected = chatOnly("Alpha", "a")
-        let other = chatOnly("Beta", "b", responsesEnabled: true)
-        var config = AppConfig(port: 0, remotes: [selected, other], fakes: [])
-        config.extensions = selecting(["Alpha"])
-
-        #expect(config.adapter(for: selected, endpoint: .responses) == .chatToResponses)
-        #expect(config.supports(.responses, remote: selected))
-        #expect(config.adapter(for: other, endpoint: .responses) == .passthrough)
-        #expect(config.supports(.responses, remote: other))
-        // 非 Responses 协议恒为透传。
-        #expect(config.adapter(for: selected, endpoint: .chat) == .passthrough)
-    }
-
-    /// 选中转换但 Chat 不可用 → 直接无效，绝不静默回退 native。
-    @Test
-    func selectedProviderWithoutUsableChatIsInvalidNotNativeFallback() {
-        var settings = APIEndpointSettings.enabled([.responses], baseURL: "https://responses.test/v1")
-        settings.chat = EndpointSetting(enabled: false, baseURL: "")
-        let remote = RemoteModel(id: UUID(), name: "Alpha · a", apiKey: "key", model: "a",
-                                 extraHeaders: [:], apiEndpoints: settings)
-        var config = AppConfig(port: 0, remotes: [remote], fakes: [])
-        config.extensions = selecting(["Alpha"])
-        #expect(config.adapter(for: remote, endpoint: .responses) == .chatToResponses)
-        #expect(!config.supports(.responses, remote: remote))
-    }
-
-    /// 只有 Chat、native Responses 关闭的已选供应商，候选筛选不得把它过滤掉。
-    @Test
-    func routerCandidatesKeepSelectedChatOnlyProvider() {
-        let remote = chatOnly("Alpha", "a", responsesEnabled: false)
-        let fake = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: remote.id)
-        var config = AppConfig(port: 0, remotes: [remote], fakes: [fake])
-        config.extensions = selecting(["Alpha"])
-        let router = Router()
-        router.update(config)
-        let routed = router.routedCandidates(fakeModelID: "main", endpoint: .responses)
-        #expect(routed?.candidates.map(\.remote.id) == [remote.id])
-        #expect(routed?.candidates.first?.adapter == .chatToResponses)
-        #expect(router.fakes(supporting: .responses).map(\.fakeModelID) == ["main"])
-    }
-
-    // MARK: 一次性迁移
-
-    @Test
-    func legacyChatCompletionsMigratesToProviderUnionPreservingNativeFlags() throws {
-        let a = UUID(), b = UUID()
-        let json = """
-        {
-          "port": 8788,
-          "remotes": [
-            {"id":"\(a.uuidString)","name":"P · a","apiKey":"k","model":"a","extraHeaders":{},
-             "apiEndpoints":{"chat":{"enabled":true,"baseURL":"https://p.test/v1"},
-                             "responses":{"enabled":false,"baseURL":""},
-                             "messages":{"enabled":false,"baseURL":""},
-                             "responsesTransport":"chatCompletions"}},
-            {"id":"\(b.uuidString)","name":"Q · b","apiKey":"k","model":"b","extraHeaders":{},
-             "apiEndpoints":{"chat":{"enabled":true,"baseURL":"https://q.test/v1"},
-                             "responses":{"enabled":true,"baseURL":"https://q.test/v1"},
-                             "messages":{"enabled":false,"baseURL":""},
-                             "responsesTransport":"native"}}
-          ],
-          "fakes": []
-        }
+    /// 带旧转换键的配置：`P` 仅 Chat（旧 responsesTransport=chatCompletions），`Q` 同时有 native Responses。
+    private func legacyConfigJSON(p: UUID, q: UUID, extensions: String?) -> String {
         """
-        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
-        #expect(config.extensions.chatToResponses.enabled)
-        #expect(config.extensions.chatToResponses.providerNames == ["P"])
-        // native flag 原样保留，不猜 native 也不改写地址。
+        {"port":8788,"remotes":[
+          {"id":"\(p.uuidString)","name":"P · a","apiKey":"k","model":"a","extraHeaders":{},
+           "apiEndpoints":{"chat":{"enabled":true,"baseURL":"https://p.test/v1"},
+                           "responses":{"enabled":false,"baseURL":""},
+                           "messages":{"enabled":false,"baseURL":""},
+                           "responsesTransport":"chatCompletions"}},
+          {"id":"\(q.uuidString)","name":"Q · b","apiKey":"k","model":"b","extraHeaders":{},
+           "apiEndpoints":{"chat":{"enabled":true,"baseURL":"https://q.test/v1"},
+                           "responses":{"enabled":true,"baseURL":"https://q.test/v1"},
+                           "messages":{"enabled":false,"baseURL":""},
+                           "responsesTransport":"native"}}
+        ],"fakes":[]\(extensions.map { ",\"extensions\":\($0)" } ?? "")}
+        """
+    }
+
+    // MARK: 旧配置安全读取
+
+    @Test
+    func defaultsHaveNoExtensionEntries() throws {
+        #expect(AppConfig().extensions.extensionKeys.isEmpty)
+        let legacy = try JSONDecoder().decode(AppConfig.self, from: Data(#"{"port":8788,"remotes":[],"fakes":[]}"#.utf8))
+        #expect(legacy.extensions.extensionKeys.isEmpty)
+    }
+
+    /// 旧 responsesTransport 不再迁移成任何扩展设置；native 开关与地址原样保留。
+    @Test
+    func legacyResponsesTransportNoLongerMigrates() throws {
+        let p = UUID(), q = UUID()
+        let config = try JSONDecoder().decode(
+            AppConfig.self, from: Data(legacyConfigJSON(p: p, q: q, extensions: nil).utf8))
+        #expect(config.extensions.extensionKeys.isEmpty)
         #expect(config.remotes[0].apiEndpoints.responses.enabled == false)
         #expect(config.remotes[1].apiEndpoints.responses.enabled == true)
         #expect(config.remotes[1].apiEndpoints.responses.baseURL == "https://q.test/v1")
-    }
 
-    /// 已存在 extensions 字段时原样尊重，reload 不得重新启用旧标记。
-    @Test
-    func existingExtensionsFieldIsRespectedNotReEnabled() throws {
-        let a = UUID()
-        let json = """
-        {
-          "port": 8788,
-          "remotes": [
-            {"id":"\(a.uuidString)","name":"P · a","apiKey":"k","model":"a","extraHeaders":{},
-             "apiEndpoints":{"chat":{"enabled":true,"baseURL":"https://p.test/v1"},
-                             "responses":{"enabled":false,"baseURL":""},
-                             "messages":{"enabled":false,"baseURL":""},
-                             "responsesTransport":"chatCompletions"}}
-          ],
-          "fakes": [],
-          "extensions": {"chatToResponses": {"enabled": false, "providerNames": []}}
-        }
-        """
-        let config = try JSONDecoder().decode(AppConfig.self, from: Data(json.utf8))
-        #expect(!config.extensions.chatToResponses.enabled)
-        #expect(config.extensions.chatToResponses.providerNames.isEmpty)
-    }
+        // 旧「转 Chat」的供应商现在只按 native 判定：Responses 不可用，绝不改走 Chat。
+        #expect(config.adapter(for: config.remotes[0], endpoint: .responses) == .passthrough)
+        #expect(!config.supports(.responses, remote: config.remotes[0]))
+        #expect(config.supports(.chat, remote: config.remotes[0]))
+        #expect(config.adapter(for: config.remotes[1], endpoint: .responses) == .passthrough)
+        #expect(config.supports(.responses, remote: config.remotes[1]))
 
-    @Test
-    func encodingDropsLegacyTransportAndSortsProviderNames() throws {
-        let remote = chatOnly("Alpha", "a")
-        var config = AppConfig(port: 8788, remotes: [remote], fakes: [])
-        config.extensions = selecting(["Beta", "Alpha"])
-        let data = try JSONEncoder().encode(config)
-        let root = try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])
-        let remotes = try #require(root["remotes"] as? [[String: Any]])
-        let endpoints = try #require(remotes.first?["apiEndpoints"] as? [String: Any])
+        // 编码不再输出旧字段，也不凭空生成扩展条目。
+        let root = try #require(try JSONSerialization.jsonObject(
+            with: JSONEncoder().encode(config)) as? [String: Any])
+        let endpoints = try #require((root["remotes"] as? [[String: Any]])?.first?["apiEndpoints"] as? [String: Any])
         #expect(endpoints["responsesTransport"] == nil)
-        let extensions = try #require(root["extensions"] as? [String: Any])
-        let chatToResponses = try #require(extensions["chatToResponses"] as? [String: Any])
-        #expect(chatToResponses["providerNames"] as? [String] == ["Alpha", "Beta"])
+        #expect((root["extensions"] as? [String: Any])?.isEmpty == true)
+    }
+
+    /// 旧 `extensions.chatToResponses` 解码不报错，但与未知扩展键一样只原样往返，不生效。
+    @Test
+    func legacyExtensionKeyIsInertAndRoundTripsOpaquely() throws {
+        let remote = chatOnly("Alpha", "a")
+        var config = try JSONDecoder().decode(
+            AppConfig.self, from: Data(#"{"port":0,"remotes":[],"fakes":[],"extensions":\#(retiredExtension)}"#.utf8))
+        config.remotes = [remote]
+
+        #expect(config.extensions.extensionKeys == ["chatToResponses"])
+        #expect(config.adapter(for: remote, endpoint: .responses) == .passthrough)
+        #expect(!config.supports(.responses, remote: remote))
+        #expect(config.supports(.chat, remote: remote))
+
+        let reencoded = try JSONDecoder().decode([String: ExtensionJSONValue].self,
+                                                 from: JSONEncoder().encode(config.extensions))
+        #expect(reencoded["chatToResponses"] == .object([
+            "enabled": .bool(true),
+            "providerNames": .array([.string("Alpha")]),
+        ]))
+    }
+
+    // MARK: 路由与转发
+
+    /// 即便旧配置仍标记了转换，只有 Chat 的供应商也不会被选为 Responses 候选。
+    @Test
+    func routerNeverBridgesResponsesToChat() throws {
+        let chatOnlyRemote = chatOnly("Alpha", "a")
+        let nativeRemote = dual("Beta", "b")
+        let chatFake = FakeModel(id: UUID(), fakeModelID: "chat-only", displayName: "chat-only",
+                                 remoteID: chatOnlyRemote.id)
+        let nativeFake = FakeModel(id: UUID(), fakeModelID: "native", displayName: "native",
+                                   remoteID: nativeRemote.id)
+        var config = AppConfig(port: 0, remotes: [chatOnlyRemote, nativeRemote], fakes: [chatFake, nativeFake])
+        config.extensions = try JSONDecoder().decode(
+            ExtensionSettings.self, from: Data(retiredExtension.utf8))
+
+        let router = Router()
+        router.update(config)
+        #expect(router.routedCandidates(fakeModelID: "chat-only", endpoint: .responses)?.candidates.isEmpty == true)
+        #expect(router.routedCandidates(fakeModelID: "chat-only", endpoint: .chat)?.candidates.map(\.remote.id)
+                == [chatOnlyRemote.id])
+        #expect(router.fakes(supporting: .responses).map(\.fakeModelID) == ["native"])
+
+        let routed = try #require(router.routedCandidates(fakeModelID: "native", endpoint: .responses))
+        #expect(routed.candidates.first?.adapter == .passthrough)
+        let head = HTTPRequestHead(version: .http1_1, method: .POST, uri: "/v1/responses")
+        let request = try Forwarder.buildRequest(clientHead: head,
+                                                 body: Data(#"{"model":"native","input":"Hi"}"#.utf8),
+                                                 endpoint: .responses, remote: nativeRemote,
+                                                 adapter: try #require(routed.candidates.first?.adapter), query: "")
+        #expect(request.url?.absoluteString == "https://responses.test/v1/responses")
     }
 
     // MARK: ConfigStore 生命周期
 
+    /// 加载旧配置不再强制写回；之后任何保存都会丢弃旧 responsesTransport，
+    /// 但旧扩展键原样保留且不随供应商改名/删除被改写。
     @Test
-    func toggleKeepsNativeConfigAndSelection() throws {
+    func storeLeavesLegacyKeysInertAcrossLifecycle() throws {
         let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
         let url = dir.appendingPathComponent("config.json")
-        let remote = chatOnly("Alpha", "a")
-        var config = AppConfig(port: 8788, remotes: [remote], fakes: [])
-        config.extensions = selecting(["Alpha"], enabled: false)
-        try JSONEncoder().encode(config).write(to: url)
+        let p = UUID(), q = UUID()
+        let original = Data(legacyConfigJSON(
+            p: p, q: q,
+            extensions: #"{"chatToResponses":{"enabled":true,"providerNames":["P"]},"opaque":[1,"two"]}"#).utf8)
+        try original.write(to: url)
+
         let store = ConfigStore(configURL: url)
+        #expect(try Data(contentsOf: url) == original) // 旧字段不再触发迁移写回
+        let pRemote = try #require(store.config.remotes.first { $0.id == p })
+        #expect(store.config.adapter(for: pRemote, endpoint: .responses) == .passthrough)
+        #expect(!store.config.supports(.responses, remote: pRemote))
+        #expect(store.router.fakes(supporting: .responses).isEmpty)
 
-        store.setChatToResponsesEnabled(true)
-        #expect(store.config.extensions.chatToResponses.enabled)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["Alpha"])
-        store.setChatToResponsesEnabled(false)
-        #expect(!store.config.extensions.chatToResponses.enabled)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["Alpha"])
-        #expect(store.config.remotes.first?.apiEndpoints == remote.apiEndpoints)
-    }
-
-    @Test
-    func selectingProviderRequiresUsableChatAndDeselectAlwaysAllowed() throws {
-        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("config.json")
-        var settings = APIEndpointSettings.enabled([.responses], baseURL: "https://r.test/v1")
-        settings.chat = EndpointSetting(enabled: false, baseURL: "")
-        let noChat = RemoteModel(id: UUID(), name: "NoChat · m", apiKey: "k", model: "m",
-                                 extraHeaders: [:], apiEndpoints: settings)
-        try JSONEncoder().encode(AppConfig(port: 8788, remotes: [noChat], fakes: [])).write(to: url)
-        let store = ConfigStore(configURL: url)
-
-        #expect(store.chatToResponsesUnavailableReason(for: "NoChat") != nil)
-        #expect(store.setChatToResponsesProvider("NoChat", selected: true) != nil)
-        #expect(store.config.extensions.chatToResponses.providerNames.isEmpty)
-        // 取消从未选中/不可选供应商始终允许。
-        #expect(store.setChatToResponsesProvider("NoChat", selected: false) == nil)
-    }
-
-    @Test
-    func renameMigratesSelectionAndRejectsDuplicateName() throws {
-        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("config.json")
-        let a = chatOnly("Alpha", "a")
-        let b = chatOnly("Beta", "b")
-        var config = AppConfig(port: 8788, remotes: [a, b], fakes: [])
-        config.extensions = selecting(["Alpha"])
-        try JSONEncoder().encode(config).write(to: url)
-        let store = ConfigStore(configURL: url)
-
-        // 改名到已存在供应商被拒绝，双方数据与选择都不变。
-        #expect(store.updateProvider("Alpha", name: "Beta", apiEndpoints: nil, apiKey: nil, extraHeaders: nil) != nil)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["Alpha"])
-        #expect(store.config.remotes.contains { splitProviderModel($0.name).provider == "Alpha" })
-        #expect(store.config.remotes.contains { splitProviderModel($0.name).provider == "Beta" })
-
-        // 合法改名迁移选择。
-        #expect(store.updateProvider("Alpha", name: "Gamma", apiEndpoints: nil, apiKey: nil, extraHeaders: nil) == nil)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["Gamma"])
-    }
-
-    @Test
-    func removingLastModelOrProviderClearsSelectionAndReaddDoesNotInherit() throws {
-        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("config.json")
-        let a = chatOnly("Alpha", "a")
-        var config = AppConfig(port: 8788, remotes: [a], fakes: [])
-        config.extensions = selecting(["Alpha"])
-        try JSONEncoder().encode(config).write(to: url)
-        let store = ConfigStore(configURL: url)
-
-        store.removeRemote(id: a.id)
-        #expect(store.config.extensions.chatToResponses.providerNames.isEmpty)
-
-        // 重新添加同名供应商不会幽灵继承。
-        let readded = chatOnly("Alpha", "a2")
-        #expect(store.addProvider(name: "Alpha", modelIDs: ["a2"], apiKey: "key",
-                                  extraHeaders: [:], apiEndpoints: readded.apiEndpoints) == nil)
-        #expect(store.config.extensions.chatToResponses.providerNames.isEmpty)
-
-        // 删除整个供应商同样清理选择。
-        store.setChatToResponsesProvider("Alpha", selected: true)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["Alpha"])
-        _ = store.removeProvider("Alpha")
-        #expect(store.config.extensions.chatToResponses.providerNames.isEmpty)
-    }
-
-    @Test
-    func addModelInheritsProviderCoverage() throws {
-        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("config.json")
-        let a = chatOnly("Alpha", "a")
-        var config = AppConfig(port: 8788, remotes: [a], fakes: [])
-        config.extensions = selecting(["Alpha"])
-        try JSONEncoder().encode(config).write(to: url)
-        let store = ConfigStore(configURL: url)
-
-        #expect(store.addModel(provider: "Alpha", model: "a2") == nil)
-        let added = try #require(store.config.remotes.first { $0.model == "a2" })
-        #expect(store.config.supports(.responses, remote: added))
-        #expect(store.chatToResponsesUnavailableReason(for: "Alpha") == nil)
-    }
-
-    /// 文件迁移写回后，reloadFromDisk 幂等，不会再次迁移或关闭开关。
-    @Test
-    func reloadAfterLegacyMigrationIsIdempotent() throws {
-        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("config.json")
-        let a = UUID()
-        let json = """
-        {
-          "port": 8788,
-          "remotes": [
-            {"id":"\(a.uuidString)","name":"P · a","apiKey":"k","model":"a","extraHeaders":{},
-             "apiEndpoints":{"chat":{"enabled":true,"baseURL":"https://p.test/v1"},
-                             "responses":{"enabled":false,"baseURL":""},
-                             "messages":{"enabled":false,"baseURL":""},
-                             "responsesTransport":"chatCompletions"}}
-          ],
-          "fakes": []
+        // 改名后旧键不被迁移；保存时 responsesTransport 被丢弃。
+        #expect(store.updateProvider("P", name: "Gamma", apiEndpoints: nil, apiKey: nil, extraHeaders: nil) == nil)
+        let reloaded = try #require(try JSONSerialization.jsonObject(
+            with: Data(contentsOf: url)) as? [String: Any])
+        let remotes = try #require(reloaded["remotes"] as? [[String: Any]])
+        for remote in remotes {
+            let endpoints = try #require(remote["apiEndpoints"] as? [String: Any])
+            #expect(endpoints["responsesTransport"] == nil)
         }
-        """
-        try Data(json.utf8).write(to: url)
-        let store = ConfigStore(configURL: url)
-        #expect(store.config.extensions.chatToResponses.enabled)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["P"])
+        let extensions = try #require(reloaded["extensions"] as? [String: Any])
+        let retired = try #require(extensions["chatToResponses"] as? [String: Any])
+        #expect(retired["enabled"] as? Bool == true)
+        #expect(retired["providerNames"] as? [String] == ["P"])
+        #expect((extensions["opaque"] as? [Any])?.count == 2)
 
-        let persisted = try JSONDecoder().decode(AppConfig.self, from: Data(contentsOf: url))
-        #expect(persisted.extensions.chatToResponses.enabled)
-        #expect(persisted.extensions.chatToResponses.providerNames == ["P"])
-
-        store.reloadFromDisk()
-        #expect(store.config.extensions.chatToResponses.enabled)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["P"])
-    }
-
-    /// 外部编辑删除供应商后，加载时把悬空选择与现存供应商求交清理。
-    @Test
-    func loadPrunesSelectionForMissingProviders() throws {
-        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("config.json")
-        let a = chatOnly("Alpha", "a")
-        var config = AppConfig(port: 8788, remotes: [a], fakes: [])
-        config.extensions = selecting(["Alpha", "Gone"])
-        try JSONEncoder().encode(config).write(to: url)
-        let store = ConfigStore(configURL: url)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["Alpha"])
-    }
-
-    // MARK: 开关恢复与快照
-
-    /// 同一 remote 同时有 native Responses 独立 URL：开扩展拿 Chat；关开关或取消
-    /// 选择后回到 native URL，native 配置不变、选择在关开关时保留。
-    @Test
-    func toggleOrDeselectRestoresNativeURL() {
-        let remote = dual("Alpha", "a", chatURL: "https://chat.test/v1",
-                          responsesURL: "https://responses.test/v1")
-        var config = AppConfig(port: 0, remotes: [remote], fakes: [])
-        config.extensions = selecting(["Alpha"])
-
-        #expect(config.adapter(for: remote, endpoint: .responses) == .chatToResponses)
-
-        config.extensions.chatToResponses.enabled = false
-        #expect(config.adapter(for: remote, endpoint: .responses) == .passthrough)
-        #expect(config.supports(.responses, remote: remote))
-        #expect(config.extensions.chatToResponses.providerNames == ["Alpha"]) // 关开关保留选择
-
-        config.extensions.chatToResponses.enabled = true
-        config.extensions.chatToResponses.providerNames = []
-        #expect(config.adapter(for: remote, endpoint: .responses) == .passthrough)
-        #expect(config.remotes.first?.apiEndpoints.responses.baseURL == "https://responses.test/v1")
-        #expect(config.remotes.first?.apiEndpoints.chat.baseURL == "https://chat.test/v1")
-    }
-
-    /// 快照取出后 toggle 更新 router：已拿到的 candidate.adapter 不变；下一次 resolve 才更新。
-    @Test
-    func routedCandidateSnapshotIsStableAcrossToggle() {
-        let remote = dual("Alpha", "a")
-        let fake = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: remote.id)
-        var config = AppConfig(port: 0, remotes: [remote], fakes: [fake])
-        config.extensions = selecting(["Alpha"])
-        let router = Router()
-        router.update(config)
-
-        let snapshot = router.routedCandidates(fakeModelID: "main", endpoint: .responses)
-        #expect(snapshot?.candidates.first?.adapter == .chatToResponses)
-
-        config.extensions.chatToResponses.enabled = false
-        router.update(config)
-
-        #expect(snapshot?.candidates.first?.adapter == .chatToResponses) // 旧快照不变
-        #expect(router.routedCandidates(fakeModelID: "main", endpoint: .responses)?.candidates.first?.adapter
-                == .passthrough)
-    }
-
-    /// 旧配置同供应商多模型（含被去重的重复条）先迁移并集再 normalize，全部模型同一 adapter。
-    @Test
-    func legacySameProviderUnionSurvivesDedupe() throws {
-        let dir = try tempDir(); defer { try? FileManager.default.removeItem(at: dir) }
-        let url = dir.appendingPathComponent("config.json")
-        let a1 = UUID(), a2 = UUID(), dup = UUID(), q = UUID()
-        func entry(_ id: UUID, _ name: String, _ model: String, _ chat: String, _ responses: String,
-                   _ transport: String) -> String {
-            """
-            {"id":"\(id.uuidString)","name":"\(name)","apiKey":"k","model":"\(model)","extraHeaders":{},
-             "apiEndpoints":{"chat":{"enabled":true,"baseURL":"\(chat)"},
-                             "responses":{"enabled":true,"baseURL":"\(responses)"},
-                             "messages":{"enabled":false,"baseURL":""},
-                             "responsesTransport":"\(transport)"}}
-            """
-        }
-        let json = """
-        {"port":8788,"remotes":[
-          \(entry(a1, "P · a1", "a1", "https://p.test/v1", "https://p.test/v1", "chatCompletions")),
-          \(entry(a2, "P · a2", "a2", "https://p.test/v1", "https://p.test/v1", "native")),
-          \(entry(dup, "P · a1", "a1", "https://p.test/v1", "https://p.test/v1", "chatCompletions")),
-          \(entry(q, "Q · b", "b", "https://q.test/v1", "https://q.test/v1", "native"))
-        ],"fakes":[]}
-        """
-        try Data(json.utf8).write(to: url)
-        let store = ConfigStore(configURL: url)
-
-        // 去重：两条相同 P · a1 合并为一条。
-        #expect(store.config.remotes.filter { splitProviderModel($0.name).provider == "P" }.count == 2)
-        #expect(store.config.extensions.chatToResponses.providerNames == ["P"])
-        for remote in store.config.remotes where splitProviderModel(remote.name).provider == "P" {
-            #expect(store.config.adapter(for: remote, endpoint: .responses) == .chatToResponses)
-            #expect(store.config.supports(.responses, remote: remote))
-        }
-        let qRemote = try #require(store.config.remotes.first { splitProviderModel($0.name).provider == "Q" })
-        #expect(store.config.adapter(for: qRemote, endpoint: .responses) == .passthrough)
+        // 删除供应商同样不触碰旧键。
+        _ = store.removeProvider("Gamma")
+        let afterRemove = try #require(try JSONSerialization.jsonObject(
+            with: Data(contentsOf: url)) as? [String: Any])
+        let afterExtensions = try #require(afterRemove["extensions"] as? [String: Any])
+        let stillRetired = try #require(afterExtensions["chatToResponses"] as? [String: Any])
+        #expect(stillRetired["providerNames"] as? [String] == ["P"])
     }
 }

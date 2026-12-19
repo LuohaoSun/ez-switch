@@ -143,7 +143,7 @@ struct ActivityViewModelTests {
         #expect(row(phase: .succeeded).statusText == "✓ 已完成")
         #expect(row(phase: .succeeded).tone == .ok)
 
-        #expect(row(phase: .succeeded, didFallback: true).statusText == "✓ 回退成功")
+        #expect(row(phase: .succeeded, didFallback: true).statusText == "✓ 切换成功")
         #expect(row(phase: .succeeded, didFallback: true).tone == .warn)
 
         #expect(row(phase: .failed).statusText == "! 失败")
@@ -153,8 +153,8 @@ struct ActivityViewModelTests {
         #expect(row(phase: .cancelled).tone == .neutral)
 
         // 逐次尝试行：旧尝试保留并标记为已回退，能带出 HTTP 状态码。
-        #expect(row(phase: .fallenBack, statusCode: 429).statusText == "429 已回退")
-        #expect(row(phase: .fallenBack).statusText == "↩ 已回退")
+        #expect(row(phase: .fallenBack, statusCode: 429).statusText == "429 已切换")
+        #expect(row(phase: .fallenBack).statusText == "↩ 已切换")
         #expect(row(phase: .fallenBack, attemptResult: .networkError).statusText == "↩ 连接失败")
         #expect(row(phase: .fallenBack).tone == .warn)
     }
@@ -175,11 +175,11 @@ struct ActivityViewModelTests {
     func graphStatusTextFollowsSnapshotEvidence() {
         #expect(row(phase: .inFlight).graphStatusText == "等待响应")
         #expect(row(phase: .receiving).graphStatusText == "接收响应")
-        #expect(row(phase: .inFlight, didFallback: true).graphStatusText == "回退后等待")
-        #expect(row(phase: .receiving, didFallback: true).graphStatusText == "回退后接收")
-        // 快照没有「切换中」这一阶段，任何文案都不应出现「切换」。
+        #expect(row(phase: .inFlight, didFallback: true).graphStatusText == "切换后等待")
+        #expect(row(phase: .receiving, didFallback: true).graphStatusText == "切换后接收")
+        // 快照没有「正在切换」这一阶段，因此不出现进度式切换文案。
         for phase in [ActivityPhase.inFlight, .receiving] {
-            #expect(!row(phase: phase, didFallback: true).graphStatusText.contains("切换"))
+            #expect(!row(phase: phase, didFallback: true).graphStatusText.contains("正在切换"))
         }
     }
 
@@ -188,7 +188,7 @@ struct ActivityViewModelTests {
         #expect(row(shortID: "AB12", phase: .receiving, elapsedMS: 2_400)
             .graphNodeSubtitle == "#AB12 · 接收响应 · 2.4 s")
         #expect(row(shortID: "CD34", phase: .inFlight, didFallback: true, elapsedMS: 12_000)
-            .graphNodeSubtitle == "#CD34 · 回退后等待 · 12.0 s")
+            .graphNodeSubtitle == "#CD34 · 切换后等待 · 12.0 s")
         // 超过 1 分钟沿用现有 m:ss 格式。
         #expect(row(shortID: "EF56", phase: .inFlight, elapsedMS: 65_000)
             .graphNodeSubtitle == "#EF56 · 等待响应 · 1:05")
@@ -369,11 +369,11 @@ struct ActivityViewModelTests {
 
     // MARK: - 表列宽
 
-    /// 表头与数据行各有 12 个子视图，必须与列规格的列数一致，否则整行错位。
+    /// 表头与数据行各有 10 个子视图，必须与列规格的列数一致，否则整行错位。
     @Test("列规格每列都有最小宽度与权重")
     func columnSpecIsConsistent() {
         let layout = ActivityColumns.layout
-        #expect(layout.minWidths.count == 12)
+        #expect(layout.minWidths.count == 10)
         #expect(layout.weights.count == layout.minWidths.count)
         // 只有路由、上游模型两个文本列参与伸展，其余全部是定宽列。
         let flexible = layout.weights.enumerated().filter { $0.element > 0 }.map(\.offset)
@@ -408,7 +408,7 @@ struct ActivityViewModelTests {
     }
 
     /// 设置窗口最小 1000、侧栏最宽 250（`SettingsView` / `NativeSettingsSplit` 的字面量）时，
-    /// 详情区仍必须放得下请求表；否则右侧的 TTFT / 耗时 / TPS 会被卡片裁掉。
+    /// 详情区仍必须放得下请求表，避免右侧的 TTFT 和耗时被卡片裁掉。
     @Test("设置窗口最窄时请求表仍放得下")
     func requestTableFitsInSmallestSettingsWindow() {
         let smallestDetail: CGFloat = 1000 - 250 - 1
@@ -438,8 +438,6 @@ struct ActivityViewModelTests {
         #expect(widest([ActivityFormat.elapsed(ms: 59_900),
                         ActivityFormat.elapsed(ms: (123 * 60 + 45) * 1000)].map(number))
                 <= ActivityColumns.elapsed, "耗时列放不下")
-        #expect(widest([ActivityFormat.rate(886.4), ActivityFormat.rate(1234.5)].map(number))
-                <= ActivityColumns.tps, "TPS 列放不下")
 
         // 状态胶囊：取全部阶段与常见回退写法的真实 statusText，含左右内边距。
         let statuses = [
@@ -465,8 +463,7 @@ struct ActivityViewModelTests {
             ("时间", ActivityColumns.time), ("API 类型", ActivityColumns.api),
             ("状态", ActivityColumns.status), ("输入", ActivityColumns.tokens),
             ("输出", ActivityColumns.tokens), ("TTFT", ActivityColumns.ttft),
-            ("耗时", ActivityColumns.elapsed), ("TPS", ActivityColumns.tps),
-            ("含TTFT", ActivityColumns.tps), ("不含TTFT", ActivityColumns.tps),
+            ("耗时", ActivityColumns.elapsed),
         ]
         for (title, column) in headers {
             #expect(measured(Text(title).font(ActivityTypeScale.cell)) <= column,
@@ -773,7 +770,7 @@ struct ActivityViewModelTests {
             row(shortID: "R\($0)", startedAt: base.addingTimeInterval(Double($0)), phase: .receiving)
         }
         model.ingest(rows: actives, activeCount: 8, generatedAt: base)
-        #expect(model.graphOverflowText == "另有 2 条在途请求未在图中展示。")
+        #expect(model.graphOverflowText == "另有 2 个请求正在进行，未在图中展示。")
 
         // 7 在途 + 2 刚结束：展示 6 在途，溢出 1 在途 + 2 刚结束 → 混合措辞。
         let mixed = (0..<7).map {
@@ -783,7 +780,7 @@ struct ActivityViewModelTests {
                 endedAt: base, phase: .failed)
         }
         model.ingest(rows: mixed, activeCount: 7, generatedAt: base)
-        #expect(model.graphOverflowText == "另有 3 条请求未在图中展示（1 在途，2 刚结束）。")
+        #expect(model.graphOverflowText == "另有 3 条请求未在图中展示（1 个进行中，2 条刚结束）。")
     }
 
     @Test("暂停期间驻留节点冻结，不因时间推进消失")
@@ -840,13 +837,13 @@ struct ActivityViewModelTests {
         #expect(newest.ttftText == "100 ms")
         #expect(newest.tpsIncludingTTFTText == "40.0")
         #expect(newest.tpsExcludingTTFTText == "50.0")
-        #expect(model.copyText().contains("TPS(含TTFT) 40.0  TPS(不含TTFT) 50.0"))
+        #expect(model.copyText().contains("TPS(含TTFT) 40.0  TPS 50.0"))
 
         #expect(older.attemptIndex == 1)
         #expect(older.attemptCount == 2)
         #expect(older.attemptProgressText == "1/2")
         #expect(older.phase == .fallenBack)
-        #expect(older.statusText == "429 已回退")
+        #expect(older.statusText == "429 已切换")
         #expect(older.identityModelText == "OpenAI · gpt-5")
         #expect(older.elapsedMS == 800)
         #expect(older.ttftText == "—")
@@ -909,7 +906,7 @@ struct ActivityViewModelTests {
         #expect(Array(model.rows[1...3]).map(\.groupID) == [a, a, a])
         let aRows = model.rows.filter { $0.groupID == a }
         #expect(aRows.map(\.attemptIndex) == [3, 2, 1])
-        #expect(aRows.map(\.statusText) == ["✓ 已完成", "503 已回退", "429 已回退"])
+        #expect(aRows.map(\.statusText) == ["✓ 已完成", "503 已切换", "429 已切换"])
         #expect(aRows.allSatisfy { $0.attemptCount == 3 })
         #expect(aRows[1].detailLines.contains(where: { $0.contains("已切换到 Antigravity · gemini-3-pro") }))
         #expect(model.requestRows.count == 2)

@@ -52,8 +52,10 @@ struct ExtensionRegistry: Sendable {
 
     init(connectors: [ConnectorDefinition] = []) {
         precondition(!connectors.contains { $0.source == .api }, "The API source is reserved")
+        // 已退役的协议转换设置键仍可能留在旧 config.json 里（原样保留、不生效），
+        // 连接器不得复用，否则会把旧数据误当作自己的设置。
         precondition(!connectors.contains { $0.settingsKey == "chatToResponses" },
-                     "Protocol adapter settings cannot be used by a connector")
+                     "Retired protocol conversion settings key cannot be used by a connector")
         precondition(Set(connectors.map(\.source)).count == connectors.count,
                      "Duplicate connector source")
         precondition(Set(connectors.map(\.settingsKey)).count == connectors.count,

@@ -9,6 +9,7 @@ import sys
 
 root = Path(sys.argv[1])
 rules = [
+    ("Free", re.compile(r"\b(?:FreeExtension|FreeMerge|FreeSettings)\b")),
     ("CLI", re.compile(r"\bCLI(?:Extension|Control|Install|Usage)\w*|\bhandleCLICommand\w*")),
     ("TPS", re.compile(r"\b(?:TPSExtension|TPSMonitor|ActivityThroughput|ActivityMonitorMode|ActivityRateScale)\w*")),
     ("Cursor", re.compile(r"Cursor|cursorCLI|cursorConnector|cursorRunner|cursorConnection")),

@@ -9,7 +9,15 @@ import SQLite3
 /// - `record(_:)` 面向代理热路径，永不抛错；写入失败会置 `writeError`，由 snapshot/exportCSV/flush 抛出。
 /// - 只记录请求元数据与 token 计数，不记录 prompt、响应正文或密钥。
 /// - `user_version` 高于当前版本时安全拒绝，绝不破坏性重建。
+///
+/// 两种模式：
+/// - 本地（`init(url:)`）：独占 SQLite，供核心进程与测试使用；
+/// - 远程（`init(remote:)`）：不打开数据库，查询/清空经 `CoreUsageRoute` 转发给核心，
+///   写入归核心（`record` 为空操作）；核心的变更通知由前端调用 `notifyRemoteChange()` 接入。
 final class UsageStore: @unchecked Sendable {
+
+    /// 远程传输：`(path, method, body) -> 响应体`。传输错误原样抛出。
+    typealias RemoteRequest = @Sendable (_ path: String, _ method: String, _ body: Data?) async throws -> Data
 
     /// 当前 schema 版本；升级时必须写迁移，且不得清空已有数据。
     /// v2：流式性能、请求形状及首输出分阶段耗时均为可选列，按需补齐后旧记录保持 NULL。
@@ -22,8 +30,14 @@ final class UsageStore: @unchecked Sendable {
     /// 打开失败后的重试冷却；避免热路径上反复尝试并刷日志。
     private static let openRetryCooldown: TimeInterval = 5
 
-    private let url: URL
+    /// 本地数据库位置；远程模式为 nil。
+    private let url: URL?
+    /// 非 nil 即远程模式：不碰数据库，入口全部转发（见 `CoreUsageRemote.swift`）。
+    let remote: RemoteRequest?
     private let notificationCenter: NotificationCenter
+    private let revisionLock = NSLock()
+    private var revision: UInt64 = 0
+    var usageRevision: UInt64 { revisionLock.withLock { revision } }
     /// 小时分桶使用的日历（含时区）；默认 `.current`。
     private let calendar: Calendar
     private let queue = DispatchQueue(label: "com.ezswitch.usage-store", qos: .utility)
@@ -33,13 +47,35 @@ final class UsageStore: @unchecked Sendable {
     private var openError: Error?
     private var lastOpenAttempt: Date?
     private var writeError: Error?
+    /// 远程模式下 `record` 被调用的提示只记一次（写入应由核心完成）。
+    private var loggedRemoteRecord = false
 
     init(url: URL, notificationCenter: NotificationCenter = .default,
          calendar: Calendar = .current) {
         self.url = url
+        self.remote = nil
         self.notificationCenter = notificationCenter
         self.calendar = calendar
     }
+
+    /// 远程模式：无数据库，查询与清空转发给核心。
+    convenience init(remote transport: CoreTransport, notificationCenter: NotificationCenter = .default,
+                     calendar: Calendar = .current) {
+        self.init(remoteRequest: { path, method, body in
+            try await transport.request(path, method: method, body: body)
+        }, notificationCenter: notificationCenter, calendar: calendar)
+    }
+
+    /// 远程模式的通用入口；测试用环回闭包替代真实传输。
+    init(remoteRequest: @escaping RemoteRequest, notificationCenter: NotificationCenter = .default,
+         calendar: Calendar = .current) {
+        self.url = nil
+        self.remote = remoteRequest
+        self.notificationCenter = notificationCenter
+        self.calendar = calendar
+    }
+
+    var isRemote: Bool { remote != nil }
 
     deinit {
         // 捕获 self 的异步任务都持有强引用，deinit 时不会仍有任务在用连接。
@@ -58,6 +94,15 @@ final class UsageStore: @unchecked Sendable {
     /// 恢复策略：任意一次成功写入即清除 `writeError`（瞬时错误如 BUSY/FULL 解除后自动恢复）。
     /// 仅在真正写入成功后发出失效通知；打开/写入失败不通知（避免误导观察者认为有新数据）。
     func record(_ record: UsageRecord) {
+        if remote != nil {
+            // 远程模式没有数据库：写入归核心，这里只提示一次接线错误，不丢进程。
+            queue.async { [self] in
+                guard !loggedRemoteRecord else { return }
+                loggedRemoteRecord = true
+                Log.shared.log("usage: record ignored in remote mode; the core owns usage writes")
+            }
+            return
+        }
         queue.async { [self] in
             let db: OpaquePointer
             do {
@@ -85,7 +130,7 @@ final class UsageStore: @unchecked Sendable {
         var output = 0.0
     }
 
-    struct MinuteTotals: Sendable {
+    struct MinuteTotals: Equatable, Sendable {
         var input = 0
         var output = 0.0
         // 仅回填滚动窗口覆盖的秒，不将整分钟数据平摊成秒级读数。
@@ -95,6 +140,16 @@ final class UsageStore: @unchecked Sendable {
     /// 先排入与 record 相同的串行队列，再启用实时计数。包括尚未结束的当前分钟，
     /// 使重启前在该分钟内已结束的请求也能在下一次刷新时显示。
     func loadRecentMinutes(endingAt now: Date, completion: @escaping @Sendable (Result<[Int: MinuteTotals], Error>) -> Void) {
+        if remote != nil {
+            Task { [self] in
+                do {
+                    completion(.success(try await remoteRecentMinutes(endingAt: now)))
+                } catch {
+                    completion(.failure(error))
+                }
+            }
+            return
+        }
         queue.async { [self] in
             completion(Result { try recentMinutes(requireDB(force: true), endingAt: now) })
         }
@@ -176,10 +231,27 @@ final class UsageStore: @unchecked Sendable {
     /// `includeHourly` 为 true 时额外按本地日历小时分桶（`hours`）；默认 false，不执行小时查询。
     func snapshot(from: Date, to: Date, grouping: UsageGrouping,
                   includeHourly: Bool = false) async throws -> UsageSnapshot {
-        try await onQueue { [self] in
+        if remote != nil {
+            return try await remoteSnapshot(from: from, to: to, grouping: grouping, includeHourly: includeHourly)
+        }
+        return try await onQueue { [self] in
             let db = try requireDB(force: true)
             try throwPendingWriteError()
             return try snapshot(db, from: from, to: to, grouping: grouping, includeHourly: includeHourly)
+        }
+    }
+
+    /// 仅统计 `[from, to)` 的总量（与 `snapshot(...).totals` 同口径），不做按天/分组/小时查询。
+    /// 菜单「今日用量」只需要总量，用它避免每次刷新跑完整聚合。
+    func totals(from: Date, to: Date) async throws -> UsageTotals {
+        if remote != nil {
+            return try await remoteTotals(from: from, to: to)
+        }
+        return try await onQueue { [self] in
+            let db = try requireDB(force: true)
+            try throwPendingWriteError()
+            guard from < to else { return UsageTotals() }
+            return try totals(db, lo: from.timeIntervalSince1970, hi: to.timeIntervalSince1970)
         }
     }
 
@@ -187,7 +259,10 @@ final class UsageStore: @unchecked Sendable {
     /// 独立于 `snapshot`：菜单/用量视图不触发性能查询，性能视图也不连带聚合 token。
     /// 采样与分位数在 store 的 utility 队列上完成，不阻塞主线程。
     func performanceSnapshot(from: Date, to: Date, grouping: UsageGrouping) async throws -> PerformanceSnapshot {
-        try await onQueue { [self] in
+        if remote != nil {
+            return try await remotePerformanceSnapshot(from: from, to: to, grouping: grouping)
+        }
+        return try await onQueue { [self] in
             let db = try requireDB(force: true)
             try throwPendingWriteError()
             return try performanceSnapshot(db, from: from, to: to, grouping: grouping)
@@ -196,7 +271,10 @@ final class UsageStore: @unchecked Sendable {
 
     /// 导出 `[from, to)` 内的原始记录为 CSV（RFC 4180，CRLF）。
     func exportCSV(from: Date, to: Date) async throws -> String {
-        try await onQueue { [self] in
+        if remote != nil {
+            return try await remoteExportCSV(from: from, to: to)
+        }
+        return try await onQueue { [self] in
             let db = try requireDB(force: true)
             try throwPendingWriteError()
             return try exportCSV(db, from: from, to: to)
@@ -204,7 +282,13 @@ final class UsageStore: @unchecked Sendable {
     }
 
     /// 删除全部记录（保留 schema 与文件）；成功即视为一次成功写入，清除 `writeError`。
+    /// 远程模式：核心清除成功后，本地同样发布失效通知，让菜单摘要立即刷新（核心的 SSE 随后只会再合并一次）。
     func clear() async throws {
+        if remote != nil {
+            try await remoteClear()
+            postDidChange()
+            return
+        }
         try await onQueue { [self] in
             let db = try requireDB(force: true)
             try execute(db, "DELETE FROM usage_records; DELETE FROM transfer_minutes;")
@@ -215,10 +299,21 @@ final class UsageStore: @unchecked Sendable {
 
     /// 等待队列上已排队的写入完成，并暴露已缓存的打开/写入错误。仅供测试。
     func flush() async throws {
+        if remote != nil {
+            try await remoteFlush()
+            return
+        }
         try await onQueue { [self] in
             if let openError { throw openError }
             try throwPendingWriteError()
         }
+    }
+
+    /// 远程模式的接入点：核心经 SSE 告知「用量已变更」后，由前端调用。
+    /// 发布与本地写入相同的 `didChangeNotification`（`object` 为本 store），
+    /// 「今日用量」等观察者无需区分本地或远程。不携带数据；任意线程可调；本地模式下也无害。
+    func notifyRemoteChange() {
+        postDidChange()
     }
 
     // MARK: - 队列桥接
@@ -241,6 +336,7 @@ final class UsageStore: @unchecked Sendable {
 
     /// 在 `queue` 上发出失效信号（NotificationCenter 线程安全）。通知不携带任何数据。
     private func postDidChange() {
+        revisionLock.withLock { revision &+= 1 }
         notificationCenter.post(name: Self.didChangeNotification, object: self)
     }
 
@@ -276,6 +372,9 @@ final class UsageStore: @unchecked Sendable {
     }
 
     private func openDatabase() throws {
+        guard let url else {
+            throw UsageStoreError.openFailed(code: 0, message: "remote usage store has no local database")
+        }
         let directory = url.deletingLastPathComponent()
         if !FileManager.default.fileExists(atPath: directory.path) {
             do {
@@ -376,6 +475,7 @@ final class UsageStore: @unchecked Sendable {
 
     /// db 及 WAL/SHM 文件设为仅属主可读写（尽力而为）。
     private func applyPrivatePermissions() {
+        guard let url else { return }
         for path in [url.path, url.path + "-wal", url.path + "-shm"]
         where FileManager.default.fileExists(atPath: path) {
             _ = chmod(path, 0o600)
@@ -1225,9 +1325,13 @@ enum UsageStoreError: Error, LocalizedError, Equatable {
     case futureSchema(found: Int32, supported: Int32)
     /// SQLite 执行错误。
     case sqlite(message: String, code: Int32)
+    /// 远程模式：核心返回了无法归类的错误或无法解析的响应。
+    case remote(message: String)
 
     var errorDescription: String? {
         switch self {
+        case .remote(let message):
+            return "用量服务错误：\(message)"
         case .openFailed(_, let message):
             return "无法打开用量数据库：\(message)"
         case .futureSchema(let found, let supported):

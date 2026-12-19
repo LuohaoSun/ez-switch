@@ -2,6 +2,8 @@ import SwiftUI
 import AppKit
 
 /// 扩展页统一卡片：标题折叠按钮与启用开关分开，避免点击开关触发折叠。
+///
+/// 图标底座随启用状态变化：启用为钴蓝，停用为中性灰。
 struct ExtensionCard<Content: View>: View {
     let title: String
     let systemImage: String
@@ -9,7 +11,7 @@ struct ExtensionCard<Content: View>: View {
     @Binding var isEnabled: Bool
     private let content: Content
 
-    @StateObject private var state: ExtensionCardState
+    @StateObject private var state = ExtensionCardState()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(title: String, systemImage: String, summary: String,
@@ -19,14 +21,13 @@ struct ExtensionCard<Content: View>: View {
         self.summary = summary
         self._isEnabled = isEnabled
         self.content = content()
-        self._state = StateObject(wrappedValue: ExtensionCardState(expanded: isEnabled.wrappedValue))
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             header
             if state.expanded {
-                Divider()
+                PaneDivider()
                 content
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(.horizontal, AppDesign.Space.card)
@@ -34,32 +35,30 @@ struct ExtensionCard<Content: View>: View {
             }
         }
         .ezsCardSurface(cornerRadius: AppDesign.Radius.card)
-        .tint(AppDesign.brand)
-        .onChange(of: isEnabled) { enabled in
-            withAnimation(expandAnimation) { state.expanded = enabled }
-        }
+        .tint(PanePalette.cobalt)
     }
 
     private var header: some View {
         HStack(alignment: .center, spacing: 12) {
             Button(action: toggleExpanded) {
-                HStack(alignment: .center, spacing: 10) {
+                HStack(alignment: .center, spacing: 12) {
                     Image(systemName: "chevron.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.secondary)
+                        .font(.system(size: 10, weight: .semibold))
+                        .foregroundStyle(.tertiary)
                         .rotationEffect(.degrees(state.expanded ? 90 : 0))
+                        .frame(width: 10)
                         .accessibilityHidden(true)
-                    Image(systemName: systemImage)
-                        .font(.system(size: 16, weight: .medium))
-                        .foregroundStyle(AppDesign.brand)
-                        .frame(width: 22)
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
+                    PaneSymbolTile(
+                        systemName: systemImage,
+                        tint: isEnabled ? PanePalette.cobalt : Color.secondary,
+                        size: 34
+                    )
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(title).font(.headline)
                         Text(summary)
                             .font(.caption)
                             .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                            .lineLimit(state.expanded ? nil : 1).help(summary)
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -70,7 +69,11 @@ struct ExtensionCard<Content: View>: View {
             .accessibilityLabel(title)
             .accessibilityValue(state.expanded ? "已展开" : "已收起")
 
-            Toggle("", isOn: enableBinding)
+            // 仅由用户手动启用时展开，以便查看设置或写入错误。初始同步不改变折叠状态。
+            Toggle("", isOn: Binding(get: { isEnabled }, set: { enabled in
+                withAnimation(expandAnimation) { state.expanded = enabled }
+                isEnabled = enabled
+            }))
                 .toggleStyle(.switch)
                 .labelsHidden()
                 .help(isEnabled ? "停用" : "启用")
@@ -79,17 +82,6 @@ struct ExtensionCard<Content: View>: View {
         .padding(.horizontal, AppDesign.Space.card)
         .padding(.vertical, 14)
         .animation(expandAnimation, value: state.expanded)
-    }
-
-    /// 启用时先展开，即使写入被拒也能看到错误与设置；停用仍按正常路径收起。
-    private var enableBinding: Binding<Bool> {
-        Binding(
-            get: { isEnabled },
-            set: { newValue in
-                if newValue { withAnimation(expandAnimation) { state.expanded = true } }
-                isEnabled = newValue
-            }
-        )
     }
 
     private var expandAnimation: Animation? {
@@ -102,6 +94,5 @@ struct ExtensionCard<Content: View>: View {
 }
 
 final class ExtensionCardState: ObservableObject {
-    @Published var expanded: Bool
-    init(expanded: Bool) { self.expanded = expanded }
+    @Published var expanded = false
 }

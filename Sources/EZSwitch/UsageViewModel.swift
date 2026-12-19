@@ -298,10 +298,10 @@ enum PerformanceSortKey: String, CaseIterable, Identifiable {
         case .name: return "名称"
         case .failureRate: return "失败率"
         case .requests: return "请求"
-        case .ttftMean: return "平均TTFT"
+        case .ttftMean: return "平均 TTFT"
         case .networkShare: return "建连+上传"
-        case .tpsIncludingTTFT: return "平均TPS(含TTFT)"
-        case .tpsExcludingTTFT: return "平均TPS(不含TTFT)"
+        case .tpsIncludingTTFT: return "平均 TPS(含TTFT)"
+        case .tpsExcludingTTFT: return "平均 TPS"
         }
     }
 
@@ -390,6 +390,7 @@ enum PerformanceSort {
 /// 用量表（使用明细）的排序列。nil 表示未排序——保持后端默认顺序（总 Token 降序）。
 enum UsageSortKey: String, CaseIterable, Identifiable {
     case name
+    case total
     case input
     case output
     case cached
@@ -400,6 +401,7 @@ enum UsageSortKey: String, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .name: return "名称"
+        case .total: return "总 Token"
         case .input: return "输入"
         case .output: return "输出"
         case .cached: return "缓存"
@@ -411,7 +413,7 @@ enum UsageSortKey: String, CaseIterable, Identifiable {
     var defaultAscending: Bool {
         switch self {
         case .name: return true
-        case .input, .output, .cached, .cacheRate: return false
+        case .total, .input, .output, .cached, .cacheRate: return false
         }
     }
 }
@@ -424,6 +426,8 @@ enum UsageSort {
         switch key {
         case .name:
             return nil
+        case .total:
+            return totals.inputAttempts > 0 || totals.outputAttempts > 0 ? Double(totals.total) : nil
         case .input:
             return totals.inputAttempts > 0 ? Double(totals.input) : nil
         case .output:
@@ -512,15 +516,24 @@ final class UsageViewModel: ObservableObject {
     /// 数字输入缓冲；仅合法正整数提交到 `customLastNDays`，非法输入不改变区间。
     @Published var customLastNDaysInput: String = "7"
     @Published var section: UsageSection = .usage
-    @Published var grouping: UsageGrouping = .route
+    @Published var grouping: UsageGrouping = .route {
+        didSet { if oldValue != grouping { clearUsageGroupSelection() } }
+    }
 
     /// 性能视图独立分组（默认按模型 = 供应商 + 模型），与用量表的分组互不影响。
     @Published var performanceGrouping: UsageGrouping = .model {
-        didSet { if oldValue != performanceGrouping { expandedTimingGroups.removeAll() } }
+        didSet { if oldValue != performanceGrouping { clearPerformanceGroupSelection() } }
     }
-    @Published var expandedTimingGroups: Set<String> = []
     @Published var performanceSortKey: PerformanceSortKey = .ttftMean
     @Published var performanceSortAscending: Bool = true
+
+    /// 明细行点选只收敛上方总览；图表仍保留整个区间作为时间趋势上下文。
+    @Published private(set) var selectedUsageGroupID: String?
+    var selectedUsageGroupTitle: String? { snapshot.groups.first { $0.id == selectedUsageGroupID }?.title }
+    @Published private(set) var selectedPerformanceGroupID: String?
+    var selectedPerformanceGroupTitle: String? {
+        performanceSnapshot.groups.first { $0.id == selectedPerformanceGroupID }?.title
+    }
 
     /// 用量表排序：nil 表示未排序，保持后端默认顺序（总 Token 降序）。
     /// 排序只影响本地派生行序，不进入 `reloadKey`，因此不会触发重新查询。
@@ -565,6 +578,43 @@ final class UsageViewModel: ObservableObject {
         self.section = section
         currentSelectionContext = selectionContext
         currentPerformanceSelectionContext = performanceSelectionContext
+    }
+
+    func toggleUsageGroupSelection(_ row: UsageGroupRow) {
+        guard selectedUsageGroupID != row.id else {
+            clearUsageGroupSelection()
+            return
+        }
+        selectedUsageGroupID = row.id
+    }
+
+    func clearUsageGroupSelection() {
+        selectedUsageGroupID = nil
+    }
+
+    func togglePerformanceGroupSelection(_ row: PerformanceGroupRow) {
+        guard selectedPerformanceGroupID != row.id else {
+            clearPerformanceGroupSelection()
+            return
+        }
+        selectedPerformanceGroupID = row.id
+    }
+
+    func clearPerformanceGroupSelection() {
+        selectedPerformanceGroupID = nil
+    }
+
+    var shownSelectedGroupTitle: String? {
+        section == .performance ? selectedPerformanceGroupTitle : selectedUsageGroupTitle
+    }
+
+    var shownSelectedGroupGrouping: UsageGrouping {
+        section == .performance ? performanceGrouping : grouping
+    }
+
+    func clearShownGroupSelection() {
+        if section == .performance { clearPerformanceGroupSelection() }
+        else { clearUsageGroupSelection() }
     }
 
     /// `.task(id:)` 键：区间/分组/视图变化即重启刷新；近 N 天只在自定义预设下计入。
@@ -622,7 +672,76 @@ final class UsageViewModel: ObservableObject {
     var usesHourlyBuckets: Bool { preset == .today }
 
     /// 图表序列：今天按小时，其余区间按天。用量 Token 图与性能请求数图共用。
-    var chartPoints: [UsageDay] { chartUnit == .hour ? snapshot.hours : snapshot.days }
+    private var allPoints: [UsageDay] { usesHourlyBuckets ? snapshot.hours : snapshot.days }
+
+    struct TrendKey: Equatable {
+        let context: String
+        let id: String
+        let points: [UsageDay]
+    }
+
+    var trendKey: TrendKey? {
+        guard let id = section == .performance ? selectedPerformanceGroupID : selectedUsageGroupID else { return nil }
+        return TrendKey(context: reloadKey, id: id, points: allPoints)
+    }
+
+    @Published private var trend: (key: TrendKey, points: [UsageDay])?
+    @Published private(set) var trendError = false
+    var chartPoints: [UsageDay] {
+        guard let key = trendKey else { return allPoints }
+        return trend?.key == key ? trend?.points ?? [] : []
+    }
+
+    // 复用未变化的时间桶。轮询新增请求时只查询有变化的小时或日期。
+    func refreshTrend(store: UsageStore) async {
+        trendError = false
+        guard let key = trendKey else { trend = nil; return }
+        let dimension = shownSelectedGroupGrouping
+        // 性能与用量快照对模型行的 ID 编码不同。按原始供应商和模型匹配，兼容已运行的旧核心。
+        let selectedModel: PerformanceGroupRow?
+        if section == .performance, dimension == .model {
+            guard let row = performanceSnapshot.groups.first(where: { $0.id == key.id }) else { return }
+            selectedModel = row
+        } else {
+            selectedModel = nil
+        }
+        let unit = chartUnit
+        var cached: [Date: (UsageDay, UsageDay)] = [:]
+        if let trend, trend.key.context == key.context, trend.key.id == key.id {
+            for pair in zip(trend.key.points, trend.points) { cached[pair.0.date] = pair }
+        }
+        var result: [UsageDay] = []
+        do {
+            for point in key.points {
+                try Task.checkCancellation()
+                if let old = cached[point.date], old.0 == point {
+                    result.append(old.1)
+                    continue
+                }
+                var value = UsageDay(date: point.date, input: 0, output: 0)
+                if (section == .performance ? point.requests > 0 : point.input > 0 || point.output > 0),
+                   let bucket = UsageChartSelection.bucket(for: point, unit: unit) {
+                    let data = try await store.snapshot(from: bucket.range.from, to: bucket.range.to,
+                                                        grouping: dimension, includeHourly: false)
+                    let match = data.groups.first { group in
+                        if let selectedModel {
+                            return group.title == selectedModel.title && group.subtitle == selectedModel.subtitle
+                        }
+                        return group.id == key.id
+                    }
+                    if let totals = match?.totals {
+                        value = UsageDay(date: point.date, input: totals.input, output: totals.output,
+                                         requests: totals.requests)
+                    }
+                }
+                result.append(value)
+            }
+            guard !Task.isCancelled, trendKey == key else { return }
+            trend = (key, result)
+        } catch {
+            if !Task.isCancelled, trendKey == key { trendError = true }
+        }
+    }
 
     /// 图表 X 轴刻度：只标当前区间内的自然日 / 小时。
     var chartDates: [Date] { UsageAxisTicks.days(from: range.from, to: range.to) }
@@ -634,7 +753,10 @@ final class UsageViewModel: ObservableObject {
         selection.bucket == nil ? snapshot : selection.snapshot
     }
 
-    var scopedTotals: UsageTotals { scopedSnapshot?.totals ?? UsageTotals() }
+    var scopedTotals: UsageTotals {
+        guard let selectedUsageGroupID else { return scopedSnapshot?.totals ?? UsageTotals() }
+        return scopedSnapshot?.groups.first(where: { $0.id == selectedUsageGroupID })?.totals ?? UsageTotals()
+    }
 
     /// 缓存命中率；nil = 未知（上游没上报缓存，或上报缓存的尝试没有输入）。
     var cacheHitRate: Double? { UsageCacheRate.value(for: scopedTotals) }
@@ -790,7 +912,11 @@ final class UsageViewModel: ObservableObject {
         performanceSelection.bucket == nil ? performanceSnapshot : (performanceSelection.snapshot ?? performanceSnapshot)
     }
 
-    var scopedPerformanceSummary: PerformanceSummary { scopedPerformanceSnapshot.summary }
+    var scopedPerformanceSummary: PerformanceSummary {
+        guard let selectedPerformanceGroupID else { return scopedPerformanceSnapshot.summary }
+        return scopedPerformanceSnapshot.groups.first(where: { $0.id == selectedPerformanceGroupID })?.summary
+            ?? PerformanceSummary()
+    }
 
     /// 顶部状态 chip 的 section 分派：用量页看 `selection`，性能页看 `performanceSelection`。
     var shownPendingBucket: UsageChartSelection? {
@@ -1011,8 +1137,11 @@ final class UsageViewModel: ObservableObject {
         !hasLoadedPerformance && (performancePhase == .idle || performancePhase == .loading)
     }
 
-    /// 仅在页面可见时运行（`.task` 在视图消失时自动取消）。5 秒轮询 + 工具栏手动刷新。
+    /// 只在可见时检查版本。变化在 5 秒内合并，跨日和失败照常刷新，空闲每分钟校准一次。
     func runRefreshLoop(store: UsageStore) async {
+        var revision = store.usageRevision
+        var day = Calendar.current.startOfDay(for: Date())
+        var lastRefresh = ContinuousClock.now
         await refresh(store: store)
         while !Task.isCancelled {
             do {
@@ -1021,6 +1150,13 @@ final class UsageViewModel: ObservableObject {
                 return
             }
             if Task.isCancelled { return }
+            let current = store.usageRevision
+            let today = Calendar.current.startOfDay(for: Date())
+            guard current != revision || today != day || lastError != nil || performanceLastError != nil
+                    || lastRefresh.duration(to: .now) >= .seconds(60) else { continue }
+            revision = current
+            day = today
+            lastRefresh = .now
             await refresh(store: store)
         }
     }
@@ -1029,7 +1165,7 @@ final class UsageViewModel: ObservableObject {
     /// 仅在性能视图可见时才查询性能快照，避免无关查询。
     func refresh(store: UsageStore) async {
         await refreshUsage(store: store)
-        if section == .performance {
+        if !Task.isCancelled, section == .performance {
             await refreshPerformance { [store] from, to, grouping in
                 try await store.performanceSnapshot(from: from, to: to, grouping: grouping)
             }
@@ -1048,6 +1184,7 @@ final class UsageViewModel: ObservableObject {
         let context = selectionContext
         if context != currentSelectionContext {
             currentSelectionContext = context
+            clearUsageGroupSelection()
             clearSelection()
         } else if let bucket = selection.activeBucket, !isBucketInCurrentRange(bucket) {
             clearSelection()
@@ -1060,6 +1197,7 @@ final class UsageViewModel: ObservableObject {
                                                  grouping: grouping, includeHourly: includeHourly)
             guard !Task.isCancelled, currentRequest == token, requestedKey == reloadKey else { return }
             snapshot = fresh
+            if selectedUsageGroupID != nil, selectedUsageGroupTitle == nil { clearUsageGroupSelection() }
             lastError = nil
             hasLoadedSnapshot = true
             phase = .loaded
@@ -1095,6 +1233,7 @@ final class UsageViewModel: ObservableObject {
         let context = performanceSelectionContext
         if context != currentPerformanceSelectionContext {
             currentPerformanceSelectionContext = context
+            clearPerformanceGroupSelection()
             clearPerformanceSelection()
         } else if let bucket = performanceSelection.activeBucket, !isBucketInCurrentRange(bucket) {
             clearPerformanceSelection()
@@ -1104,6 +1243,7 @@ final class UsageViewModel: ObservableObject {
             let fresh = try await load(current.from, current.to, grouping)
             guard !Task.isCancelled, currentPerformanceRequest == token, requestedKey == reloadKey else { return }
             performanceSnapshot = fresh
+            if selectedPerformanceGroupID != nil, selectedPerformanceGroupTitle == nil { clearPerformanceGroupSelection() }
             performanceLastError = nil
             hasLoadedPerformance = true
             performancePhase = .loaded

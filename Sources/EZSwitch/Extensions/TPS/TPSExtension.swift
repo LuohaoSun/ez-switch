@@ -3,6 +3,7 @@ import Combine
 import SwiftUI
 
 extension ExtensionSettings {
+    /// 旧版把显示开关存在共享配置里。现仅用于首次启动时迁移到每账户偏好，核心采样不再看它。
     var tpsEnabled: Bool {
         get { extensionValue(for: "tps")?.objectValue?["enabled"] == .bool(true) }
         set {
@@ -11,6 +12,53 @@ extension ExtensionSettings {
             fields["enabled"] = .bool(newValue)
             setExtensionValue(.object(fields), for: "tps")
         }
+    }
+}
+
+/// 菜单栏 Token 监控「是否显示」：每个 macOS 账户各自的 UserDefaults 偏好，不进共享配置。
+/// 它只控制前端界面；核心的采样始终开启。
+@MainActor
+final class TPSDisplayPreference: ObservableObject {
+    static let shared = TPSDisplayPreference()
+    static let defaultsKey = "EZSwitch.tps.menuBarVisible"
+
+    @Published private(set) var isShown: Bool
+    private let defaults: UserDefaults
+    private var external: AnyCancellable?
+    private var initialConfig: AnyCancellable?
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        isShown = defaults.bool(forKey: Self.defaultsKey)
+        // 同账户下其他进程或 `defaults write` 的修改也同步到界面。
+        external = NotificationCenter.default
+            .publisher(for: UserDefaults.didChangeNotification, object: defaults)
+            .sink { [weak self] _ in self?.reload() }
+    }
+
+    func setShown(_ shown: Bool) {
+        defaults.set(shown, forKey: Self.defaultsKey)
+        reload()
+    }
+
+    /// 镜像先安装有效快照，再发布连接状态。只取首次就绪，已就绪时同步读取。
+    func migrateLegacyWhenReady(in store: ConfigStore) {
+        guard initialConfig == nil, defaults.object(forKey: Self.defaultsKey) == nil else { return }
+        initialConfig = store.$isCoreConnected.first(where: { $0 }).sink { [weak self, weak store] _ in
+            guard let store else { return }
+            self?.migrateLegacy(store.config.extensions.tpsEnabled)
+        }
+    }
+
+    /// 快照到达前用户可能已操作过开关，因此写入前再次检查（含显式关闭）。
+    func migrateLegacy(_ legacyEnabled: Bool) {
+        guard legacyEnabled, defaults.object(forKey: Self.defaultsKey) == nil else { return }
+        setShown(true)
+    }
+
+    private func reload() {
+        let value = defaults.bool(forKey: Self.defaultsKey)
+        if isShown != value { isShown = value }
     }
 }
 
@@ -31,159 +79,162 @@ enum TPSFormat {
     }
 }
 
+/// 前端读到的吞吐镜像：来自核心快照，本身不采样。界面只在值变化时刷新。
 @MainActor
-final class TPSMonitor: ObservableObject {
-    let meter: ActivityThroughput
+final class TPSMirror: ObservableObject {
     @Published private(set) var samples: [ActivityThroughput.Sample] = []
     @Published private(set) var rolling: UsageStore.SecondTotals?
     @Published private(set) var concurrent = 0
     @Published private(set) var historyError = false
-    private var restoring = false
+    /// 已收到带吞吐数据的核心帧。
+    @Published private(set) var isConnected = false
+    /// 任一读数变化后发出，用于刷新菜单栏标签。
+    let changes = PassthroughSubject<Void, Never>()
 
-    init(meter: ActivityThroughput = ActivityThroughput()) { self.meter = meter }
+    private var observer: AnyCancellable?
 
-    func updateConcurrency(from activity: ActivityStore = .shared) {
-        let value = activity.activeCount
-        if concurrent != value { concurrent = value }
+    init(source: CoreLiveMirror = .shared) {
+        apply(source.throughput)
+        observer = NotificationCenter.default
+            .publisher(for: CoreLive.mirrorDidChangeNotification, object: source)
+            .sink { [weak self] _ in self?.apply(source.throughput) }
     }
 
-    func restore(from store: UsageStore, now: Date = Date(), ready: @escaping @MainActor () -> Void) {
-        guard !restoring, samples.isEmpty else { return }
-        restoring = true
-        store.loadRecentMinutes(endingAt: now) { [weak self] result in
-            Task { @MainActor in
-                guard let self else { return }
-                switch result {
-                case .success(let history): self.meter.seed(history)
-                case .failure: self.historyError = true
-                }
-                self.restoring = false
-                self.tick(at: now)
-                ready()
-            }
+    func apply(_ live: CoreLiveThroughput?) {
+        let connected = live != nil
+        let concurrent = live?.concurrent ?? 0
+        let historyError = live?.historyError ?? false
+        let rolling = live?.rolling.map { UsageStore.SecondTotals(input: $0.input, output: $0.output) }
+        let samples = live?.samples.map {
+            ActivityThroughput.Sample(minute: $0.minute, input: $0.input, output: $0.output)
+        } ?? []
+        var changed = false
+        if isConnected != connected { isConnected = connected; changed = true }
+        if self.concurrent != concurrent { self.concurrent = concurrent; changed = true }
+        if self.historyError != historyError { self.historyError = historyError; changed = true }
+        if self.rolling != rolling { self.rolling = rolling; changed = true }
+        if self.samples != samples { self.samples = samples; changed = true }
+        if changed { changes.send() }
+    }
+}
+
+/// 菜单栏图标的固定版式。图形固定在左、数字右对齐在固定列内：读数位数变化时
+/// 图形与数字右缘都不移动，字号也固定，只有超出列宽的极端读数（如 99.9M）才逐级缩小。
+/// 独立于 `@MainActor` 的 `TPSExtension`，绘制回调可直接取用。
+private enum TPSIndicatorLayout {
+    static let size = NSSize(width: 42, height: 22)
+    static let inset: CGFloat = 1
+    static let glyphWidth: CGFloat = 11.5
+    static let fontSizes: [CGFloat] = [9, 8.5, 8]
+    /// 两行数字的垂直中线：上行对齐箭头组，下行对齐令牌图形。
+    static let rowCenters: [CGFloat] = [16.5, 5.5]
+
+    static func font(size: CGFloat) -> NSFont {
+        NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
+    }
+
+    static func rows(concurrent: Int, output: String) -> [String] {
+        [concurrent > 999 ? "999+" : String(max(concurrent, 0)), output]
+    }
+
+    static func fontSize(for rows: [String]) -> CGFloat {
+        let column = size.width - inset * 2 - glyphWidth
+        for candidate in fontSizes {
+            let attrs: [NSAttributedString.Key: Any] = [.font: font(size: candidate)]
+            let width = rows.map { ($0 as NSString).size(withAttributes: attrs).width }.max() ?? 0
+            if width <= column { return candidate }
         }
-    }
-
-    func tick(at now: Date) {
-        guard !restoring else { return }
-        let value = meter.rolling(endingAt: Int(now.timeIntervalSince1970))
-        if rolling != value { rolling = value }
-        refresh(at: ActivityThroughput.minute(at: now))
-    }
-
-    func refresh(at minute: Int) {
-        guard !restoring, samples.last?.minute != minute - 1 else { return }
-        samples = meter.snapshot(at: minute)
+        return fontSizes[fontSizes.count - 1]
     }
 }
 
 @MainActor
 final class TPSExtension: NSObject, NSPopoverDelegate {
     static let shared = TPSExtension()
-    static let pane = ExtensionPaneEntry(id: "tps") { store, _ in AnyView(TPSPane(store: store)) }
+    static let pane = ExtensionPaneEntry(id: "tps") { _, _ in AnyView(TPSPane(preference: .shared)) }
 
-    private var settings: AnyCancellable?
-    private var activityChanges: AnyCancellable?
+    private var visibility: AnyCancellable?
+    private var mirrorChanges: AnyCancellable?
     private var item: NSStatusItem?
-    private var monitor: TPSMonitor?
+    private var mirror: TPSMirror?
     private var usage: MenuUsageSummary?
-    private var timer: Timer?
     private let popover = NSPopover()
     private var closedAt: TimeInterval = 0
 
+    /// 前端入口：只按当前账户的显示偏好创建/移除菜单栏项，读核心镜像，不做任何采样。
     func start(in store: ConfigStore) {
-        settings = store.$config.map { $0.extensions.tpsEnabled }.removeDuplicates().sink { [weak self, weak store] in
+        let preference = TPSDisplayPreference.shared
+        preference.migrateLegacyWhenReady(in: store)
+        visibility = preference.$isShown.removeDuplicates().sink { [weak self, weak store] in
             guard let store else { return }
-            self?.setEnabled($0, store: store.usageStore)
+            self?.setShown($0, usage: store.usageStore)
         }
     }
 
-    private func setEnabled(_ enabled: Bool, store: UsageStore) {
-        guard enabled != (item != nil) else { return }
-        guard enabled else {
-            activityChanges = nil
-            timer?.invalidate()
-            timer = nil
+    private func setShown(_ shown: Bool, usage store: UsageStore) {
+        guard shown != (item != nil) else { return }
+        guard shown else {
+            mirrorChanges = nil
             popover.close()
             popover.contentViewController = nil
             if let item { NSStatusBar.system.removeStatusItem(item) }
             item = nil
-            ActivityThroughput.current = nil
-            monitor = nil
+            mirror = nil
             usage = nil
             return
         }
-        let monitor = TPSMonitor()
-        self.monitor = monitor
+        let mirror = TPSMirror()
+        self.mirror = mirror
         usage = MenuUsageSummary(store: store)
         usage?.invalidate()
-        monitor.restore(from: store) { [weak self] in self?.update() }
-        ActivityThroughput.current = monitor.meter
-        let item = NSStatusBar.system.statusItem(withLength: Self.indicatorSize.width + 1)
+        // 让 AppKit 按固定尺寸的模板图和系统留白计算按钮宽度。
+        let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
         self.item = item
         item.autosaveName = "EZSwitch.Throughput"
+        // 此处只处理首次注册和用户主动打开开关。读数变化和重连不修改可见性。
+        item.isVisible = shown
         if let button = item.button {
             button.target = self
             button.action = #selector(toggle(_:))
             button.sendAction(on: .leftMouseDown)
-            // 直接在按钮内布局，避免系统为 imageOnly 模式追加左右留白。
-            let label = TPSLabel(frame: button.bounds)
-            label.autoresizingMask = [.width, .height]
-            button.addSubview(label)
+        } else {
+            NSLog("EZ Switch: Token 监控菜单项创建时没有可用的状态栏按钮")
         }
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
-        activityChanges = NotificationCenter.default.publisher(for: ActivityStore.didChangeNotification, object: ActivityStore.shared)
-            .map { _ in ActivityStore.shared.activeCount }
-            .removeDuplicates()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] _ in self?.refreshLabel() }
-        update()
-    }
-
-    private func update() {
-        guard let monitor else { return }
-        let now = Date()
-        monitor.tick(at: now)
+        mirrorChanges = mirror.changes.sink { [weak self] in self?.refreshLabel() }
         refreshLabel()
-        timer?.invalidate()
-        let next = Date(timeIntervalSince1970: (floor(now.timeIntervalSince1970 / 2) + 1) * 2 + 0.1)
-        let timer = Timer(fire: next, interval: 0, repeats: false) { [weak self] _ in
-            Task { @MainActor in self?.update() }
-        }
-        self.timer = timer
-        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func refreshLabel() {
-        guard let monitor, let button = item?.button else { return }
-        monitor.updateConcurrency()
-        let output = monitor.rolling.map { TPSFormat.compact($0.output) } ?? "—"
-        let label = "当前并发 \(monitor.concurrent) 个请求\n最近 60 秒输出约 \(output) TPM"
+        guard let mirror, let button = item?.button else { return }
+        let output = mirror.rolling.map { TPSFormat.compact($0.output) } ?? "—"
+        Self.applyIndicator(concurrent: mirror.concurrent, output: output, to: button)
+    }
+
+    static func applyIndicator(concurrent: Int, output: String, to button: NSButton) {
+        let label = "进行中 \(concurrent) 个请求\n近 60 秒输出约 \(output) TPM"
         guard button.toolTip != label else { return }
-        let view = button.subviews.compactMap { $0 as? TPSLabel }.first
-        view?.image = Self.indicator(concurrent: monitor.concurrent, output: output)
+        button.imagePosition = .imageOnly
+        button.image = indicator(concurrent: concurrent, output: output)
         button.toolTip = label
         button.setAccessibilityLabel(label)
     }
 
-    private static let indicatorSize = NSSize(width: 39, height: 22)
+    /// 能放进数字列的最大字号。常见读数（≤ 5 个字符）恒为 9pt。
+    static func indicatorFontSize(concurrent: Int, output: String) -> CGFloat {
+        TPSIndicatorLayout.fontSize(for: TPSIndicatorLayout.rows(concurrent: concurrent, output: output))
+    }
 
     static func indicator(concurrent: Int, output: String) -> NSImage {
-        let image = NSImage(size: indicatorSize, flipped: false) { bounds in
-            let count = concurrent > 999 ? "999+" : String(concurrent)
-            let rows = [count as NSString, output as NSString]
-            var attrs: [NSAttributedString.Key: Any] = [.foregroundColor: NSColor.black]
-            var width = CGFloat.zero
-            for size in stride(from: CGFloat(10), through: 8, by: -0.5) {
-                attrs[.font] = NSFont.monospacedDigitSystemFont(ofSize: size, weight: .semibold)
-                width = rows.map { $0.size(withAttributes: attrs).width }.max() ?? 0
-                if width <= bounds.width - 13 { break }
-            }
-            // 双行作为一组居中，空闲时避免图形和单个 0 之间留下大片空白。
-            let left = floor((bounds.width - 13 - width) / 2)
-            let right = bounds.width - left
+        let rows = TPSIndicatorLayout.rows(concurrent: concurrent, output: output)
+        let fontSize = TPSIndicatorLayout.fontSize(for: rows)
+        let image = NSImage(size: TPSIndicatorLayout.size, flipped: false) { bounds in
+            let font = TPSIndicatorLayout.font(size: fontSize)
+            let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
+            let left = TPSIndicatorLayout.inset
+            let right = bounds.width - TPSIndicatorLayout.inset
             let ink = NSColor.black.withAlphaComponent(0.9)
             ink.setStroke()
             let arrows = NSBezierPath()
@@ -213,9 +264,13 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
             token.appendRect(NSRect(x: left + 4.3, y: 2.75, width: 1.4, height: 4.25))
             ink.setFill()
             token.fill()
-            for (i, text) in rows.enumerated() {
-                let x = right - text.size(withAttributes: attrs).width
-                text.draw(at: NSPoint(x: x, y: i == 0 ? 10 : -1), withAttributes: attrs)
+
+            // 按字体度量把数字的视觉中线落在固定位置，字号变化也不上下跳。
+            for (text, center) in zip(rows, TPSIndicatorLayout.rowCenters) {
+                let string = text as NSString
+                let x = right - string.size(withAttributes: attrs).width
+                let y = center - font.capHeight / 2 + font.descender
+                string.draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
             }
             return true
         }
@@ -226,10 +281,9 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     @objc private func toggle(_ button: NSStatusBarButton) {
         if popover.isShown { popover.performClose(nil); return }
         if let event = NSApp.currentEvent, event.type == .leftMouseDown, event.timestamp <= closedAt { return }
-        guard let monitor, let usage else { return }
-        update()
+        guard let mirror, let usage else { return }
         usage.invalidate()
-        let root = TPSPopover(monitor: monitor, usage: usage) { [weak self] section in
+        let root = TPSPopover(mirror: mirror, usage: usage) { [weak self] section in
             self?.popover.performClose(nil)
             AppWindowCoordinator.shared.showSettings(store: .shared, section: section)
         }
@@ -254,81 +308,159 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     }
 }
 
-private final class TPSLabel: NSImageView {
-    override func hitTest(_ point: NSPoint) -> NSView? { nil }
-}
-
 private struct TPSPane: View {
-    @ObservedObject var store: ConfigStore
+    @ObservedObject var preference: TPSDisplayPreference
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
-                      summary: "菜单栏显示并发请求数和输出 TPM，点击查看趋势、活动和今日用量。",
-                      isEnabled: Binding(get: { store.config.extensions.tpsEnabled }, set: { enabled in
-                          store.updateExtensions { $0.tpsEnabled = enabled }
-                      })) {
+                      summary: "菜单栏显示进行中请求数与输出 TPM，点击查看趋势、活动和今日用量。",
+                      isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
                 Image(nsImage: TPSExtension.indicator(concurrent: 3, output: "8.3k"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                if let node = store.config.extensions.extensionValue(for: "tps"), node.objectValue == nil {
-                    Text("Token 监控配置格式异常，请检查 extensions.tps。")
-                        .foregroundStyle(AppDesign.warning)
-                } else {
-                    Text("上行显示正在处理的请求数，下行显示最近 60 秒的输出量。\n输出 TPM 每 2 秒刷新，曲线按自然分钟汇总。")
+                Text("上行为进行中请求数，下行为近 60 秒输出 TPM。\n数字每 2 秒刷新，曲线按自然分钟汇总。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                }
             }
         }
     }
 }
 
+/// 菜单栏面板里的整行可点入口：悬停给一层淡底，不改变行高与内容位置。
+private struct TPSLinkRow<Content: View>: View {
+    let horizontalPadding: CGFloat
+    let verticalPadding: CGFloat
+    let content: Content
+
+    @StateObject private var hover = HoverState()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(horizontalPadding: CGFloat, verticalPadding: CGFloat, @ViewBuilder content: () -> Content) {
+        self.horizontalPadding = horizontalPadding
+        self.verticalPadding = verticalPadding
+        self.content = content()
+    }
+
+    var body: some View {
+        content
+            .padding(.horizontal, horizontalPadding)
+            .padding(.vertical, verticalPadding)
+            .background(hover.isHovered ? ActivityTheme.hover : Color.clear,
+                        in: RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
+            .contentShape(RoundedRectangle(cornerRadius: AppDesign.Radius.row, style: .continuous))
+            .onHover { hovering in
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
+            }
+    }
+}
+
+/// 弹窗里统一的单色图标：同一字号、同一方框、次色，不加底座。
+private struct TPSIcon: View {
+    let name: String
+
+    var body: some View {
+        Image(systemName: name)
+            .font(.system(size: 12, weight: .medium))
+            .symbolRenderingMode(.monochrome)
+            .foregroundStyle(.secondary)
+            .frame(width: 16, height: 16)
+            .accessibilityHidden(true)
+    }
+}
+
+/// 菜单栏 Token 监控面板：冷灰画布上两张卡片——吞吐曲线卡与入口卡，标题行在画布上。
+/// 入口卡把「活动」「今日用量」放在同一组：图标、标题、数值、箭头逐列对齐，行高相同。
 struct TPSPopover: View {
-    @ObservedObject var monitor: TPSMonitor
+    @ObservedObject var mirror: TPSMirror
     @ObservedObject var usage: MenuUsageSummary
     let openSection: (SettingsSection) -> Void
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 7) {
-                Image(systemName: "chart.xyaxis.line").foregroundStyle(AppDesign.brand)
-                Text("Token 监控").font(.headline)
-                Text(monitor.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
-                Spacer()
-                Button { openSection(.activity) } label: {
-                    HoverableTableRow(horizontalPadding: 8, verticalPadding: 6) {
-                        HStack(spacing: 6) {
-                            Image(systemName: "waveform.path.ecg").foregroundStyle(AppDesign.brand)
-                            Text("活动").fontWeight(.medium)
-                            Text("并发 \(monitor.concurrent)").monospacedDigit().foregroundStyle(.secondary)
-                            Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                        }.font(.callout)
-                    }
-                }
-                .buttonStyle(.plain).help("打开活动页面，查看请求时间线")
-                .accessibilityLabel("打开活动，当前并发 \(monitor.concurrent) 个请求")
+        VStack(spacing: 10) {
+            header
+            ActivityThroughputChart(samples: mirror.samples, rolling: mirror.rolling)
+                .padding(12)
+                .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
+            VStack(spacing: 0) {
+                activityRow
+                Divider().padding(.horizontal, 8)
+                usageRow
             }
-            .padding(.leading, 14).padding(.trailing, 6).padding(.vertical, 6)
-            Divider()
-            ActivityThroughputChart(samples: monitor.samples, rolling: monitor.rolling).padding(14)
-            Divider()
-            Button { openSection(.usage) } label: {
-                HoverableTableRow(horizontalPadding: 8, verticalPadding: 8) {
-                    HStack(spacing: 6) {
-                        Text("今日用量")
-                        Text(usage.isAvailable ? (usage.todayTokens.map { UsageFormat.compact($0) + " Tokens" } ?? "读取中…") : "暂不可用")
-                            .fontWeight(.semibold).monospacedDigit()
-                        Spacer()
-                        Text("缓存率 \(UsageFormat.cacheRateText(usage.cacheRate))").foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
-                    }.font(.callout)
-                }
-            }
-            .buttonStyle(.plain)
-            .help(usage.menuHelp).accessibilityLabel(usage.menuTitle)
-            .padding(6)
+            .padding(4)
+            .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
         }
+        .padding(12)
         .frame(width: 384)
-        .background(Color(nsColor: .windowBackgroundColor))
+        .background(ActivityTheme.canvas)
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            TPSIcon(name: "chart.xyaxis.line")
+            Text("Token 监控").font(.headline)
+            Text(mirror.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+        }
+        .lineLimit(1)
+        .padding(.horizontal, 2)
+    }
+
+    private var chevron: some View {
+        Image(systemName: "chevron.right")
+            .font(.system(size: 9, weight: .semibold))
+            .foregroundStyle(.tertiary)
+            .frame(width: 10)
+            .accessibilityHidden(true)
+    }
+
+    /// 进行中请求数用定宽等宽数字：0…99 之间变化不改变行内布局；有请求时数字用品牌色，空闲退回次色。
+    private var activityRow: some View {
+        Button { openSection(.activity) } label: {
+            TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
+                HStack(spacing: 8) {
+                    TPSIcon(name: "waveform.path.ecg")
+                    Text("活动")
+                    Spacer(minLength: 8)
+                    HStack(spacing: 4) {
+                        Text("进行中").foregroundStyle(.secondary)
+                        Text("\(mirror.concurrent)")
+                            .fontWeight(.semibold).monospacedDigit()
+                            .foregroundStyle(mirror.concurrent > 0 ? AppDesign.brand : Color.secondary)
+                            .frame(minWidth: 18, alignment: .trailing)
+                    }
+                    chevron
+                }
+                .font(.callout).lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .help("打开活动页面，查看请求时间线")
+        .accessibilityLabel("打开活动，当前进行中 \(mirror.concurrent) 个请求")
+    }
+
+    private var usageValue: String {
+        guard usage.isAvailable else { return "暂不可用" }
+        return usage.todayTokens.map { UsageFormat.compact($0) + " Tokens" } ?? "读取中…"
+    }
+
+    /// 缓存率列取定宽（容纳「缓存率 100.0%」），数值左右变化时右侧箭头不动。
+    private var usageRow: some View {
+        Button { openSection(.usage) } label: {
+            TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
+                HStack(spacing: 8) {
+                    TPSIcon(name: "chart.bar")
+                    Text("今日用量")
+                    Text(usageValue).fontWeight(.semibold).monospacedDigit()
+                    Spacer(minLength: 8)
+                    Text("缓存率 \(UsageFormat.cacheRateText(usage.cacheRate))")
+                        .monospacedDigit().foregroundStyle(.secondary)
+                        .frame(minWidth: 82, alignment: .trailing)
+                    chevron
+                }
+                .font(.callout).lineLimit(1)
+            }
+        }
+        .buttonStyle(.plain)
+        .help(usage.menuHelp).accessibilityLabel(usage.menuTitle)
     }
 }

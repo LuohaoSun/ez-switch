@@ -101,6 +101,17 @@ struct WindowActivator: NSViewRepresentable {
 
 enum SettingsSection: Hashable {
     case models, remotes, activity, usage, performance, extensions, general
+
+    var title: String {
+        switch self {
+        case .models, .remotes: return "供应商与路由"
+        case .activity: return "活动"
+        case .usage: return "用量"
+        case .performance: return "性能"
+        case .extensions: return "扩展"
+        case .general: return "通用"
+        }
+    }
 }
 
 /// 侧栏当前页。不用 `@State`（本机只有 CommandLineTools，没有 SwiftUIMacros 插件，
@@ -115,14 +126,16 @@ struct SettingsView: View {
     // 子页面自行观察配置；外层只转发对象，避免每次排序都更新整个设置宿主。
     let store: ConfigStore
     @ObservedObject var nav: SettingsNav
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Group {
             if #available(macOS 14.0, *) {
                 NativeSettingsSplit(isSidebarVisible: $nav.sidebarVisible,
+                                    section: nav.section == .remotes ? .models : nav.section,
+                                    storeID: ObjectIdentifier(store),
                                     sidebar: sidebar,
                                     detail: detail)
+                // 侧栏材质延伸到窗口顶部。右侧正文在自己的安全区内裁剪。
                 .ignoresSafeArea(.container, edges: .top)
                 .toolbar {
                     ToolbarItem(placement: .navigation) {
@@ -145,13 +158,10 @@ struct SettingsView: View {
                 .navigationSplitViewStyle(.automatic)
             }
         }
-        .navigationTitle(navigationTitle)
+        .navigationTitle(nav.section.title)
+        .toolbarBackground(.hidden, for: .windowToolbar)
         .background(WindowActivator().frame(width: 0, height: 0))
         .frame(minWidth: 1000, minHeight: 640)
-        .task {
-            // 兜底启动（幂等）；正式启动胶水由 RouterApp 负责，无 UI 也能连。
-            ExtensionRuntime.shared.start(in: store)
-        }
     }
 
     private var sidebar: some View {
@@ -160,25 +170,39 @@ struct SettingsView: View {
             set: { if let section = $0 { nav.section = section } }
         )) {
             Section("工作区") {
-                Label("供应商与路由", systemImage: "arrow.triangle.branch").tag(SettingsSection.models)
-                Label("活动", systemImage: "waveform.path.ecg").tag(SettingsSection.activity)
+                destination(.models, "arrow.triangle.branch")
+                destination(.extensions, "puzzlepiece.extension")
             }
-            Section("统计") {
-                Label("用量", systemImage: "chart.bar.xaxis").tag(SettingsSection.usage)
-                Label("性能", systemImage: "speedometer").tag(SettingsSection.performance)
+            Section("监控") {
+                destination(.activity, "waveform.path.ecg")
+                destination(.usage, "chart.bar.xaxis")
+                destination(.performance, "speedometer")
             }
             Section("系统") {
-                Label("扩展", systemImage: "puzzlepiece.extension").tag(SettingsSection.extensions)
-                Label("通用", systemImage: "gearshape").tag(SettingsSection.general)
+                destination(.general, "gearshape")
             }
         }
         .listStyle(.sidebar)
+        .environment(\.defaultMinListRowHeight, 36)
         .tint(AppDesign.brand)
         .safeAreaInset(edge: .top, spacing: 0) { brandHeader }
         .safeAreaInset(edge: .bottom, spacing: 0) {
             // 只有这个小块观察 store，服务状态变化不会触发整个设置宿主刷新。
-            SettingsSidebarServiceStatus(store: store)
+            SettingsSidebarServiceStatus(store: store) { nav.section = .general }
         }
+    }
+
+    private func destination(_ section: SettingsSection, _ symbol: String) -> some View {
+        Label {
+            Text(section.title).font(.system(size: 13, weight: nav.section == section ? .semibold : .regular))
+        } icon: {
+            Image(systemName: symbol).font(.system(size: 15, weight: .medium))
+                .symbolVariant(nav.section == section ? .fill : .none)
+                .foregroundStyle(nav.section == section ? Color.primary : AppDesign.brand)
+                .frame(width: 18)
+        }
+        .frame(minHeight: 30)
+        .tag(section)
     }
 
     /// 侧栏品牌头：真实应用图标 + 名称 + 版本，跟随原生侧栏材质，不加彩色底座或渐变。
@@ -188,13 +212,13 @@ struct SettingsView: View {
                 Image(nsImage: icon)
                     .resizable()
                     .interpolation(.high)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
                     .accessibilityHidden(true)
             } else {
                 Image(systemName: "arrow.triangle.branch")
                     .font(.system(size: 18, weight: .semibold))
                     .foregroundStyle(AppDesign.brand)
-                    .frame(width: 30, height: 30)
+                    .frame(width: 32, height: 32)
                     .accessibilityHidden(true)
             }
             VStack(alignment: .leading, spacing: 1) {
@@ -225,28 +249,62 @@ struct SettingsView: View {
     @ViewBuilder
     private var detail: some View {
         VStack(spacing: 0) {
-            if let error = store.configLoadError {
-                configLoadErrorBanner(error)
-                Divider()
-            }
+            SettingsConfigWarning(store: store)
             detailContent
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                .transition(reduceMotion ? AnyTransition.identity : AnyTransition.opacity)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(AppDesign.canvas)
+        .clipped()
+        .background(AppDesign.canvas.ignoresSafeArea(.container, edges: .top))
         .tint(AppDesign.brand)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.16), value: nav.section)
     }
 
-    /// 配置读取失败时的简洁提示；修正文件后经“通用”页重新加载即可恢复保存。
+    @ViewBuilder
+    private var detailContent: some View {
+        switch nav.section {
+        case .models, .remotes: RouteWorkspaceView(store: store)
+        case .activity: LogWindowView(standalone: false)
+        // 两个入口需独立身份，避免 StateObject 在页面之间复用。
+        case .usage: UsageView(store: store.usageStore, initialSection: .usage).id(SettingsSection.usage)
+        case .performance: UsageView(store: store.usageStore, initialSection: .performance).id(SettingsSection.performance)
+        case .extensions: ExtensionsPane(store: store, onOpenSuppliers: { nav.section = .models })
+        case .general: GeneralPane(store: store)
+        }
+    }
+
+    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
+        Binding(
+            get: { nav.sidebarVisible ? .all : .detailOnly },
+            set: { nav.sidebarVisible = ($0 != .detailOnly) }
+        )
+    }
+}
+
+/// 单独观察配置错误，收到有效快照后提示随之消失。
+struct SettingsConfigWarning: View {
+    @ObservedObject var store: ConfigStore
+    @ObservedObject private var preferences = CorePreferences.shared
+
+    static func guidance(for mode: CoreMode) -> String {
+        mode == .local
+            ? "请打开“通用”→“高级”→“配置文件”，点击“在 Finder 中显示”并修正文件。"
+            : "请让托管核心的账户检查并修正配置文件。"
+    }
+
+    var body: some View {
+        if let error = store.configLoadError {
+            configLoadErrorBanner(error)
+            Divider()
+        }
+    }
+
     private func configLoadErrorBanner(_ error: String) -> some View {
         HStack(alignment: .firstTextBaseline, spacing: 8) {
             Image(systemName: "exclamationmark.triangle").foregroundStyle(AppDesign.warning)
             VStack(alignment: .leading, spacing: 2) {
-                Text("配置读取失败，正在使用默认配置").font(.callout)
+                Text("无法读取配置").font(.callout)
                 Text(error).font(.caption).foregroundStyle(.secondary).textSelection(.enabled)
-                Text("请修正配置文件后，在“通用”页重新加载以恢复保存。")
+                Text(Self.guidance(for: preferences.mode))
                     .font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
@@ -263,36 +321,6 @@ struct SettingsView: View {
         .padding(.vertical, 8)
     }
 
-    @ViewBuilder
-    private var detailContent: some View {
-        switch nav.section {
-        case .models, .remotes: RouteWorkspaceView(store: store)
-        case .activity: LogWindowView()
-        // 两个入口需独立身份，避免 StateObject 在页面之间复用。
-        case .usage: UsageView(store: store.usageStore, initialSection: .usage).id(SettingsSection.usage)
-        case .performance: UsageView(store: store.usageStore, initialSection: .performance).id(SettingsSection.performance)
-        case .extensions: ExtensionsPane(store: store, onOpenSuppliers: { nav.section = .models })
-        case .general: GeneralPane(store: store)
-        }
-    }
-
-    private var navigationTitle: String {
-        switch nav.section {
-        case .models, .remotes: return "供应商与路由"
-        case .activity: return "活动"
-        case .usage: return "用量"
-        case .performance: return "性能"
-        case .extensions: return "扩展"
-        case .general: return "通用"
-        }
-    }
-
-    private var columnVisibility: Binding<NavigationSplitViewVisibility> {
-        Binding(
-            get: { nav.sidebarVisible ? .all : .detailOnly },
-            set: { nav.sidebarVisible = ($0 != .detailOnly) }
-        )
-    }
 }
 
 // MARK: - 侧栏底部服务状态
@@ -303,38 +331,60 @@ private struct SettingsSidebarServiceStatus: View {
 
     private var statusColor: Color {
         if store.serverError != nil { return AppDesign.danger }
-        return store.runningPort == nil ? AppDesign.warning : AppDesign.success
+        return store.runningPort == nil ? Color.secondary : AppDesign.success
     }
 
-    private var detailText: String {
-        if store.serverError != nil { return "端口 \(store.config.port) 启动失败" }
-        guard let running = store.runningPort else { return "端口 \(store.config.port)" }
-        if running != store.config.port { return "运行 \(running)，保存 \(store.config.port)" }
-        return store.connectionURL
+    let openSettings: () -> Void
+    @ObservedObject private var preferences = CorePreferences.shared
+    @StateObject private var feedback = CopyFeedback()
+
+    @MainActor private final class CopyFeedback: ObservableObject {
+        @Published var hovered = false
+        @Published var copied = false
+    }
+
+    private var title: String {
+        CoreStatusPresentation.make(mode: preferences.mode, connected: store.runningPort != nil,
+                                    busy: false, message: "", failed: store.serverError != nil).title
     }
 
     var body: some View {
-        HStack(alignment: .center, spacing: 7) {
-            Circle()
-                .fill(statusColor)
-                .frame(width: 6, height: 6)
-                .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text(store.serviceTitle)
-                    .font(.caption.weight(.medium))
-                    .lineLimit(1)
-                Text(detailText)
-                    .font(.system(size: 10.5, design: .monospaced))
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        HStack(spacing: 2) {
+            Button(action: openSettings) {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 7) {
+                        Circle().fill(statusColor).frame(width: 7, height: 7)
+                            .background(Circle().fill(statusColor.opacity(0.14)).padding(-3))
+                        Text(title).font(.system(size: 12, weight: .semibold))
+                    }
+                    if let port = store.runningPort {
+                        Text("127.0.0.1:\(String(port))")
+                            .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
+                            .minimumScaleFactor(0.8)
+                    }
+                }.lineLimit(1).frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }.buttonStyle(.plain).help(store.serverError ?? "打开核心设置")
+            if store.runningPort != nil {
+                Button {
+                    copyText(store.connectionURL)
+                    feedback.copied = true
+                } label: {
+                    Image(systemName: feedback.copied ? "checkmark" : "doc.on.doc")
+                        .foregroundStyle(feedback.copied ? AppDesign.success : Color.secondary)
+                        .opacity(feedback.hovered || feedback.copied ? 1 : 0.42)
+                        .frame(width: 24, height: 28).contentShape(Rectangle())
+                }.buttonStyle(.borderless).help("复制地址").accessibilityLabel("复制地址")
+                .task(id: feedback.copied) {
+                    guard feedback.copied else { return }
+                    try? await Task.sleep(nanoseconds: 1_500_000_000)
+                    feedback.copied = false
+                }
             }
-            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 10)
-        .help(store.serverError ?? store.connectionURL)
-        .accessibilityElement(children: .combine)
+        .padding(.horizontal, 17)
+        .padding(.vertical, 15)
+        .contentShape(Rectangle())
+        .onHover { feedback.hovered = $0 }
     }
 }
 
@@ -506,71 +556,60 @@ struct FakeEditSheet: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text(source == nil ? "添加路由" : "编辑路由")
-                .font(.title3.bold())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.horizontal, 20)
-                .padding(.top, 20)
-                .padding(.bottom, 12)
+        VStack(spacing: 0) {
+            ProviderSheetHeader(title: source == nil ? "添加路由" : "编辑路由",
+                                subtitle: RouteCopy.sheetSubtitle,
+                                symbol: "arrow.triangle.branch")
             Form {
-                Section("客户端模型") {
-                    TextField("对外模型 ID", text: $draft.modelID)
+                Section {
+                    TextField(RouteCopy.fieldTitle, text: $draft.modelID)
                         .font(.system(.body, design: .monospaced))
-                        .onChange(of: draft.modelID) { _ in draft.modelTouched = true }
-
-                    if draft.modelTouched, let error = errorText {
-                        Text(error).font(.caption).foregroundStyle(AppDesign.danger)
+                } footer: {
+                    VStack(alignment: .leading, spacing: 2) {
+                        if draft.modelTouched, let error = errorText {
+                            ProviderFormNote(error, tone: .danger)
+                        }
+                        ProviderFormNote("模型绑定和备用顺序在主界面拖拽设置。")
                     }
                 }
-
-                Text("模型绑定和备用顺序在主界面拖拽设置。")
-                    .font(.caption).foregroundStyle(.secondary)
             }
-            .formStyle(.grouped)
-
-            Divider()
+            .providerSheetForm()
+            .onChange(of: draft.modelID) { _ in draft.modelTouched = true }
             footer
         }
-        .frame(width: 440)
-        .frame(minHeight: 230)
-        .alert("删除这条路由？", isPresented: $draft.confirmDelete) {
+        .providerSheetFrame(width: ProviderSheetLayout.compactWidth, height: 230)
+        .alert(Text(RouteCopy.deleteTitle), isPresented: $draft.confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
                 if let src = source { store.removeFake(id: src.id) }
                 dismiss()
             }
         } message: {
-            Text(verbatim: "客户端将无法再使用此模型 ID。供应商模型会保留。")
+            // 与路由工作区里的删除确认同一套文案（`RouteCopy`）。
+            Text(verbatim: RouteCopy.deleteMessage(routeID: source?.fakeModelID))
         }
     }
 
     private var footer: some View {
-        HStack(spacing: 12) {
+        ProviderSheetFooter(leading: {
             if source != nil {
                 Button("删除") { draft.confirmDelete = true }
                     .foregroundStyle(AppDesign.danger)
             }
-            Spacer()
+        }, trailing: {
             Button("取消") { dismiss() }
                 .keyboardShortcut(.cancelAction)
             Button("保存") { save() }
-                .keyboardShortcut(.defaultAction)
+                .providerPrimaryAction()
                 .disabled(errorText != nil)
-        }
-        .padding(12)
+        })
     }
 
     /// 即时校验（红字）；nil = 可以保存
     private var errorText: String? {
-        let mid = draft.modelID.trimmingCharacters(in: .whitespacesAndNewlines)
-        if mid.isEmpty { return "模型 ID 不能为空" }
-        if store.config.fakes.contains(where: {
-            $0.id != source?.id && $0.fakeModelID == mid
-        }) {
-            return "\(mid) 已存在"
-        }
-        return nil
+        RouteCopy.validationError(
+            draft.modelID,
+            others: store.config.fakes.filter { $0.id != source?.id }.map(\.fakeModelID))
     }
 
     private func save() {

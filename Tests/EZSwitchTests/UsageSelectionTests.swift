@@ -138,6 +138,90 @@ struct UsageSelectionTests {
         #expect(model.snapshot.totals.input == 800)
     }
 
+    @Test func selectingUsageDetailRowScopesOverviewAndTogglesOff() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let store = UsageStore(url: url)
+        let day = localMidnight(daysAgo: 0)
+        store.record(record(timestamp: day.addingTimeInterval(10 * 3600), routeID: "r1",
+                            routeName: "R1", input: 100, output: 10, cached: 40))
+        store.record(record(timestamp: day.addingTimeInterval(11 * 3600), routeID: "r2",
+                            routeName: "R2", input: 200, output: 20, cached: 0))
+        try await store.flush()
+
+        let model = UsageViewModel(section: .usage)
+        await model.refresh(store: store)
+        let row = try #require(model.snapshot.groups.first { $0.id == "r1" })
+
+        model.toggleUsageGroupSelection(row)
+        #expect(model.selectedUsageGroupID == "r1")
+        #expect(model.selectedUsageGroupTitle == "R1")
+        #expect(model.scopedTotals.input == 100)
+        #expect(model.scopedTotals.output == 10)
+        #expect(model.scopedTotals.total == 110)
+        #expect(model.scopedSnapshot?.groups.count == 2)
+        await model.refreshTrend(store: store)
+        #expect(model.chartPoints.map(\.input).reduce(0, +) == 100)
+        let point = try #require(model.chartPoints.first { $0.input == 100 })
+        model.toggleSelection(at: point.date, points: model.chartPoints, unit: .hour, load: storeLoader(store))
+        #expect(await waitForSelection(model))
+        #expect(model.scopedTotals.total == 110)
+        model.clearSelection()
+        #expect(model.selectedUsageGroupID == "r1")
+
+        let perf = UsageViewModel(section: .performance)
+        perf.performanceGrouping = .route
+        await perf.refresh(store: store)
+        perf.togglePerformanceGroupSelection(try #require(perf.sortedPerformanceGroups.first { $0.id == "r2" }))
+        await perf.refreshTrend(store: store)
+        #expect(perf.chartPoints.map(\.requests).reduce(0, +) == 1)
+        perf.preset = .last7Days
+        await perf.refresh(store: store)
+        #expect(perf.selectedPerformanceGroupID == nil)
+
+        model.toggleUsageGroupSelection(row)
+        #expect(model.selectedUsageGroupID == nil)
+        #expect(model.scopedTotals.input == 300)
+
+        model.toggleUsageGroupSelection(row)
+        model.grouping = .provider
+        #expect(model.selectedUsageGroupID == nil)
+    }
+
+    @Test func performanceTrendSeparatesIdenticallyNamedModelsAcrossProviders() async throws {
+        let url = try makeDatabaseURL()
+        defer { cleanup(url) }
+        let store = UsageStore(url: url)
+        let today = localMidnight(daysAgo: 0)
+        for (hour, provider) in [(8, "甲"), (8, "乙"), (9, "乙"), (10, "甲")] {
+            var attempt = record(timestamp: today.addingTimeInterval(Double(hour * 3600)),
+                                 routeID: "r", routeName: "R", input: nil, output: nil)
+            attempt.provider = provider
+            store.record(attempt)
+        }
+        try await store.flush()
+        let model = UsageViewModel(section: .performance)
+        for preset in [UsageRangePreset.today, .last7Days] {
+            model.preset = preset
+            for grouping in [UsageGrouping.model, .provider] {
+                model.performanceGrouping = grouping
+                await model.refresh(store: store)
+                let row = try #require(model.sortedPerformanceGroups.first {
+                    grouping == .model ? $0.subtitle == "甲" : $0.title == "甲"
+                })
+                model.togglePerformanceGroupSelection(row)
+                await model.refreshTrend(store: store)
+                let nonzero = model.chartPoints.filter { $0.requests > 0 }
+                #expect(nonzero.map(\.requests) == (preset == .today ? [1, 1] : [2]))
+                if preset == .today {
+                    #expect(nonzero.map { $0.date.timeIntervalSince(today) } == [28800, 36000])
+                }
+                model.togglePerformanceGroupSelection(row)
+                #expect(model.chartPoints.map(\.requests).reduce(0, +) == 4)
+            }
+        }
+    }
+
     @Test func selectingSameDayBarTwiceClearsBackToFullRange() async throws {
         let url = try makeDatabaseURL()
         defer { cleanup(url) }

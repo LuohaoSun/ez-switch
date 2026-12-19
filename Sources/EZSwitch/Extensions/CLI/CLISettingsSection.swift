@@ -24,11 +24,16 @@ struct CLISettingsSection: View {
         ) {
             VStack(alignment: .leading, spacing: 10) {
                 if invalidNode {
-                    Text("命令行扩展配置格式异常，请先修复配置中的 extensions.cli。")
-                        .foregroundStyle(AppDesign.warning)
+                    PaneNote(text: "命令行扩展配置格式异常，请先修复配置中的 extensions.cli。",
+                             tone: .warning)
                 } else if let message = service.errorMessage {
                     Label(message, systemImage: "exclamationmark.triangle.fill")
                         .foregroundStyle(AppDesign.danger).textSelection(.enabled)
+                } else if service.isForwarding {
+                    if enabled {
+                        Text("命令将转发给核心执行，本机路由与配置不会被修改。")
+                            .foregroundStyle(.secondary)
+                    }
                 } else if enabled && store.runningPort == nil {
                     Text("本机服务启动后，命令行控制将自动可用。")
                         .foregroundStyle(.secondary)
@@ -65,9 +70,10 @@ struct CLISettingsSection: View {
         case .notInstalled:
             Label("尚未安装。", systemImage: "circle.dashed").foregroundStyle(.secondary)
         case .installed:
-            Label("已安装到 \(cli.destinationPath)", systemImage: "checkmark.circle").foregroundStyle(.secondary)
+            Label("已安装到 \(cli.destinationPath)", systemImage: "checkmark.circle.fill")
+                .foregroundStyle(AppDesign.success)
         case .conflict(let reason):
-            Label(reason, systemImage: "exclamationmark.octagon.fill")
+            Label(reason, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(AppDesign.danger).textSelection(.enabled)
         case .working:
             HStack(spacing: 8) {
@@ -75,7 +81,7 @@ struct CLISettingsSection: View {
                 Text("正在处理…")
             }
         case .failed(let message):
-            Label(message, systemImage: "xmark.circle.fill")
+            Label(message, systemImage: "exclamationmark.triangle.fill")
                 .foregroundStyle(AppDesign.danger).textSelection(.enabled)
         }
     }

@@ -12,7 +12,7 @@ enum UsageSource: Sendable, Equatable {
     init(endpoint: EndpointKind) {
         switch endpoint {
         case .chat: self = .chat
-        case .responses: self = .responses
+        case .responses, .images: self = .responses
         case .messages: self = .messages
         case .gemini: self = .gemini
         }
@@ -358,12 +358,48 @@ struct UsageParser {
     }
 }
 
+/// 仅缩短用量解析副本中的长字符串，避免内联图片挤掉响应尾部的 usage。
+/// 保留 JSON 键、数字、换行和 SSE 边界。转发的原始字节不经过这里。
+private struct UsageStringLimiter {
+    private var inString = false
+    private var escaped = false
+    private var unicodeDigits = 0
+    private var length = 0
+
+    mutating func compact(_ data: Data) -> Data {
+        var result = Data()
+        var start = data.startIndex
+        for i in data.indices {
+            let byte = data[i]
+            if byte == 10 || byte == 13 || (byte == 34 && !escaped) {
+                if length > 1024 { start = i }
+                inString = byte == 34 && !inString
+                unicodeDigits = 0
+                length = 0
+            } else if inString {
+                // 只在普通 ASCII 字符前截断，不能切开 UTF-8 或 JSON 转义。
+                if length < 1024 { length += 1 }
+                else if length == 1024 && !escaped && unicodeDigits == 0 && byte < 128 && byte != 92 {
+                    length += 1
+                    result.append(data[start..<i])
+                }
+                if escaped && byte == 117 { unicodeDigits = 4 }
+                else if unicodeDigits > 0 { unicodeDigits -= 1 }
+            }
+            escaped = inString && byte == 92 && !escaped
+        }
+        if length <= 1024 { result.append(data[start...]) }
+        return result
+    }
+}
+
 /// Thread-safe, non-blocking bridge between a byte stream and `UsageParser`.
 /// One instance per upstream attempt; the proxy reads `tokens` after the body
 /// has been fully forwarded.
 final class UsageAccumulator: @unchecked Sendable {
     private let lock = NSLock()
     private var parser: UsageParser
+    private var limiter: UsageStringLimiter?
 
     init(source: UsageSource, streaming: Bool) {
         parser = UsageParser(source: source, streaming: streaming)
@@ -372,11 +408,12 @@ final class UsageAccumulator: @unchecked Sendable {
     init(endpoint: EndpointKind, contentType: String?) {
         let streaming = (contentType ?? "").lowercased().contains("text/event-stream")
         parser = UsageParser(endpoint: endpoint, streaming: streaming)
+        if endpoint == .images || endpoint == .gemini { limiter = UsageStringLimiter() }
     }
 
     func ingest(_ data: Data) {
         lock.lock()
-        parser.ingest(data)
+        parser.ingest(limiter?.compact(data) ?? data)
         lock.unlock()
     }
 

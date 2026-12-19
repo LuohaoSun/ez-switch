@@ -41,7 +41,7 @@ struct UsageRecord: Codable, Identifiable, Sendable {
     var request: RequestShape? = nil
 }
 
-enum UsageGrouping: String, CaseIterable, Identifiable, Sendable {
+enum UsageGrouping: String, CaseIterable, Identifiable, Codable, Sendable {
     case route, provider, model
     var id: String { rawValue }
     var title: String {
@@ -53,7 +53,7 @@ enum UsageGrouping: String, CaseIterable, Identifiable, Sendable {
     }
 }
 
-struct UsageTotals: Sendable {
+struct UsageTotals: Codable, Equatable, Sendable {
     var input: Int = 0
     var output: Int = 0
     var cachedInput: Int = 0
@@ -74,7 +74,7 @@ struct UsageTotals: Sendable {
     var coverage: Double { attempts == 0 ? 0 : Double(knownAttempts) / Double(attempts) }
 }
 
-struct UsageDay: Identifiable, Sendable {
+struct UsageDay: Identifiable, Codable, Equatable, Sendable {
     var date: Date
     var input: Int
     var output: Int
@@ -83,14 +83,14 @@ struct UsageDay: Identifiable, Sendable {
     var id: Date { date }
 }
 
-struct UsageGroupRow: Identifiable, Sendable {
+struct UsageGroupRow: Identifiable, Codable, Equatable, Sendable {
     var id: String
     var title: String
     var subtitle: String
     var totals: UsageTotals
 }
 
-struct UsageSnapshot: Sendable {
+struct UsageSnapshot: Codable, Equatable, Sendable {
     var totals = UsageTotals()
     var days: [UsageDay] = []
     /// 本地日历小时分桶；仅在 `snapshot(includeHourly: true)` 时填充。

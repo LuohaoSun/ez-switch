@@ -54,6 +54,37 @@ private func makeStore(name: String = "proxy-settings", remotes: [RemoteModel] =
 @MainActor
 @Suite("Outbound proxy settings")
 struct ProxySettingsTests {
+    @Test func duplicateEmptyProviderKeepsProxySelectionIndependent() throws {
+        let (store, directory) = try makeStore(remotes: [nativeRemote("Node", "")], registry: proxyRegistry())
+        defer { withExtendedLifetime(directory) {} }
+        #expect(store.setOutboundProxyProvider("Node", selected: true) == nil)
+        _ = try ProviderCopy(source: "Node", name: "Copy", baseRevision: store.coreRevision).apply(in: store)
+        #expect(store.config.remotes.last?.isProviderShell == true)
+        #expect(store.config.extensions.outboundProxy.providerNames == ["Node", "Copy"])
+        #expect(store.setOutboundProxyProvider("Copy", selected: false) == nil)
+        #expect(store.config.extensions.outboundProxy.providerNames == ["Node"])
+    }
+
+    @Test func checklistUsesNaturalIDsWithoutReorderingConfiguration() throws {
+        let registry = ExtensionRegistry(connectors: ["10", "2"].map { suffix in
+            let source = RemoteSource(rawValue: "fixture\(suffix)")
+            return ConnectorDefinition(source: source, settingsKey: source.rawValue,
+                                       displayName: suffix == "10" ? "Alpha" : "Zulu", endpoints: [.chat],
+                                       forward: { _ in throw ConnectorUnavailable(source: source) },
+                                       fetchModels: { [] })
+        })
+        let remotes = [nativeRemote("Node10", "m1"), nativeRemote("Alpha", "m2"),
+                       nativeRemote("Node2", "m3"), nativeRemote("Node10", "m4")]
+        let (store, directory) = try makeStore(remotes: remotes, registry: registry)
+        defer { withExtendedLifetime(directory) {} }
+        let originalIDs = store.config.remotes.map(\.id)
+        let section = ProxySettingsSection(store: store)
+        #expect(section.nativeGroups.map(\.id) == ["Alpha", "Node2", "Node10"])
+        #expect(section.connectors.map(\.source.rawValue) == ["fixture2", "fixture10"])
+        #expect(store.config.remotes.map(\.id) == originalIDs)
+        #expect(store.registry.registeredConnectors.map(\.source.rawValue) == ["fixture10", "fixture2"])
+    }
+
     @Test func defaultsAreDirect() throws {
         let (store, directory) = try makeStore(remotes: [nativeRemote("Alpha", "m")],
                                                registry: proxyRegistry())

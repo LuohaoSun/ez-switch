@@ -31,11 +31,11 @@ struct UpstreamResponse {
     let response: HTTPURLResponse
     let body: AsyncThrowingStream<ByteBuffer, Error>
     let cancel: @Sendable () -> Void
-    /// 原始上游 usage 采集器（在 Responses→Chat 翻译之前喂入原始字节）。
+    /// 原始上游 usage 采集器（喂入原始上游字节）。
     /// nil = 未采集。
     var usage: UsageAccumulator? = nil
-    /// 原始上游性能采集器（TTFT / generation / 语义 delta 计数），同样在翻译
-    /// 之前的原始字节上喂入。nil = 未采集。
+    /// 原始上游性能采集器（TTFT / generation / 语义 delta 计数），同样在原始
+    /// 上游字节上喂入。nil = 未采集。
     var performance: PerformanceAccumulator? = nil
     /// 仅由原始 HTTP 流传给性能采集器。连接器无需构造 HTTP 计时。
     var timing: UpstreamTiming? = nil
@@ -150,14 +150,14 @@ enum Forwarder {
     /// 上游 URL：供应商为当前协议配置的完整 Base URL 前缀 + 协议相对路径 + 原 query。
     /// Gemini 的路径是 `{base}/models/{model}:{operation}`（见 `GeminiEndpoint`），
     /// 不存在静态后缀，故这里直接返回 nil，由 `buildRequest` 的 Gemini 分支处理。
-    static func upstreamURL(remote: RemoteModel, endpoint: EndpointKind, query: String) -> URL? {
+    static func upstreamURL(remote: RemoteModel, endpoint: EndpointKind, query: String, image: ImageEndpoint? = nil) -> URL? {
         guard endpoint != .gemini else { return nil }
         let setting = remote.apiEndpoints[endpoint]
         guard setting.enabled else { return nil }
         var base = setting.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !base.isEmpty else { return nil }
         while base.hasSuffix("/") { base.removeLast() }
-        var s = base + endpoint.upstreamPath
+        var s = base + (image?.suffix ?? endpoint.upstreamPath)
         if !query.isEmpty { s += "?" + query }
         return URL(string: s)
     }
@@ -218,22 +218,24 @@ enum Forwarder {
         if endpoint == .gemini {
             return try buildGeminiRequest(clientHead: clientHead, body: body, remote: remote)
         }
-        let upstreamEndpoint: EndpointKind = adapter == .chatToResponses ? .chat : endpoint
-        guard remote.apiEndpoints[upstreamEndpoint].enabled else {
-            throw ForwarderError.endpointDisabled(upstreamEndpoint)
+        guard remote.apiEndpoints[endpoint].enabled else {
+            throw ForwarderError.endpointDisabled(endpoint)
         }
-        guard !remote.apiEndpoints[upstreamEndpoint].baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+        guard !remote.apiEndpoints[endpoint].baseURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
             throw ForwarderError.missingEndpointBaseURL(endpoint)
         }
-        guard let url = upstreamURL(remote: remote, endpoint: upstreamEndpoint, query: query) else {
+        let image = endpoint == .images ? ImageEndpoint.parse(path: String(clientHead.uri.prefix { $0 != "?" })) : nil
+        if endpoint == .images && image == nil { throw ImageEndpoint.ParseError.malformed }
+        guard let url = upstreamURL(remote: remote, endpoint: endpoint, query: query, image: image) else {
             throw ForwarderError.badResponse
         }
         var req = URLRequest(url: url)
         req.httpMethod = clientHead.method.rawValue
         // 关键：把 fake model id 换成远端真实 model id，其余字段原样保留
-        var upstreamBody = rewriteModel(body, to: remote.model)
+        var upstreamBody = try image?.rewrite(body, contentType: clientHead.headers.first(name: "content-type"),
+                                              model: remote.model) ?? rewriteModel(body, to: remote.model)
         // 流式 Chat：请求上游在最后一个 chunk 附带 usage（不改响应，只改这一处请求字段）
-        if upstreamEndpoint == .chat {
+        if endpoint == .chat {
             upstreamBody = enablingStreamUsage(upstreamBody)
         }
         req.httpBody = upstreamBody
@@ -241,7 +243,7 @@ enum Forwarder {
         applyForwardedHeaders(&req, from: clientHead)
 
         switch endpoint {
-        case .chat, .responses:
+        case .chat, .responses, .images:
             req.setValue("Bearer \(remote.apiKey)", forHTTPHeaderField: "authorization")
         case .messages:
             req.setValue(remote.apiKey, forHTTPHeaderField: "x-api-key")
@@ -262,6 +264,10 @@ enum Forwarder {
 
         for (k, v) in remote.extraHeaders {
             req.setValue(v, forHTTPHeaderField: k)
+        }
+        if image != nil {
+            req.setValue(clientHead.headers.first(name: "content-type") ?? "application/json", forHTTPHeaderField: "Content-Type")
+            req.setValue(nil, forHTTPHeaderField: "Content-Length")
         }
         return req
     }
@@ -341,7 +347,7 @@ enum Forwarder {
         case .connector(let source):
             guard source == remote.source else { throw ConnectorRoutingError(source: source) }
             connectorSource = source
-        case .passthrough, .chatToResponses:
+        case .passthrough:
             connectorSource = remote.source.isAPI ? nil : remote.source
         }
         if let source = connectorSource {
@@ -354,8 +360,7 @@ enum Forwarder {
         }
         // 仅原生上游按策略选会话；连接器分支已 return，代理不落到本地 loopback。
         let session = try resolvedSession(for: outboundPolicy, injected: session)
-        let upstreamEndpoint: EndpointKind = adapter == .chatToResponses ? .chat : endpoint
-        var req = try buildRequest(clientHead: clientHead, body: body,
+        let req = try buildRequest(clientHead: clientHead, body: body,
                                    endpoint: endpoint, remote: remote, adapter: adapter, query: query)
         // CFNetwork 会对 loopback 目标绕过显式代理：proxy 指向回环上游一律后端拒绝，不隐式直连。
         if let url = req.url { try OutboundTransport.validateDestination(url, policy: outboundPolicy) }
@@ -366,32 +371,12 @@ enum Forwarder {
            context.isCountTokens {
             return try await perform(req, session: session)
         }
-        if adapter == .chatToResponses {
-            let translator = try ResponseTranslator()
-            do {
-                let translated = try await translator.prepare(body, model: remote.model)
-                req.httpBody = enablingStreamUsage(translated)
-                let upstream = try await perform(req, session: session)
-                guard (200..<300).contains(upstream.response.statusCode) else {
-                    translator.stop()
-                    return accumulating(upstream, endpoint: upstreamEndpoint,
-                                        requestStart: requestStart, attemptStart: attemptStart)
-                }
-                return translatedResponse(accumulating(upstream, endpoint: upstreamEndpoint,
-                                                       requestStart: requestStart, attemptStart: attemptStart,
-                                                       onOutput: onOutput),
-                                          translator: translator)
-            } catch {
-                translator.stop()
-                throw error
-            }
-        }
-        return accumulating(try await perform(req, session: session), endpoint: upstreamEndpoint,
+        return accumulating(try await perform(req, session: session), endpoint: endpoint,
                             requestStart: requestStart, attemptStart: attemptStart, onOutput: onOutput)
     }
 
-    /// 在原始上游字节流上做 usage + 性能采集（先于 Responses→Chat 翻译），每个
-    /// chunk 原样透传，不改变时序、不重复消费。
+    /// 在原始上游字节流上做 usage + 性能采集，每个 chunk 原样透传，
+    /// 不改变时序、不重复消费。
     private static func accumulating(_ upstream: UpstreamResponse, endpoint: EndpointKind,
                                      requestStart: DispatchTime? = nil,
                                      attemptStart: DispatchTime? = nil,
@@ -510,64 +495,6 @@ enum Forwarder {
             task.cancel()
             throw error
         }
-    }
-
-    private static func translatedResponse(_ upstream: UpstreamResponse, translator: ResponseTranslator) -> UpstreamResponse {
-        let isSSE = (upstream.response.value(forHTTPHeaderField: "content-type") ?? "")
-            .lowercased().contains("text/event-stream")
-        var headers: [String: String] = [:]
-        for (key, value) in upstream.response.allHeaderFields {
-            guard let name = key as? String, let value = value as? String,
-                  !droppedResponseHeaders.contains(name.lowercased()) else { continue }
-            headers[name] = value
-        }
-        for name in headers.keys where name.lowercased() == "content-type" { headers.removeValue(forKey: name) }
-        headers["Content-Type"] = isSSE ? "text/event-stream" : "application/json"
-        let response = HTTPURLResponse(url: upstream.response.url!, statusCode: upstream.response.statusCode,
-                                       httpVersion: "HTTP/1.1", headerFields: headers)!
-        let (stream, continuation) = AsyncThrowingStream<ByteBuffer, Error>.makeStream()
-        let producer = Task {
-            defer { translator.stop() }
-            do {
-                var buffered = Data()
-                for try await chunk in upstream.body {
-                    try Task.checkCancellation()
-                    let data = Data(chunk.readableBytesView)
-                    if isSSE {
-                        for block in try await translator.consume(data) {
-                            var buffer = ByteBufferAllocator().buffer(capacity: block.count)
-                            buffer.writeBytes(block)
-                            continuation.yield(buffer)
-                        }
-                    } else {
-                        buffered.append(data)
-                        guard buffered.count <= 64 * 1024 * 1024 else {
-                            throw ResponseTranslationError(description: "Chat response too large")
-                        }
-                    }
-                }
-                let blocks = isSSE ? try await translator.finish() : [try await translator.response(buffered)]
-                for block in blocks {
-                    var buffer = ByteBufferAllocator().buffer(capacity: block.count)
-                    buffer.writeBytes(block)
-                    continuation.yield(buffer)
-                }
-                continuation.finish()
-            } catch {
-                upstream.cancel()
-                continuation.finish(throwing: error)
-            }
-        }
-        continuation.onTermination = { _ in
-            producer.cancel()
-            translator.stop()
-            upstream.cancel()
-        }
-        return UpstreamResponse(response: response, body: stream, cancel: {
-            producer.cancel()
-            translator.stop()
-            upstream.cancel()
-        }, usage: upstream.usage, performance: upstream.performance)
     }
 
     static let droppedResponseHeaders: Set<String> = [

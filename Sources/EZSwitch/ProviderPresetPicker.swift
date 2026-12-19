@@ -56,47 +56,42 @@ struct ProviderPresetPicker: View {
     @Environment(\.dismiss) private var dismiss
     @StateObject private var hover = ProviderPresetHoverState()
 
-    private let columns = Array(repeating: GridItem(.flexible(), spacing: 12), count: 3)
+    private let columns = Array(repeating: GridItem(.flexible(), spacing: 10), count: 3)
     private var showsSearch: Bool { ProviderPreset.all.count > 6 }
     private var presets: [ProviderPreset] { draft.matchingPresets(in: ProviderPreset.all) }
 
     var body: some View {
         VStack(spacing: 0) {
-            Text("添加供应商")
-                .font(.title2.bold())
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(20)
+            ProviderSheetHeader(title: "添加供应商",
+                                subtitle: "选择预设，或自定义连接",
+                                showsBrand: false)
             if showsSearch {
                 TextField("搜索供应商", text: $draft.query)
                     .textFieldStyle(.roundedBorder)
-                    .padding(.horizontal, 20)
-                    .padding(.bottom, 12)
+                    .padding(.horizontal, ProviderSheetLayout.inset)
+                    .padding(.bottom, 10)
             }
             ScrollView {
-                LazyVGrid(columns: columns, spacing: 12) {
+                LazyVGrid(columns: columns, spacing: 10) {
                     ForEach(presets) { preset in
                         presetCard(preset)
                     }
                     customCard
                 }
-                .padding(.horizontal, 20)
+                .padding(.horizontal, ProviderSheetLayout.inset)
                 .padding(.vertical, 2)
             }
-            Divider()
-            HStack {
-                Spacer()
+            ProviderSheetFooter {
                 Button("取消") { dismiss() }
                     .keyboardShortcut(.cancelAction)
             }
-            .padding(16)
         }
-        .frame(width: 540, height: 540)
-        .background(AppDesign.canvas)
+        .providerSheetFrame(width: ProviderSheetLayout.formWidth, height: 500)
     }
 
     private func presetCard(_ preset: ProviderPreset) -> some View {
         Button { draft.choose(preset) } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 ProviderPresetIcon(preset: preset)
                     .frame(width: 28, height: 28)
                 Text(preset.name).font(.callout).lineLimit(1)
@@ -116,7 +111,7 @@ struct ProviderPresetPicker: View {
 
     private var customCard: some View {
         Button { draft.chooseCustom() } label: {
-            VStack(spacing: 8) {
+            VStack(spacing: 6) {
                 Image(systemName: "plus")
                     .font(.system(size: 20, weight: .regular))
                     .foregroundStyle(.secondary)
@@ -137,7 +132,7 @@ private extension View {
         let shape = RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous)
         return self
             .frame(maxWidth: .infinity)
-            .padding(.vertical, 14)
+            .padding(.vertical, 12)
             .background(isHovered ? AppDesign.hover : AppDesign.surface, in: shape)
             .overlay(
                 shape.strokeBorder(isHovered ? AppDesign.brand.opacity(0.45) : AppDesign.border,

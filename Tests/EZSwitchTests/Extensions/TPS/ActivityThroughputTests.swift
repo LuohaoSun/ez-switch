@@ -177,11 +177,36 @@ struct ActivityThroughputTests {
         #expect(settings.extensionValue(for: "tps") == .string("unknown"))
     }
 
+    @MainActor @Test func firstMenuImageDoesNotDependOnButtonLayoutOrCoreData() throws {
+        _ = NSApplication.shared
+        let button = NSButton(frame: .zero)
+        TPSExtension.applyIndicator(concurrent: 0, output: "—", to: button)
+        let initial = try #require(button.image)
+        #expect(initial.isTemplate)
+        #expect(initial.size == NSSize(width: 42, height: 22))
+        #expect(button.imagePosition == .imageOnly)
+        button.frame.size = NSSize(width: 54, height: 24)
+        TPSExtension.applyIndicator(concurrent: 0, output: "—", to: button)
+        #expect(button.image === initial)
+        TPSExtension.applyIndicator(concurrent: 2, output: "8.3k", to: button)
+        #expect(button.image !== initial)
+        #expect(button.image?.size == initial.size)
+        #expect(button.toolTip?.contains("8.3k TPM") == true)
+    }
+
     @MainActor @Test func menuIndicatorKeepsStableSizeAndContrast() {
         let idle = TPSExtension.indicator(concurrent: 0, output: "0")
         let busy = TPSExtension.indicator(concurrent: 1000, output: "99.9M")
         #expect(idle.size == busy.size)
         #expect(idle.isTemplate && busy.isTemplate)
         #expect(BuiltinExtensions.panes.contains { $0.id == "tps" })
+    }
+
+    /// 常见读数共用同一字号：数字位数变化不会让字号跳动；只有极端读数才缩小。
+    @MainActor @Test func menuIndicatorFontSizeStaysFixedForCommonReadings() {
+        let common = [(0, "0"), (3, "8.3k"), (12, "99.9k"), (999, "100k"), (1000, "<0.1"), (5, "—")]
+        let sizes = Set(common.map { TPSExtension.indicatorFontSize(concurrent: $0.0, output: $0.1) })
+        #expect(sizes == [9])
+        #expect(TPSExtension.indicatorFontSize(concurrent: 0, output: ">999G") < 9)
     }
 }

@@ -13,6 +13,8 @@ struct ProviderModelCatalog {
         case invalidPayload
         /// 连接器记录的模型由扩展连接提供，无法通过接口地址查询。
         case connectorManaged
+        /// 记录里的凭据是核心下发的脱敏占位符：真实凭据只在核心，前端不能（也不应）拿占位符去请求上游。
+        case credentialsRedacted
 
         var errorDescription: String? {
             switch self {
@@ -21,6 +23,8 @@ struct ProviderModelCatalog {
             case .badResponse(let status): return "获取模型列表失败（HTTP \(status)）"
             case .invalidPayload: return "接口未返回可识别的模型列表"
             case .connectorManaged: return "该供应商的连接由扩展提供，无法通过接口地址查询模型"
+            case .credentialsRedacted:
+                return "凭据由核心保管，前端无法直接获取已保存供应商的模型列表；请改在核心所在设备获取，或重新输入凭据后再试"
             }
         }
     }
@@ -32,12 +36,15 @@ struct ProviderModelCatalog {
         if remote.supports(.gemini) { return .gemini }
         if remote.apiEndpoints.chat.enabled { return .chat }
         if remote.apiEndpoints.responses.enabled { return .responses }
-        return .messages
+        if remote.apiEndpoints.messages.enabled { return .messages }
+        return .images
     }
 
     static func request(for remote: RemoteModel) throws -> URLRequest {
         // 连接器记录没有用户可填的 Base URL，绝不拼造地址；取模型走通用扩展 seam。
         guard remote.source == .api else { throw CatalogError.connectorManaged }
+        // 前端镜像里的已保存记录只带脱敏占位符；绝不把占位符当真实凭据发给上游。
+        guard !CoreConfigRedaction.containsPlaceholder(remote) else { throw CatalogError.credentialsRedacted }
         let kind = catalogKind(for: remote)
         let base = remote.apiEndpoints[kind].baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         guard remote.apiEndpoints[kind].enabled, !base.isEmpty else { throw CatalogError.noEndpoint }

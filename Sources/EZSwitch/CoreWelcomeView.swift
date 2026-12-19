@@ -1,0 +1,86 @@
+import SwiftUI
+
+@MainActor final class CoreWelcomeModel: ObservableObject {
+    @Published var manual = false
+    @Published var portText = String(CorePort.defaultValue)
+    @Published var warning: String?
+    @Published var submitting = false
+
+    func begin(_ mode: CoreMode, preferences: CorePreferences, session: CoreSession,
+               requestedPort: Int?, portIsAvailable: Bool) async -> Bool {
+        guard !submitting, !preferences.hasChosenMode else { return false }
+        submitting = true
+        defer { submitting = false }
+        let port: Int
+        if mode == .local {
+            guard let requestedPort else { return false }
+            port = requestedPort
+            guard portIsAvailable else {
+                warning = "端口 \(port) 已占用。若该端口运行的是 EZ Switch，可直接连接。"
+                portText = String(port)
+                manual = true
+                return false
+            }
+        } else {
+            guard let value = CorePort.parse(portText) else { return false }
+            port = value
+        }
+        return await CoreSettingsCommands.apply(mode: mode, port: port, preferences: preferences, session: session)
+    }
+}
+
+struct CoreWelcomeView: View {
+    @StateObject private var model = CoreWelcomeModel()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Image(nsImage: NSApplication.shared.applicationIconImage)
+                .resizable().interpolation(.high).frame(width: 116, height: 116)
+                .accessibilityHidden(true)
+            Text(model.manual ? "连接已有核心" : "欢迎使用 EZ Switch")
+                .font(.system(size: 32, weight: .bold, design: .rounded)).padding(.top, 18)
+            Text(model.manual ? "输入本机核心的端口。" : "一个地址，随时切换模型。")
+                .font(.title3).foregroundStyle(.secondary).padding(.top, 10)
+            if model.manual {
+                VStack(spacing: 12) {
+                    if let warning = model.warning {
+                        Text(warning).foregroundStyle(AppDesign.warning).multilineTextAlignment(.center)
+                    }
+                    HStack(spacing: 4) {
+                        Text("127.0.0.1:").foregroundStyle(.secondary)
+                        TextField("端口", text: $model.portText).frame(width: 80)
+                            .accessibilityLabel("核心端口").onSubmit { submit(.connect) }
+                    }.font(.system(.body, design: .monospaced)).controlSize(.large)
+                    Text(CorePort.parse(model.portText) == nil ? "请输入 1–65535 之间的端口号。" : "核心离线时会自动重连。")
+                        .foregroundStyle(.secondary).font(.callout)
+                }.padding(.top, 24)
+            }
+            Button { submit(model.manual ? .connect : .local) } label: {
+                Text(model.manual ? "连接已有核心" : "开始使用").fontWeight(.semibold).frame(width: 178, height: 26)
+            }
+            .keyboardShortcut(.defaultAction).buttonStyle(.borderedProminent).controlSize(.large)
+            .tint(AppDesign.brand)
+            .disabled(model.submitting || (model.manual && CorePort.parse(model.portText) == nil))
+            .padding(.top, model.manual ? 22 : 36)
+            Button(model.manual ? "返回" : "手动配置") {
+                model.warning = nil
+                model.manual.toggle()
+            }.buttonStyle(.plain).foregroundStyle(.secondary).padding(.top, 16)
+            Text(CoreSettingsCard.accessSummary)
+                .font(.caption).foregroundStyle(.secondary).padding(.top, 32)
+        }
+        .frame(maxWidth: 440).padding(32)
+        .frame(minWidth: 640, maxWidth: .infinity, minHeight: 540, maxHeight: .infinity)
+        .background(AppDesign.canvas)
+        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: model.manual)
+    }
+
+    private func submit(_ mode: CoreMode) {
+        let prefs = CorePreferences.shared
+        let port = mode == .local ? CoreFrontend.localPort(prefs) : nil
+        let available = port.map(CoreFrontend.portAvailable) ?? true
+        Task { await model.begin(mode, preferences: prefs, session: .shared,
+                                 requestedPort: port, portIsAvailable: available) }
+    }
+}

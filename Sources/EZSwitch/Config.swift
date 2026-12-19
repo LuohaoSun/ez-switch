@@ -11,6 +11,8 @@ enum EndpointKind: String, Codable, CaseIterable {
     /// 由 `GeminiEndpoint` 构建；入站路径里的 model 是本地路由 id，转发前改写为真实模型。
     /// 仅显式启用：旧配置迁移与 `APIEndpointSettings.all(baseURL:)` 都不会打开它。
     case gemini
+    /// OpenAI 兼容的图像生成与编辑，共用版本前缀，如 https://api.openai.com/v1。
+    case images
 
     var displayName: String {
         switch self {
@@ -18,6 +20,7 @@ enum EndpointKind: String, Codable, CaseIterable {
         case .responses: return "Responses"
         case .messages: return "Messages"
         case .gemini: return "Gemini"
+        case .images: return "Images"
         }
     }
 
@@ -33,6 +36,7 @@ enum EndpointKind: String, Codable, CaseIterable {
         case .responses: return "/responses"
         case .messages: return "/v1/messages"
         case .gemini: return ""
+        case .images: return "/images/generations" // 编辑请求由 Forwarder 根据操作选择路径。
         }
     }
 }
@@ -69,16 +73,9 @@ struct RemoteSource: RawRepresentable, Codable, Hashable, Sendable {
     }
 }
 
-/// 旧版「Responses 接入方式」字段：不再编码写出，仅供 AppConfig 做一次性迁移。
-enum ResponsesTransport: String, Codable {
-    case native
-    case chatCompletions
-}
-
 /// 供应商级协议配置。每个模型复制同一份配置，UI 只允许在供应商设置中修改。
 ///
-/// 只描述 **native** 协议（Chat / Responses / Messages / Gemini）；协议转换由
-/// 独立的扩展配置（`AppConfig.extensions`）决定，两者互不污染。
+/// 只描述原生协议（Chat / Responses / Messages / Gemini / Images），请求按入站协议原样转发。
 struct APIEndpointSettings: Codable, Equatable, Hashable {
     var chat: EndpointSetting
     var responses: EndpointSetting
@@ -86,13 +83,15 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
     /// 原生 Gemini 协议配置。默认 `.disabled`：旧配置解码与历史工厂都不启用它，
     /// 需要用户显式打开（`enabled(_:baseURL:)` 会把 `.gemini` 映射进来）。
     var gemini: EndpointSetting
+    var images: EndpointSetting
 
     init(chat: EndpointSetting, responses: EndpointSetting, messages: EndpointSetting,
-         gemini: EndpointSetting = .disabled) {
+         gemini: EndpointSetting = .disabled, images: EndpointSetting = .disabled) {
         self.chat = chat
         self.responses = responses
         self.messages = messages
         self.gemini = gemini
+        self.images = images
     }
 
     init(from decoder: Decoder) throws {
@@ -101,7 +100,8 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
         responses = try c.decodeIfPresent(EndpointSetting.self, forKey: .responses) ?? .disabled
         messages = try c.decodeIfPresent(EndpointSetting.self, forKey: .messages) ?? .disabled
         gemini = try c.decodeIfPresent(EndpointSetting.self, forKey: .gemini) ?? .disabled
-        // 旧版 responsesTransport 由 AppConfig 迁移读取；这里忽略，编码也不再输出。
+        images = try c.decodeIfPresent(EndpointSetting.self, forKey: .images) ?? .disabled
+        // 旧版 responsesTransport 已退役：未知键被忽略，不产生任何效果，编码也不再输出。
     }
 
     subscript(kind: EndpointKind) -> EndpointSetting {
@@ -111,6 +111,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
             case .responses: return responses
             case .messages: return messages
             case .gemini: return gemini
+            case .images: return images
             }
         }
         set {
@@ -119,6 +120,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
             case .responses: responses = newValue
             case .messages: messages = newValue
             case .gemini: gemini = newValue
+            case .images: images = newValue
             }
         }
     }
@@ -127,7 +129,7 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
         EndpointKind.allCases.filter { self[$0].enabled }
     }
 
-    /// 历史工厂：与旧配置语义一致，只启用原始三种协议，绝不含糊地打开 Gemini。
+    /// 历史工厂与旧配置保持一致，仅启用原始三种协议。
     static func all(baseURL: String) -> APIEndpointSettings {
         APIEndpointSettings(
             chat: EndpointSetting(enabled: true, baseURL: baseURL),
@@ -136,13 +138,14 @@ struct APIEndpointSettings: Codable, Equatable, Hashable {
         )
     }
 
-    /// 只启用 `kinds` 中的协议（Gemini 需显式包含在 `kinds` 中才会打开）。
+    /// Gemini、Images 等可选协议仅在 `kinds` 显式包含时启用。
     static func enabled(_ kinds: Set<EndpointKind>, baseURL: String) -> APIEndpointSettings {
         APIEndpointSettings(
             chat: EndpointSetting(enabled: kinds.contains(.chat), baseURL: kinds.contains(.chat) ? baseURL : ""),
             responses: EndpointSetting(enabled: kinds.contains(.responses), baseURL: kinds.contains(.responses) ? baseURL : ""),
             messages: EndpointSetting(enabled: kinds.contains(.messages), baseURL: kinds.contains(.messages) ? baseURL : ""),
-            gemini: EndpointSetting(enabled: kinds.contains(.gemini), baseURL: kinds.contains(.gemini) ? baseURL : "")
+            gemini: EndpointSetting(enabled: kinds.contains(.gemini), baseURL: kinds.contains(.gemini) ? baseURL : ""),
+            images: EndpointSetting(enabled: kinds.contains(.images), baseURL: kinds.contains(.images) ? baseURL : "")
         )
     }
 }
@@ -158,9 +161,14 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
     /// 非 `.api` 来源的记录由扩展连接器拥有：native 端点恒全部关闭、apiKey 为空
     /// （凭据由扩展自身持有）。
     var source: RemoteSource
+    /// 供应商主页（可选，纯展示元数据，不参与路由 / 转发）。同一供应商的全部模型取值统一，
+    /// 存放在每条记录上以便随任何一条模型往返；nil = 未设置。
+    /// 旧配置无此键 → nil；nil 不写出，未设置时序列化结果与旧版逐字节一致。
+    /// 写入前必须经 `ConfigStore.resolveHomepage`（即 `ProviderHomepage.normalized`）校验。
+    var homepage: String? = nil
     init(id: UUID, name: String, apiKey: String, model: String,
          extraHeaders: [String: String], apiEndpoints: APIEndpointSettings,
-         source: RemoteSource = .api) {
+         source: RemoteSource = .api, homepage: String? = nil) {
         self.id = id
         self.name = name
         self.apiKey = apiKey
@@ -168,13 +176,14 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
         self.extraHeaders = extraHeaders
         self.apiEndpoints = apiEndpoints
         self.source = source
+        self.homepage = homepage
     }
 
     /// 供应商空壳：只承载连接配置、尚无模型的占位记录；首个真实模型添加后由 addModel 收起。
     var isProviderShell: Bool { model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
 
     private enum CodingKeys: String, CodingKey {
-        case id, name, apiKey, model, extraHeaders, apiEndpoints, source
+        case id, name, apiKey, model, extraHeaders, apiEndpoints, source, homepage
         case legacyBaseURL = "baseURL"
         case legacyEndpoint = "endpoint"
         case legacyEndpoints = "endpoints"
@@ -189,6 +198,8 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
         extraHeaders = try c.decodeIfPresent([String: String].self, forKey: .extraHeaders) ?? [:]
         // 旧配置无 source → 普通 API。
         source = try c.decodeIfPresent(RemoteSource.self, forKey: .source) ?? .api
+        // 旧配置无 homepage → nil。必须在下面的旧字段迁移提前 return 之前解码。
+        homepage = try c.decodeIfPresent(String.self, forKey: .homepage)
 
         if let settings = try c.decodeIfPresent(APIEndpointSettings.self, forKey: .apiEndpoints) {
             apiEndpoints = settings
@@ -216,10 +227,10 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
         try c.encode(extraHeaders, forKey: .extraHeaders)
         try c.encode(apiEndpoints, forKey: .apiEndpoints)
         try c.encode(source, forKey: .source)
+        try c.encodeIfPresent(homepage, forKey: .homepage)
     }
 
-    /// 旧配置不含 gemini 字段；字段内只有原始三种协议，迁移时也绝不推断出 Gemini。
-    /// `allCases` 如今含 `.gemini`，故此处显式列出历史三种，避免旧配置被静默启用 Gemini。
+    /// 迁移时只推断历史三种协议，避免静默启用 Gemini、Images。
     static let legacyMigrationKinds: Set<EndpointKind> = [.chat, .responses, .messages]
 
     private static func inferLegacyEndpoints(baseURL: String) -> Set<EndpointKind> {
@@ -263,8 +274,7 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
                 return addingLegacyVersionPrefix(to: base)
             case .messages:
                 return removingLegacyVersionSuffix(from: base)
-            case .gemini:
-                // 旧配置从不包含 Gemini；仅为穷尽 switch。
+            case .gemini, .images:
                 return base
             }
         }
@@ -276,8 +286,7 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
             return "https://open.bigmodel.cn/api/v1"
         case .messages:
             return "https://open.bigmodel.cn/api/anthropic"
-        case .gemini:
-            // 旧配置从不包含 Gemini；仅为穷尽 switch，保持 Base URL 原样。
+        case .gemini, .images:
             return base
         }
     }
@@ -301,8 +310,8 @@ struct RemoteModel: Codable, Identifiable, Equatable, Hashable {
 extension RemoteModel {
     func endpointSetting(for kind: EndpointKind) -> EndpointSetting { apiEndpoints[kind] }
 
-    /// **只表示 native 协议**是否启用。协议转换（Chat → Responses）由
-    /// `AppConfig`/`ExtensionSettings` 的有效判断决定，见 `config.supports(_:remote:)`。
+    /// **只表示 native 协议**是否启用。含连接器来源在内的有效判断见
+    /// `AppConfig`/`ExtensionSettings` 的 `supports(_:remote:)`。
     func supports(_ kind: EndpointKind) -> Bool {
         apiEndpoints[kind].enabled
     }
@@ -374,7 +383,7 @@ struct AppConfig: Codable, Equatable {
     var port: Int = 8788
     var remotes: [RemoteModel] = []
     var fakes: [FakeModel] = []
-    /// 内置扩展配置（当前只有 Chat → Responses）。默认关闭、无选择。
+    /// 扩展配置（连接器与可选扩展的原始 JSON，未识别键原样保留）。默认为空。
     var extensions: ExtensionSettings = ExtensionSettings()
 
     private enum CodingKeys: String, CodingKey {
@@ -389,47 +398,19 @@ struct AppConfig: Codable, Equatable {
                   registry: ExtensionRegistry = .builtIn) -> Bool {
         extensions.supports(endpoint, remote: remote, registry: registry)
     }
-
-    var chatToResponsesProviders: Set<String> { extensions.chatToResponses.providerNames }
 }
 
 extension AppConfig {
-    private struct LegacyRemoteProbe: Decodable {
-        struct Endpoints: Decodable {
-            var responsesTransport: ResponsesTransport?
-        }
-        var name: String?
-        var apiEndpoints: Endpoints?
-    }
-
-    /// 缺 extensions 字段时按旧的 responsesTransport 迁移一次；已存在则原样尊重，
-    /// 不得在 reload 时重新启用。迁移先遍历全部旧远端再交出去重，避免并集丢标记；
-    /// 只设置扩展，保留每模型原有 native responses.enabled / baseURL。
+    /// 缺字段按默认值解码。旧版 `remotes[].apiEndpoints.responsesTransport` 与
+    /// `extensions.chatToResponses` 已退役：解码不报错也不再产生任何效果——前者被忽略，
+    /// 后者与其它未识别扩展键一样原样往返（见 `ExtensionSettings`）。
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         port = try c.decodeIfPresent(Int.self, forKey: .port) ?? 8788
         remotes = try c.decodeIfPresent([RemoteModel].self, forKey: .remotes) ?? []
         fakes = try c.decodeIfPresent([FakeModel].self, forKey: .fakes) ?? []
         extensions = try c.decodeIfPresent(ExtensionSettings.self, forKey: .extensions)
-            ?? Self.migrateLegacyTransports(from: c)
-    }
-
-    private static func migrateLegacyTransports(
-        from c: KeyedDecodingContainer<CodingKeys>
-    ) -> ExtensionSettings {
-        var settings = ExtensionSettings()
-        guard let probes = try? c.decodeIfPresent([LegacyRemoteProbe].self, forKey: .remotes),
-              !probes.isEmpty else { return settings }
-        var providers: Set<String> = []
-        for probe in probes
-        where probe.apiEndpoints?.responsesTransport == .chatCompletions {
-            guard let name = probe.name else { continue }
-            providers.insert(splitProviderModel(name).provider)
-        }
-        guard !providers.isEmpty else { return settings }
-        settings.chatToResponses.enabled = true
-        settings.chatToResponses.providerNames = providers
-        return settings
+            ?? ExtensionSettings()
     }
 }
 
@@ -449,6 +430,10 @@ struct RemoteGroup: Identifiable {
 
     /// 非空壳的真实模型条目；空壳只承载供应商连接配置，不进任何模型列表。
     var modelRemotes: [RemoteModel] { remotes.filter { !$0.isProviderShell } }
+
+    /// 供应商主页。同一供应商全部模型（含空壳）统一，故取首个非空值；未设置为 nil。
+    /// 由 `remotes` 派生，始终与模型记录同步，无需单独维护。
+    var homepage: String? { remotes.lazy.compactMap(\.homepage).first }
 }
 
 // MARK: - 默认配置
@@ -630,6 +615,18 @@ final class Router {
         return effectivePreferredRemoteID(for: fake)
     }
 
+    /// 前端镜像专用：用核心下发的活动路由整体替换运行期首选（不触碰代次 / 冷却）。
+    /// 先 `update(_:)` 再调用；已不存在的路由 / 远端 / 不在候选里的条目会被丢弃。
+    func replaceActiveRemoteIDs(_ ids: [UUID: UUID]) {
+        lock.lock()
+        defer { lock.unlock() }
+        activeRemoteIDs = ids.filter { fakeID, remoteID in
+            guard remotes[remoteID] != nil,
+                  let fake = allFakes.first(where: { $0.id == fakeID }) else { return false }
+            return fake.orderedRemoteIDs.contains(remoteID)
+        }
+    }
+
     func update(_ config: AppConfig) {
         var r: [UUID: RemoteModel] = [:]
         for remote in config.remotes {
@@ -709,7 +706,7 @@ final class Router {
     }
 
     /// 至少有一个已绑定远端支持 `endpoint` 的 fake（config 顺序；id 去重）。
-    /// 用 effective supports（含 Chat→Responses 覆盖与连接器注册/就绪把关），本地
+    /// 用 effective supports（含连接器注册/就绪把关），本地
     /// Gemini `models.list`/`models.get` 只暴露这些「Gemini 兼容」路由。
     func fakes(supporting endpoint: EndpointKind) -> [FakeModel] {
         lock.lock()
@@ -738,18 +735,21 @@ final class Router {
 enum ConfigSaveOutcome: Equatable, Sendable {
     /// 已成功原子写盘。
     case saved
+    /// 前端镜像：修改已受理并排入对核心的异步串行写入；最终结果经 `configSaveError` 反馈，
+    /// 失败时镜像会回滚到核心最后确认的状态。
+    case submitted
     /// 磁盘配置此前解析失败（`writeBlocked`），主动跳过写盘以保护原文件不被覆盖。
     case blocked
     /// 编码或 I/O 失败；关联值为可展示的原因。
     case failed(String)
 
-    /// 是否真正写入磁盘。
-    var succeeded: Bool { self == .saved }
+    /// 是否已落盘（本地宿主）或已被受理（前端镜像）。
+    var succeeded: Bool { self == .saved || self == .submitted }
 
     /// 失败时给 CLI/日志的一句话说明；成功为 nil。
     var failureMessage: String? {
         switch self {
-        case .saved:
+        case .saved, .submitted:
             return nil
         case .blocked:
             return "route changed in memory but not saved: the on-disk config cannot be parsed, "
@@ -763,9 +763,18 @@ enum ConfigSaveOutcome: Equatable, Sendable {
 
 @MainActor
 final class ConfigStore: ObservableObject {
-    static let shared = ConfigStore()
+    /// GUI（前端）使用的实例：配置是核心配置的内存镜像，写入经 `CoreTransport` 提交给核心，
+    /// 从不读写本机用户配置。核心进程（可无 GUI）用原来的 `ConfigStore()` 直接管理磁盘配置。
+    static let shared = ConfigStore(remote: CoreTransport.shared)
 
-    @Published private(set) var config: AppConfig
+    @Published private(set) var config: AppConfig {
+        didSet {
+            // 核心宿主：config 内容每变一次 revision 就递增。前端镜像的 revision 只来自核心快照。
+            if coreSync == nil, config != oldValue { coreRevision &+= 1 }
+            if config.extensions != oldValue.extensions { organizationIndex.removeAll() }
+        }
+    }
+    var organizationIndex: [OrganizationKind: OrganizationIndex] = [:]
     @Published var serverError: String?
     @Published var configSaveError: String?
     /// 磁盘配置解析失败的原因（nil = 正常）。失败时使用空安全配置、绝不写盘覆盖原文件，
@@ -789,8 +798,45 @@ final class ConfigStore: ObservableObject {
     private var writeBlocked = false
     private let persistence: ConfigPersistence
 
+    /// 配置版本。核心宿主：进程内单调递增，初值取启动时刻毫秒数（重启不复用旧值）；
+    /// 前端镜像：最后安装的核心快照的 revision。
+    private(set) var coreRevision: UInt64 = ConfigStore.launchRevisionSeed()
+    /// 前端镜像的同步状态机；nil = 核心宿主 / 本地模式。
+    private(set) var coreSync: CoreConfigSync?
+    /// 前端镜像是否已连接核心（收到过快照且未断开）。核心宿主恒为 true。
+    @Published private(set) var isCoreConnected = true
+
     convenience init() {
         self.init(configURL: ConfigStore.resolveConfigURL(), startsWatching: true)
+    }
+
+    /// 前端镜像：生产路径。写入经 `transport` 提交给核心，用量经 `UsageStore(remote:)` 转发。
+    convenience init(remote transport: CoreTransport) {
+        self.init(remoteRequest: { path, method, body in
+            try await transport.request(path, method: method, body: body)
+        }, usageStore: UsageStore(remote: transport))
+    }
+
+    /// 前端镜像：请求通道可注入（测试用）。
+    ///
+    /// 不读、不写、不创建、不迁移任何本机配置文件：配置从空开始，等待核心经 `acceptCoreSnapshot`
+    /// 推送；`configURL` 只用来定位 CLI 私有套接字（`ezs-control/`）所在目录。
+    /// 未连接（含 `disconnectCore()` 之后）时拒绝一切写入。
+    init(remoteRequest: @escaping CoreConfigRequest, usageStore: UsageStore,
+         configURL url: URL = ConfigStore.clientAnchorURL(),
+         registry: ExtensionRegistry = .builtIn) {
+        self.configURL = url
+        self.registry = registry
+        self.router = Router(registry: registry)
+        self.usageStore = usageStore
+        self.persistence = ConfigPersistence.detached()
+        self.config = AppConfig()
+        self.isCoreConnected = false
+        router.update(self.config)
+        let sync = CoreConfigSync(request: remoteRequest)
+        self.coreSync = sync
+        sync.bind(self)
+        Log.shared.log("config: 前端镜像模式（不读写本机配置），等待核心快照")
     }
 
     init(configURL url: URL, startsWatching: Bool = false,
@@ -801,11 +847,12 @@ final class ConfigStore: ObservableObject {
         self.usageStore = UsageStore(url: UsageStore.databaseURL(for: url))
         let (loaded, shouldPersistMigration, loadError) = ConfigStore.loadOrCreate(at: url)
         self.persistence = ConfigPersistence(url: url)
-        let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(loaded)
+        let (homepageNormalized, didNormalizeHomepages) = ConfigStore.normalizeHomepages(loaded)
+        let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(homepageNormalized)
         let (merged, didMerge) = ConfigStore.mergeDuplicateRemotes(baseNormalized)
         let (normalizedFakes, didNormalizeFakes) = ConfigStore.normalizeFakes(merged)
-        let (prunedChat, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
-        let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedChat,
+        let (prunedSelections, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
+        let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedSelections,
                                                                                   registry: registry)
         self.config = prunedConfig
         self.configLoadError = loadError
@@ -817,10 +864,13 @@ final class ConfigStore: ObservableObject {
             Log.shared.log("config: \(url.path) (\(self.config.remotes.count) remotes, \(self.config.fakes.count) fakes)")
         }
         if loadError == nil,
-           didNormalizeBaseURLs || didMerge || didNormalizeFakes || didPruneSelection
-            || didPruneConnector || shouldPersistMigration {
+           didNormalizeHomepages || didNormalizeBaseURLs || didMerge || didNormalizeFakes
+            || didPruneSelection || didPruneConnector || shouldPersistMigration {
             if shouldPersistMigration {
                 Log.shared.log("config: 迁移旧远端字段为三协议配置，写回文件")
+            }
+            if didNormalizeHomepages {
+                Log.shared.log("config: 规范化 / 统一供应商主页（清除非法值），写回文件")
             }
             if didNormalizeBaseURLs {
                 Log.shared.log("config: 规范化远端 Base URL，写回文件")
@@ -842,20 +892,13 @@ final class ConfigStore: ObservableObject {
         if startsWatching { startWatching() }
     }
 
-    /// 把扩展里保存的供应商选择与现存供应商求交，避免外部编辑删除供应商后留下
+    /// 让各内置扩展把保存的供应商选择与现存供应商求交，避免外部编辑删除供应商后留下
     /// 隐藏规则、随后 addProvider 同名被幽灵继承。只清理名字，不动 enabled / 其它设置。
     static func pruneExtensionSelections(_ config: AppConfig) -> (AppConfig, Bool) {
-        let providers = Set(config.remotes.map { splitProviderModel($0.name).provider })
-        let selected = config.extensions.chatToResponses.providerNames
-        let pruned = selected.intersection(providers)
         var out = config
-        var changed = false
-        if pruned != selected {
-            out.extensions.chatToResponses.providerNames = pruned
-            changed = true
-        }
-        if BuiltinExtensions.pruneSelections(&out) { changed = true }
-        return (out, changed)
+        let changed = BuiltinExtensions.pruneSelections(&out)
+        out.pruneOrganizationMembers()
+        return (out, changed || out.extensions != config.extensions)
     }
 
     /// 只对「能验证的注册连接器来源」清理悬空绑定：绑定的供应商名不再是该来源的现存
@@ -877,6 +920,41 @@ final class ConfigStore: ObservableObject {
             binding.providerAdded = false
             out.extensions.setConnectorSettings(binding, for: definition.settingsKey)
             changed = true
+        }
+        return (out, changed)
+    }
+
+    /// 供应商主页输入的统一解析（全部写入口与 Core 校验共用，保证口径一致）。
+    /// - 空串 / 纯空白 → `(nil, nil)`：清空。
+    /// - 合法 → `(规范化值, nil)`：规范化由 `ProviderHomepage.normalized` 负责。
+    /// - 非法（`ProviderHomepage.normalized` 返回 nil）→ `(nil, 错误文案)`；文案不回显原值。
+    static func resolveHomepage(_ raw: String) -> (value: String?, error: String?) {
+        if raw.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return (nil, nil) }
+        guard let value = ProviderHomepage.normalized(raw), !value.isEmpty else {
+            return (nil, "供应商主页必须是有效的网址")
+        }
+        return (value, nil)
+    }
+
+    /// 主页规范化并按供应商统一：每个供应商取其成员里（配置顺序）首个合法值写给全部成员，
+    /// 其余——空串、非法（手改文件）、与首个合法值不一致——都被覆盖 / 清除，所以内存里的主页
+    /// 恒为 `ProviderHomepage.normalized` 的结果或 nil。依赖 `normalized` 幂等，否则每次重载都会判为已变更。
+    /// 启动、重载与 Core 编辑的规范化流水线（`CoreConfigPlanner.canonicalized`）共用。
+    static func normalizeHomepages(_ config: AppConfig) -> (AppConfig, Bool) {
+        var canonical: [String: String] = [:]
+        for remote in config.remotes {
+            guard let raw = remote.homepage, let value = resolveHomepage(raw).value else { continue }
+            let provider = splitProviderModel(remote.name).provider
+            if canonical[provider] == nil { canonical[provider] = value }
+        }
+        var out = config
+        var changed = false
+        for i in out.remotes.indices {
+            let target = canonical[splitProviderModel(out.remotes[i].name).provider]
+            if out.remotes[i].homepage != target {
+                out.remotes[i].homepage = target
+                changed = true
+            }
         }
         return (out, changed)
     }
@@ -975,6 +1053,26 @@ final class ConfigStore: ObservableObject {
         return (out, true)
     }
 
+    /// 配置 revision 的初值：启动时刻的毫秒数，保证核心重启后不会复用旧进程发出过的 revision。
+    nonisolated static func launchRevisionSeed() -> UInt64 {
+        UInt64(max(0, Date().timeIntervalSince1970) * 1000)
+    }
+
+    /// 前端镜像用的锚点 URL：解析规则与 `resolveConfigURL()` 相同（环境变量覆盖，否则
+    /// `~/Library/Application Support/EZSwitch/config.json`），因此 `ezs-control/` 套接字目录与
+    /// `ezs` 命令行的定位一致；但**纯计算**——不迁移旧目录、不创建目录、不读写任何文件。
+    nonisolated static func clientAnchorURL() -> URL {
+        let environment = ProcessInfo.processInfo.environment
+        for name in ["EZSWITCH_CONFIG", "MODEL_ROUTER_CONFIG"] {
+            if let path = environment[name], !path.isEmpty {
+                return URL(fileURLWithPath: (path as NSString).expandingTildeInPath)
+            }
+        }
+        let base = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first
+            ?? URL(fileURLWithPath: NSHomeDirectory()).appendingPathComponent("Library/Application Support")
+        return base.appendingPathComponent("EZSwitch/config.json")
+    }
+
     nonisolated static func resolveConfigURL() -> URL {
         let environment = ProcessInfo.processInfo.environment
         if let p = environment["EZSWITCH_CONFIG"], !p.isEmpty {
@@ -1024,7 +1122,7 @@ final class ConfigStore: ObservableObject {
         do {
             let data = try Data(contentsOf: url)
             let config = try JSONDecoder().decode(AppConfig.self, from: data)
-            return (config, hasLegacyRemoteFields(data) || hasLegacyTransportFields(data), nil)
+            return (config, hasLegacyRemoteFields(data), nil)
         } catch {
             Log.shared.log("config: decode failed (\(error)) — 保持原文件不变，使用空安全配置并禁止写盘")
             return (AppConfig(), false, "配置文件无法解析，已忽略且不会覆盖原文件：\(error)")
@@ -1039,18 +1137,6 @@ final class ConfigStore: ObservableObject {
         }
     }
 
-    /// 磁盘上仍是旧「Responses 接入方式」结构（有 responsesTransport 且尚无
-    /// 顶层 extensions）→ 内存迁移后需要写回，避免每次启动重复迁移。
-    private nonisolated static func hasLegacyTransportFields(_ data: Data) -> Bool {
-        guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              root["extensions"] == nil,
-              let remotes = root["remotes"] as? [[String: Any]] else { return false }
-        return remotes.contains { remote in
-            guard let endpoints = remote["apiEndpoints"] as? [String: Any] else { return false }
-            return endpoints["responsesTransport"] != nil
-        }
-    }
-
     private static let encoder: JSONEncoder = {
         let e = JSONEncoder()
         e.outputFormatting = [.prettyPrinted, .sortedKeys, .withoutEscapingSlashes]
@@ -1062,6 +1148,10 @@ final class ConfigStore: ObservableObject {
     /// 给指定路由换绑远端；返回写盘结果，nil = 未应用（fake 或 remote 不存在）。
     @discardableResult
     func setRoute(fakeID: UUID, remoteID: UUID?) -> ConfigSaveOutcome? {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return .failed(reason)
+        }
         guard let idx = config.fakes.firstIndex(where: { $0.id == fakeID }) else { return nil }
         let fake = config.fakes[idx]
         var name = "未配置"
@@ -1084,6 +1174,10 @@ final class ConfigStore: ObservableObject {
 
     @discardableResult
     func setRouteTargets(fakeID: UUID, remoteIDs: [UUID], autoFallback: Bool) -> Bool {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return false
+        }
         guard let idx = config.fakes.firstIndex(where: { $0.id == fakeID }) else { return false }
         let valid = Set(config.remotes.map(\.id))
         guard remoteIDs.allSatisfy(valid.contains), Set(remoteIDs).count == remoteIDs.count else { return false }
@@ -1112,11 +1206,17 @@ final class ConfigStore: ObservableObject {
     }
 
     private func applyRouteSelection(fakeID: UUID, remoteID: UUID) -> ConfigSaveOutcome? {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return .failed(reason)
+        }
         guard let index = config.fakes.firstIndex(where: { $0.id == fakeID }),
               config.fakes[index].orderedRemoteIDs.contains(remoteID) else { return nil }
         config.fakes[index].selectedRemoteID = remoteID == config.fakes[index].remoteID ? nil : remoteID
         router.update(config)
         router.selectRemote(fakeID: fakeID, remoteID: remoteID)
+        // 前端镜像：手动切换意图随写入发给核心，使其覆盖核心里自动回退的粘性首选。
+        coreSync?.noteSelection(fakeID: fakeID, remoteID: remoteID)
         let outcome = save()
         Log.shared.log("route select: \(config.fakes[index].fakeModelID) -> \(remoteID)")
         return outcome
@@ -1125,6 +1225,10 @@ final class ConfigStore: ObservableObject {
     /// 新增一个路由；fakeModelID 全局唯一，为空或重复则拒绝。
     @discardableResult
     func addFake(fakeModelID: String, remoteID: UUID?) -> Bool {
+        if let reason = coreEditRefusal {
+            configSaveError = reason
+            return false
+        }
         let id = fakeModelID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !id.isEmpty else {
             Log.shared.log("fake: 拒绝 — model id 为空")
@@ -1146,6 +1250,7 @@ final class ConfigStore: ObservableObject {
     func removeFake(id: UUID) {
         guard let idx = config.fakes.firstIndex(where: { $0.id == id }) else { return }
         let fake = config.fakes.remove(at: idx)
+        config.extensions.replaceGroupMember(.route, old: fake.id.uuidString, new: nil)
         router.update(config)
         save()
         Log.shared.log("fake: 删除 \(fake.fakeModelID)（剩 \(config.fakes.count) 个 fake）")
@@ -1210,6 +1315,7 @@ final class ConfigStore: ObservableObject {
     /// 编辑一个 fake；返回中文错误信息，nil = 成功
     @discardableResult
     func updateFake(id: UUID, fakeModelID: String, remoteID: UUID?) -> String? {
+        if let reason = coreEditRefusal { return reason }
         guard let idx = config.fakes.firstIndex(where: { $0.id == id }) else {
             Log.shared.log("fake: 更新失败 — \(id) 不存在")
             return "这个 fake model 已不存在"
@@ -1279,6 +1385,7 @@ final class ConfigStore: ObservableObject {
 
     @discardableResult
     func addRemote(_ remote: RemoteModel) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let parsed = splitProviderModel(remote.name)
         let provider = parsed.provider.trimmingCharacters(in: .whitespacesAndNewlines)
         let displayModel = parsed.model.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -1301,6 +1408,11 @@ final class ConfigStore: ObservableObject {
         let endpoints = Self.normalizedEndpoints(remote.apiEndpoints)
         if let error = Self.validateEndpoints(endpoints) { return error }
         remote.apiEndpoints = endpoints
+        if let raw = remote.homepage {
+            let resolved = Self.resolveHomepage(raw)
+            if let error = resolved.error { return error }
+            remote.homepage = resolved.value
+        }
         config.remotes.append(remote)
         router.update(config)
         save()
@@ -1308,9 +1420,13 @@ final class ConfigStore: ObservableObject {
         return nil
     }
 
+    /// `homepage`：新供应商的主页；nil / 空串 = 不设置，非法则整体拒绝（不新增任何记录），
+    /// 合法则统一写给该供应商的全部记录（含尚无模型的空壳）。
     @discardableResult
     func addProvider(name: String, modelIDs: [String], apiKey: String,
-                     extraHeaders: [String: String], apiEndpoints: APIEndpointSettings) -> String? {
+                     extraHeaders: [String: String], apiEndpoints: APIEndpointSettings,
+                     homepage: String? = nil) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
         guard !config.remotes.contains(where: { splitProviderModel($0.name).provider == name })
@@ -1320,10 +1436,14 @@ final class ConfigStore: ObservableObject {
         guard Set(models).count == models.count else { return "模型 ID 重复" }
         let endpoints = Self.normalizedEndpoints(apiEndpoints)
         if let error = Self.validateEndpoints(endpoints) { return error }
+        let resolvedHomepage = Self.resolveHomepage(homepage ?? "")
+        if let error = resolvedHomepage.error { return error }
+        let homepage = resolvedHomepage.value
         if models.isEmpty {
             config.remotes.append(
                 RemoteModel(id: UUID(), name: "\(name) · ", apiKey: apiKey, model: "",
-                            extraHeaders: extraHeaders, apiEndpoints: endpoints))
+                            extraHeaders: extraHeaders, apiEndpoints: endpoints,
+                            homepage: homepage))
             router.update(config)
             save()
             Log.shared.log("provider: 新增 \(name)（暂无模型，连接配置已保存）")
@@ -1331,7 +1451,7 @@ final class ConfigStore: ObservableObject {
         }
         config.remotes.append(contentsOf: models.map {
             RemoteModel(id: UUID(), name: "\(name) · \($0)", apiKey: apiKey, model: $0,
-                        extraHeaders: extraHeaders, apiEndpoints: endpoints)
+                        extraHeaders: extraHeaders, apiEndpoints: endpoints, homepage: homepage)
         })
         router.update(config)
         save()
@@ -1352,12 +1472,15 @@ final class ConfigStore: ObservableObject {
         else { return (nil, members, "该供应商的 API Key 不一致，请先在供应商设置中统一") }
         guard members.allSatisfy({ $0.extraHeaders == first.extraHeaders })
         else { return (nil, members, "该供应商的额外请求头不一致，请先在供应商设置中统一") }
+        guard members.allSatisfy({ $0.homepage == first.homepage })
+        else { return (nil, members, "该供应商的主页不一致，请先在供应商设置中统一") }
         return (first, members, nil)
     }
 
     /// 新增供应商下的模型：连接来源、凭据和协议配置复制该供应商的统一配置。
     @discardableResult
     func addModel(provider: String, model: String) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty else { return "模型 ID 不能为空" }
         let (template, members, error) = unifiedProviderConfig(provider)
@@ -1366,7 +1489,8 @@ final class ConfigStore: ObservableObject {
 
         let remote = RemoteModel(id: UUID(), name: "\(provider) · \(model)",
                                  apiKey: first.apiKey, model: model, extraHeaders: first.extraHeaders,
-                                 apiEndpoints: first.apiEndpoints, source: first.source)
+                                 apiEndpoints: first.apiEndpoints, source: first.source,
+                                 homepage: first.homepage)
         config.remotes.append(remote)
         // 首个真实模型接管连接配置后，供应商空壳不再需要。
         config.remotes.removeAll {
@@ -1381,6 +1505,7 @@ final class ConfigStore: ObservableObject {
     /// 编辑模型只改模型 ID 与名称；Base URL、API Key、请求头沿用当前供应商配置。
     @discardableResult
     func updateModel(id: UUID, model: String) -> String? {
+        if let reason = coreEditRefusal { return reason }
         guard let idx = config.remotes.firstIndex(where: { $0.id == id }) else {
             Log.shared.log("remote: 更新失败 — \(id) 不存在")
             return "这个模型已不存在"
@@ -1396,6 +1521,9 @@ final class ConfigStore: ObservableObject {
         let name = current.name.range(of: " · ") == nil ? model : "\(provider) · \(model)"
         config.remotes[idx].name = name
         config.remotes[idx].model = model
+        if !config.remotes.contains(where: { splitProviderModel($0.name).provider == provider }) {
+            config.extensions.replaceGroupMember(.provider, old: provider, new: splitProviderModel(name).provider)
+        }
         router.update(config)
         save()
         Log.shared.log("remote: 更新 \(name) → \(config.remotes[idx].endpointSummary)")
@@ -1404,9 +1532,16 @@ final class ConfigStore: ObservableObject {
 
     /// 供应商共用字段一次提交，模型 ID 和路由引用保持不变。改名到已存在的供应商
     /// 一律拒绝；合法改名时同步迁移扩展里保存的供应商名。连接器来源的供应商只允许
-    /// 改名，拒绝改接口 / 凭据 / 请求头（凭据由扩展自身持有，native 端点恒为关闭）。
+    /// 改名，拒绝改接口 / 凭据 / 请求头（凭据由扩展自身持有，native 端点恒为关闭）；
+    /// 主页只是展示元数据，连接器供应商同样可改。
+    ///
+    /// `homepage`：nil = 保留现有值（含改名时随各模型一起保留）；空串 / 纯空白 = 清空；
+    /// 其余先经 `ProviderHomepage.normalized` 校验，非法则整体拒绝（不做任何改动），
+    /// 合法则统一写给该供应商的全部记录（含空壳）。
     func updateProvider(_ provider: String, name: String, apiEndpoints: APIEndpointSettings?,
-                        apiKey: String?, extraHeaders: [String: String]?) -> String? {
+                        apiKey: String?, extraHeaders: [String: String]?,
+                        homepage: String? = nil) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
         guard name == provider || !config.remotes.contains(where: { splitProviderModel($0.name).provider == name }) else {
@@ -1419,16 +1554,23 @@ final class ConfigStore: ObservableObject {
             return "连接器供应商只支持改名，不支持修改接口、凭据或请求头"
         }
         if let apiEndpoints, let error = Self.validateEndpoints(apiEndpoints) { return error }
+        var newHomepage: String?
+        if let homepage {
+            let resolved = Self.resolveHomepage(homepage)
+            if let error = resolved.error { return error }
+            newHomepage = resolved.value
+        }
         let sources = Set(indices.map { config.remotes[$0].source })
         for i in indices {
             config.remotes[i].name = "\(name) · \(config.remotes[i].model)"
             if let apiEndpoints { config.remotes[i].apiEndpoints = apiEndpoints }
             if let apiKey { config.remotes[i].apiKey = apiKey }
             if let extraHeaders { config.remotes[i].extraHeaders = extraHeaders }
+            if homepage != nil { config.remotes[i].homepage = newHomepage }
         }
         if name != provider {
-            migrateProviderSelection(from: provider, to: name)
             migrateConnectorProviderName(from: provider, to: name, sources: sources)
+            config.extensions.replaceGroupMember(.provider, old: provider, new: name)
             BuiltinExtensions.providerRenamed(from: provider, to: name, in: &config)
         }
         router.update(config)
@@ -1441,6 +1583,7 @@ final class ConfigStore: ObservableObject {
     @discardableResult
     func updateConnectorProvider(_ provider: String, name: String,
                                  enabledEndpoints: Set<EndpointKind>) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let name = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !name.isEmpty, !name.contains(" · ") else { return "供应商名称不能为空或包含 · 分隔符" }
         guard name == provider || !config.remotes.contains(where: { splitProviderModel($0.name).provider == name })
@@ -1464,8 +1607,8 @@ final class ConfigStore: ObservableObject {
         }
         binding.enabledEndpoints = enabledEndpoints
         if name != provider {
-            migrateProviderSelection(from: provider, to: name)
             binding.providerName = name
+            config.extensions.replaceGroupMember(.provider, old: provider, new: name)
             BuiltinExtensions.providerRenamed(from: provider, to: name, in: &config)
         }
         config.extensions.setConnectorSettings(binding, for: settingsKey)
@@ -1473,14 +1616,6 @@ final class ConfigStore: ObservableObject {
         save()
         Log.shared.log("provider: 更新连接器 \(name)（\(indices.count) 个模型，端点 \(enabledEndpoints.map(\.rawValue).sorted().joined(separator: ","))）")
         return nil
-    }
-
-    private func migrateProviderSelection(from old: String, to new: String) {
-        var names = config.extensions.chatToResponses.providerNames
-        guard names.contains(old) else { return }
-        names.remove(old)
-        names.insert(new)
-        config.extensions.chatToResponses.providerNames = names
     }
 
     /// 供应商改名时同步迁移其连接器绑定名：只对「被改名远端自身 source 对应的已注册
@@ -1515,8 +1650,8 @@ final class ConfigStore: ObservableObject {
         let provider = splitProviderModel(remote.name).provider
         // 该供应商最后一个模型被删 → 清掉扩展选择与该来源连接器绑定，重新添加同名供应商不会幽灵继承。
         if !config.remotes.contains(where: { splitProviderModel($0.name).provider == provider }) {
-            config.extensions.chatToResponses.providerNames.remove(provider)
             clearConnectorBinding(ifProvider: provider, source: remote.source)
+            config.extensions.replaceGroupMember(.provider, old: provider, new: nil)
             BuiltinExtensions.providerRemoved(provider, in: &config)
         }
         var unbound: [String] = []
@@ -1545,11 +1680,11 @@ final class ConfigStore: ObservableObject {
         guard !removed.isEmpty else { return [] }
         let ids = Set(removed.map(\.id))
         config.remotes.removeAll { ids.contains($0.id) }
-        config.extensions.chatToResponses.providerNames.remove(provider)
         for source in Set(removed.map(\.source)) {
             clearConnectorBinding(ifProvider: provider, source: source)
         }
         BuiltinExtensions.providerRemoved(provider, in: &config)
+        config.extensions.replaceGroupMember(.provider, old: provider, new: nil)
 
         var unbound: [String] = []
         for i in config.fakes.indices {
@@ -1577,6 +1712,7 @@ final class ConfigStore: ObservableObject {
     /// 预校验失败时不做任何改动。返回可展示的错误，nil = 成功。
     @discardableResult
     func applyModelCatalogSelection(provider: String, choices: Set<String>, selected: Set<String>) -> String? {
+        if let reason = coreEditRefusal { return reason }
         let trim: (String) -> String = { $0.trimmingCharacters(in: .whitespacesAndNewlines) }
         let wanted = selected.intersection(choices)
         let canonicalWanted = wanted.map(trim)
@@ -1675,6 +1811,10 @@ final class ConfigStore: ObservableObject {
             let baseURL = normalizeBaseURL(setting.baseURL)
             if baseURL.isEmpty { return "\(kind.displayName) 已启用，请填写 Base URL" }
             if !isValidHTTPURL(baseURL) { return "\(kind.displayName) 的 Base URL 必须是有效的 http/https 地址" }
+            if kind == .images, let path = URL(string: baseURL)?.path.lowercased(),
+               ["/images", "/images/generations", "/images/edits", "/images/variations"].contains(where: { path.hasSuffix($0) }) {
+                return "Images 的 Base URL 请填写接口前缀（如 https://api.openai.com/v1），不含 /images 及操作路径"
+            }
         }
         return enabled == 0 ? "至少启用一种接口协议" : nil
     }
@@ -1682,6 +1822,8 @@ final class ConfigStore: ObservableObject {
     /// 写入磁盘；返回可检查的写盘结果。
     @discardableResult
     func save() -> ConfigSaveOutcome {
+        // 前端镜像：不写盘，乐观修改排入对核心的异步串行写入（未连接则回滚并拒绝）。
+        if let coreSync { return coreSync.submit() }
         guard !writeBlocked else {
             Log.shared.log("config: 跳过写盘 — 磁盘配置文件解析失败，保护原文件不被覆盖")
             return .blocked
@@ -1700,6 +1842,10 @@ final class ConfigStore: ObservableObject {
     }
 
     private func saveOrderInBackground() {
+        if let coreSync {
+            _ = coreSync.submit()
+            return
+        }
         guard !writeBlocked else {
             configSaveError = "排序未保存：磁盘配置无法解析，请修正文件后重新加载。"
             return
@@ -1724,7 +1870,14 @@ final class ConfigStore: ObservableObject {
         persistence.flush()
     }
 
+    /// 等待前端镜像对核心的在途 / 待发写入全部结束；核心宿主立即返回。
+    func awaitCoreWrites() async {
+        await coreSync?.waitUntilIdle()
+    }
+
     func reloadFromDisk() {
+        // 前端镜像没有本地配置文件可重载。
+        guard coreSync == nil else { return }
         guard FileManager.default.fileExists(atPath: configURL.path) else {
             Log.shared.log("reload: \(configURL.path) 不存在，跳过")
             return
@@ -1732,7 +1885,6 @@ final class ConfigStore: ObservableObject {
         do {
             guard let data = try persistence.changedData() else { return }
             let shouldPersistMigration = ConfigStore.hasLegacyRemoteFields(data)
-                || ConfigStore.hasLegacyTransportFields(data)
             let decoded = try JSONDecoder().decode(AppConfig.self, from: data)
             // 文件已可解析：解除写盘保护与错误提示。
             // 仅当确有错误态时才赋值 —— @Published 每次赋值都会发 objectWillChange，
@@ -1740,14 +1892,15 @@ final class ConfigStore: ObservableObject {
             writeBlocked = false
             if configLoadError != nil { configLoadError = nil }
             let oldPort = config.port
-            let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(decoded)
+            let (homepageNormalized, didNormalizeHomepages) = ConfigStore.normalizeHomepages(decoded)
+            let (baseNormalized, didNormalizeBaseURLs) = ConfigStore.normalizeBaseURLs(homepageNormalized)
             let (merged, didMerge) = ConfigStore.mergeDuplicateRemotes(baseNormalized)
             let (normalizedFakes, didNormalizeFakes) = ConfigStore.normalizeFakes(merged)
-            let (prunedChat, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
-            let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedChat,
+            let (prunedSelections, didPruneSelection) = ConfigStore.pruneExtensionSelections(normalizedFakes)
+            let (prunedConfig, didPruneConnector) = ConfigStore.pruneConnectorBindings(prunedSelections,
                                                                                        registry: registry)
-            let needsPersist = didNormalizeBaseURLs || didMerge || didNormalizeFakes
-                || didPruneSelection || didPruneConnector || shouldPersistMigration
+            let needsPersist = didNormalizeHomepages || didNormalizeBaseURLs || didMerge
+                || didNormalizeFakes || didPruneSelection || didPruneConnector || shouldPersistMigration
             // 文件监控也会收到本应用的写入；相同内容无需再次发布，但仍须保留迁移写回。
             if prunedConfig == config, !needsPersist {
                 return
@@ -1760,6 +1913,9 @@ final class ConfigStore: ObservableObject {
             if needsPersist {
                 if shouldPersistMigration {
                     Log.shared.log("reload: 迁移旧远端字段为三协议配置，写回文件")
+                }
+                if didNormalizeHomepages {
+                    Log.shared.log("reload: 规范化 / 统一供应商主页（清除非法值），写回文件")
                 }
                 if didNormalizeBaseURLs {
                     Log.shared.log("reload: 规范化远端 Base URL，写回文件")
@@ -1789,25 +1945,114 @@ final class ConfigStore: ObservableObject {
         }
     }
 
+    // MARK: 核心配置同步（核心宿主 ⇄ 前端镜像）
+
+    /// 前端镜像是否允许写入：核心宿主恒为 true；镜像要求已连接核心。
+    var isEditable: Bool { coreSync == nil || isCoreConnected }
+
+    /// 前端镜像未连接核心时的拒绝原因；核心宿主 / 已连接为 nil。
+    private var coreEditRefusal: String? { coreSync?.refusal }
+
+    /// 【核心宿主】当前配置的脱敏快照，供 `GET /api/v1/config`、SSE 与 PUT 成功响应使用。
+    /// 活动路由取自 `router`（含自动回退后的粘性首选与手动切换）。
+    func coreSnapshot() -> CoreConfigSnapshot {
+        var active: [UUID: UUID] = [:]
+        for fake in config.fakes {
+            if let remoteID = router.activeRemoteID(fakeID: fake.id) { active[fake.id] = remoteID }
+        }
+        return CoreConfigSnapshot(config: CoreConfigRedaction.redact(config),
+                                  revision: coreRevision, activeRouteIDs: active)
+    }
+
+    /// 【前端镜像】接收核心推送的快照（首次连接、SSE 事件、重连后）。
+    /// 入口校验 UUID 唯一性、引用与端口，不合法则忽略并经 `configLoadError` 报告；
+    /// 有写入在途 / 待发时只暂存，不覆盖正在提交的修改；过期（revision 更小）的快照忽略。
+    /// - Parameter port: 核心实际监听端口，用于「运行中」状态。
+    func acceptCoreSnapshot(_ snapshot: CoreConfigSnapshot, port: Int) {
+        guard let coreSync else { return }
+        if let problem = CoreConfigValidator.validate(snapshot.config) {
+            configLoadError = "核心配置快照无效，已忽略：\(problem)"
+            Log.shared.log("core config: 快照校验失败，已忽略：\(problem)")
+            return
+        }
+        coreSync.accept(snapshot, port: port)
+        if !isCoreConnected { isCoreConnected = true }
+        if runningPort != port { runningPort = port }
+    }
+
+    /// 【前端镜像】核心连接断开：作废在途写入、丢弃排队修改，镜像保留最后确认的配置供只读显示；
+    /// 此后一切写入被拒绝（不发请求），直到下一次 `acceptCoreSnapshot`。
+    func disconnectCore() {
+        guard let coreSync else { return }
+        coreSync.disconnect()
+        if isCoreConnected { isCoreConnected = false }
+        if runningPort != nil { runningPort = nil }
+    }
+
+    /// 【核心宿主】应用前端的 `PUT /api/v1/config` 请求体，返回新的脱敏快照。
+    ///
+    /// 流程：解码 → revision 校验（过期抛 `.conflict(最新快照)`）→ 还原占位符 → 校验 → 与重载相同的规范化
+    /// → 先落盘、成功后才改内存并更新 router（落盘失败不改任何状态）→ 应用手动切换意图。
+    /// 与现有配置完全一致且无切换意图时不写盘、revision 不变。
+    /// 宿主应在成功后向所有 SSE 订阅者推送返回的快照（活动路由可能在 revision 不变时改变）。
+    func applyCoreEdit(_ body: Data) throws -> CoreConfigSnapshot {
+        guard coreSync == nil else { throw CoreConfigError.notCoreHost }
+        let edit: CoreConfigEdit
+        do {
+            edit = try JSONDecoder().decode(CoreConfigEdit.self, from: body)
+        } catch {
+            throw CoreConfigError.malformedBody
+        }
+        guard edit.baseRevision == coreRevision else { throw CoreConfigError.conflict(coreSnapshot()) }
+        guard !writeBlocked else { throw CoreConfigError.writeBlocked }
+
+        let plan = try CoreConfigPlanner.plan(edit, current: config, registry: registry)
+        if plan.candidate != config {
+            switch persistence.save(plan.candidate) {
+            case .saved:
+                break
+            case .failed(let reason):
+                throw CoreConfigError.saveFailed(reason)
+            case .changedOnDisk:
+                throw CoreConfigError.saveFailed("config changed on disk")
+            }
+            config = plan.candidate
+            router.update(config)
+            Log.shared.log("core config: 已应用前端编辑 (\(config.remotes.count) remotes, \(config.fakes.count) fakes)")
+        }
+        for (fakeID, remoteID) in plan.selections {
+            router.selectRemote(fakeID: fakeID, remoteID: remoteID)
+        }
+        if configSaveError != nil { configSaveError = nil }
+        return coreSnapshot()
+    }
+
+    /// 把核心快照装进前端镜像（仅 `CoreConfigSync` 调用）：配置、router、活动路由、revision。
+    func applyCoreMirror(_ snapshot: CoreConfigSnapshot) {
+        guard coreSync != nil else { return }
+        if config != snapshot.config { config = snapshot.config }
+        router.update(snapshot.config)
+        router.replaceActiveRemoteIDs(snapshot.activeRouteIDs)
+        coreRevision = snapshot.revision
+        if configLoadError != nil { configLoadError = nil }
+    }
+
     // MARK: 服务
 
-    func startServer() {
+    func startServer(management: ManagementHandler? = nil, fallback: (@Sendable (AutoFallbackEvent) -> Void)? = nil) {
         guard !started else { return }
         started = true
         // EZSWITCH_PORT 可覆盖监听端口；兼容旧 MODELROUTER_PORT，便于并行启动调试实例。
         let environment = ProcessInfo.processInfo.environment
         let port = (environment["EZSWITCH_PORT"] ?? environment["MODELROUTER_PORT"])
             .flatMap(Int.init) ?? config.port
-        let notifications = AutoFallbackNotificationService.shared
         let s = RouterServer(router: router, usageStore: usageStore,
                              extensionRegistry: registry,
-                             onAutoFallback: { event in
-                                 Task { @MainActor in notifications.receive(event) }
-                             })
+                             onAutoFallback: fallback, management: management)
         server = s
         do {
             try s.start(port: port)
-            runningPort = port
+            runningPort = s.boundPort
             Log.shared.log("server: listening on http://127.0.0.1:\(port)")
         } catch {
             serverError = "Server failed on port \(port): \(error)"
@@ -1868,48 +2113,32 @@ final class ConfigStore: ObservableObject {
         return order.map { RemoteGroup(provider: $0, remotes: buckets[$0]!) }
     }
 
-    // MARK: Chat → Responses 扩展
+    // MARK: 供应商与路由分组
 
-    /// 只切换总开关：保留已选供应商，不改动任何 native 配置。
-    func setChatToResponsesEnabled(_ enabled: Bool) {
-        guard config.extensions.chatToResponses.enabled != enabled else { return }
-        config.extensions.chatToResponses.enabled = enabled
-        router.update(config)
-        save()
-        Log.shared.log("extension chatToResponses: enabled=\(enabled)")
-    }
-
-    /// 勾选/取消供应商。取消始终允许；勾选要求该供应商全部模型 Chat 可用。
-    /// 不满足时返回短中文原因且不做改动。
-    @discardableResult
-    func setChatToResponsesProvider(_ provider: String, selected: Bool) -> String? {
-        let name = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard config.remotes.contains(where: { splitProviderModel($0.name).provider == name }) else {
-            return "供应商已不存在，请重新打开设置"
+    /// 跨组拖放可同时改变路由顺序，两项只提交一次。前端异步失败由 CoreConfigSync 统一回滚。
+    func saveOrganization(_ settings: ExtensionSettings, routes: [FakeModel]? = nil) throws {
+        if let reason = coreEditRefusal { throw CoreConfigError.invalid(reason) }
+        guard !writeBlocked else { throw CoreConfigError.writeBlocked }
+        let old = config
+        var next = old
+        next.extensions = settings
+        if let routes { next.fakes = routes }
+        guard next != old else { return }
+        config = next
+        if routes != nil { router.update(next) }
+        func restore() {
+            config = old
+            if routes != nil { router.update(old) }
         }
-        if selected {
-            if let reason = chatToResponsesUnavailableReason(for: name) { return reason }
-            config.extensions.chatToResponses.providerNames.insert(name)
-        } else {
-            config.extensions.chatToResponses.providerNames.remove(name)
+        switch save() {
+        case .saved, .submitted: break
+        case .blocked:
+            restore()
+            throw CoreConfigError.writeBlocked
+        case .failed(let reason):
+            if coreSync == nil { restore() }
+            throw CoreConfigError.saveFailed(reason)
         }
-        router.update(config)
-        save()
-        Log.shared.log("extension chatToResponses: \(name) selected=\(selected)")
-        return nil
-    }
-
-    /// nil = 可选；否则返回不可选的短中文原因。
-    func chatToResponsesUnavailableReason(for provider: String) -> String? {
-        let name = provider.trimmingCharacters(in: .whitespacesAndNewlines)
-        let members = config.remotes.filter { splitProviderModel($0.name).provider == name }
-        guard !members.isEmpty else { return "供应商不存在" }
-        let usable = members.allSatisfy { remote in
-            let chat = remote.apiEndpoints.chat
-            let url = ConfigStore.normalizeBaseURL(chat.baseURL)
-            return chat.enabled && !url.isEmpty && ConfigStore.isValidHTTPURL(url)
-        }
-        return usable ? nil : "需先为该供应商启用 Chat Completions 并填写有效的 Base URL"
     }
 
     // MARK: 连接器扩展（通用）
@@ -1942,6 +2171,7 @@ final class ConfigStore: ObservableObject {
     @discardableResult
     func addConnectorProvider(source: RemoteSource, settingsKey: String,
                               modelIDs: [String], named name: String) -> String? {
+        if let reason = coreEditRefusal { return reason }
         // 只允许经登记的连接器来源创建记录：原生 HTTP 来源与未注册/键不匹配的来源一律拒绝，
         // 避免误用通用 API 造出「禁端点 .api 记录」或绑定到错误的设置键。
         guard !source.isAPI else { return "原生 HTTP 来源不能作为连接器供应商" }

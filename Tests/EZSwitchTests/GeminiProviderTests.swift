@@ -213,7 +213,7 @@ struct GeminiProviderTests {
     // MARK: - UI
 
     @Test func geminiIsTheFourthProtocolWithNativeExampleBase() {
-        #expect(EndpointKind.allCases == [.chat, .responses, .messages, .gemini])
+        #expect(EndpointKind.allCases == [.chat, .responses, .messages, .gemini, .images])
         #expect(EndpointSettingsEditorLogic.exampleBaseURL(for: .gemini)
                 == "https://generativelanguage.googleapis.com/v1beta")
         // 原生 Gemini 没有 transport：默认禁用，开关直接落到 enabled。
