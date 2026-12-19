@@ -46,7 +46,8 @@ hdiutil create \
 
 echo "==> 校验磁盘映像"
 hdiutil verify "$DMG_PATH"
-shasum -a 256 "$DMG_PATH" > "$DMG_PATH.sha256"
+# 用户下载两个附件后可在同一目录直接运行 shasum -a 256 -c。
+(cd "$DIST_DIR" && shasum -a 256 "$DMG_NAME" > "$DMG_NAME.sha256")
 if [[ "${1:-}" != "--skip-build" ]]; then
     rm -rf "$APP_BUNDLE"
 fi
