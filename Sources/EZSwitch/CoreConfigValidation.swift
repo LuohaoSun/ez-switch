@@ -15,7 +15,7 @@ enum CoreConfigValidator {
         var remoteIDs = Set<UUID>()
         for remote in config.remotes {
             guard remoteIDs.insert(remote.id).inserted else {
-                return "远端 ID 重复：\(remote.id.uuidString)"
+                return "模型记录 UUID 重复：\(remote.id.uuidString)"
             }
         }
 
@@ -23,13 +23,13 @@ enum CoreConfigValidator {
         var routeModelIDs = Set<String>()
         for fake in config.fakes {
             guard fakeIDs.insert(fake.id).inserted else {
-                return "路由 ID 重复：\(fake.id.uuidString)"
+                return "路由记录 UUID 重复：\(fake.id.uuidString)"
             }
             guard !fake.fakeModelID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                return "路由模型 ID 不能为空"
+                return "路由 ID 不能为空"
             }
             guard routeModelIDs.insert(fake.fakeModelID).inserted else {
-                return "路由模型 ID 重复：\(fake.fakeModelID)"
+                return "路由 ID 重复：\(fake.fakeModelID)"
             }
             let ordered = fake.orderedRemoteIDs
             guard ordered.allSatisfy(remoteIDs.contains) else {
@@ -89,7 +89,7 @@ enum CoreConfigValidator {
     static func residualPlaceholderProblem(_ config: AppConfig, remoteIDs: Set<UUID>) -> String? {
         for remote in config.remotes where remoteIDs.contains(remote.id) {
             if remote.apiKey.contains(CoreConfigRedaction.placeholder) {
-                return "\(remote.name)：API Key 含有占位符 \(CoreConfigRedaction.placeholder)，请重新输入完整的 Key"
+                return "\(remote.name)：API Key 含有占位符 \(CoreConfigRedaction.placeholder)，请重新输入完整的 API Key"
             }
             for name in remote.extraHeaders.keys.sorted()
             where remote.extraHeaders[name]?.contains(CoreConfigRedaction.placeholder) == true {

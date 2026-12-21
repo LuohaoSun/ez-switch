@@ -421,7 +421,7 @@ struct RouteWorkspaceView: View {
                 else { ui.collapsedProviders.remove(group.provider) }
             },
             accessibilityLabel: "供应商 \(group.provider)，\(group.modelRemotes.count) 个模型"
-                + (pendingCredentials > 0 ? "，\(pendingCredentials) 个待配置凭据" : ""),
+                + (pendingCredentials > 0 ? "，" + ProviderModelCopy.pendingCount(pendingCredentials) : ""),
             help: !searching && !store.groups(.provider).isEmpty ? "拖动标题到目标分组标题或组内卡片可移动供应商" : "展开或收起"
         ) {
             // 品牌图标 + 名称 + 状态行：收起后仍能一眼看到是谁、有几个模型、是否缺凭据。
@@ -442,7 +442,7 @@ struct RouteWorkspaceView: View {
                         if pendingCredentials > 0 {
                             Image(systemName: "exclamationmark.circle.fill")
                                 .foregroundStyle(AppDesign.warning)
-                                .help("\(pendingCredentials) 个模型待配置凭据")
+                                .help(ProviderModelCopy.pendingCount(pendingCredentials))
                         }
                     } else {
                         providerStatusLine(modelCount: group.modelRemotes.count,
@@ -497,15 +497,15 @@ struct RouteWorkspaceView: View {
         }
     }
 
-    /// 标题下的状态行：模型数 + 待凭据提示（只在需要时出现，用警告色）。
+    /// 标题下的状态行：模型数 + 待配置凭据提示（只在需要时出现，用警告色）。
     private func providerStatusLine(modelCount: Int, pendingCredentials: Int) -> some View {
         HStack(spacing: 6) {
             Text(modelCount == 0 ? "尚无模型" : "\(modelCount) 个模型")
                 .foregroundStyle(.secondary)
             if pendingCredentials > 0 {
-                Label("\(pendingCredentials) 待凭据", systemImage: "exclamationmark.circle.fill")
+                Label("\(pendingCredentials) 个\(ProviderModelCopy.pendingCredentials)", systemImage: "exclamationmark.circle.fill")
                     .foregroundStyle(AppDesign.warning)
-                    .help("\(pendingCredentials) 个模型待配置凭据")
+                    .help(ProviderModelCopy.pendingCount(pendingCredentials))
             }
         }
         .font(.caption)
@@ -545,8 +545,8 @@ struct RouteWorkspaceView: View {
 
     @ViewBuilder
     private func routeMenu(_ fake: FakeModel) -> some View {
-        Button("编辑路由 ID…") { ui.sheet = .route(fake.id) }
-        Button("复制路由 ID") { copyText(fake.fakeModelID) }
+        Button(RouteCopy.editID + "…") { ui.sheet = .route(fake.id) }
+        Button(RouteCopy.copyID) { copyText(fake.fakeModelID) }
         MoveGroupMenu(store: store, kind: .route, member: fake.id.uuidString)
         Divider()
         Button("删除路由…", role: .destructive) { ui.routeToDelete = fake.id }
@@ -575,7 +575,7 @@ struct RouteWorkspaceView: View {
         }
         return VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 8) {
-                panelTitle("路由 ID", count: store.config.fakes.count,
+                panelTitle(RouteCopy.fieldTitle, count: store.config.fakes.count,
                            help: "共 \(store.config.fakes.count) 条路由")
                 Spacer(minLength: 0)
                 WorkspaceSearchField(query: $ui.routeQuery, kind: .route)
@@ -653,7 +653,7 @@ struct RouteWorkspaceView: View {
                     .toggleStyle(.switch)
                     .controlSize(.small)
                     .font(.caption)
-                    .help("当前模型失败时自动切换到下一个候选")
+                    .help("当前模型发生可重试的错误时，自动切换到下一个候选模型")
                     Menu {
                         routeMenu(fake)
                     } label: {
@@ -729,9 +729,7 @@ struct RouteWorkspaceView: View {
     private var modelDeleteMessage: String {
         guard let id = ui.remoteToDelete,
               let remote = store.config.remotes.first(where: { $0.id == id }) else { return "" }
-        let affected = store.config.fakes.filter { $0.orderedRemoteIDs.contains(id) }.count
-        return ModelDeleteCopy.message(provider: splitProviderModel(remote.name).provider,
-                                       model: remote.model, affectedRouteCount: affected)
+        return ModelDeleteCopy.message(for: remote, routes: store.config.fakes)
     }
 }
 

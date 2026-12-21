@@ -440,10 +440,10 @@ struct TPSPopover: View {
 
     private var usageValue: String {
         guard usage.isAvailable else { return "暂不可用" }
-        return usage.todayTokens.map { UsageFormat.compact($0) + " Tokens" } ?? "读取中…"
+        return usage.todayTokens.map { UsageFormat.compact($0) + " Token" } ?? "读取中…"
     }
 
-    /// 缓存率列取定宽（容纳「缓存率 100.0%」），数值左右变化时右侧箭头不动。
+    /// 缓存命中率列为完整百分比留出空间。
     private var usageRow: some View {
         Button { openSection(.usage) } label: {
             TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
@@ -452,9 +452,9 @@ struct TPSPopover: View {
                     Text("今日用量")
                     Text(usageValue).fontWeight(.semibold).monospacedDigit()
                     Spacer(minLength: 8)
-                    Text("缓存率 \(UsageFormat.cacheRateText(usage.cacheRate))")
+                    Text("\(UsageSortKey.cacheRate.title) \(UsageFormat.cacheRateText(usage.cacheRate))")
                         .monospacedDigit().foregroundStyle(.secondary)
-                        .frame(minWidth: 82, alignment: .trailing)
+                        .frame(minWidth: 108, alignment: .trailing)
                     chevron
                 }
                 .font(.callout).lineLimit(1)

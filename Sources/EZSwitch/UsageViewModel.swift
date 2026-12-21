@@ -243,7 +243,7 @@ enum UsageCacheRate {
     /// 命中率不可知的原因；nil 表示命中率已知。
     static func unknownReason(for totals: UsageTotals) -> String? {
         if totals.cachedInputAttempts == 0 { return "上游未上报缓存用量" }
-        if totals.cacheReportedInput <= 0 { return "上报缓存的尝试没有输入 token" }
+        if totals.cacheReportedInput <= 0 { return "上报缓存用量的尝试没有输入 Token" }
         return nil
     }
 
@@ -297,11 +297,11 @@ enum PerformanceSortKey: String, CaseIterable, Identifiable {
         switch self {
         case .name: return "名称"
         case .failureRate: return "失败率"
-        case .requests: return "请求"
-        case .ttftMean: return "平均 TTFT"
+        case .requests: return PerformanceLabel.requests
+        case .ttftMean: return PerformanceLabel.ttft
         case .networkShare: return "建连+上传"
-        case .tpsIncludingTTFT: return "平均 TPS(含TTFT)"
-        case .tpsExcludingTTFT: return "平均 TPS"
+        case .tpsIncludingTTFT: return PerformanceLabel.tpsIncludingTTFT
+        case .tpsExcludingTTFT: return PerformanceLabel.tps
         }
     }
 
@@ -404,8 +404,8 @@ enum UsageSortKey: String, CaseIterable, Identifiable {
         case .total: return "总 Token"
         case .input: return "输入"
         case .output: return "输出"
-        case .cached: return "缓存"
-        case .cacheRate: return "缓存率"
+        case .cached: return "缓存命中"
+        case .cacheRate: return "缓存命中率"
         }
     }
 
@@ -779,7 +779,7 @@ final class UsageViewModel: ObservableObject {
     /// 分子分母都只取「上报了缓存」的那部分尝试，不声称覆盖全部流量。
     var cacheRateHelp: String {
         let totals = scopedTotals
-        var lines = ["缓存命中率 = 已上报缓存 token ÷ 上报了缓存的那些尝试的输入 token"]
+        var lines = ["缓存命中率 = 缓存命中 Token ÷ 已上报缓存用量的尝试的输入 Token"]
         if let reason = cacheRateUnknownReason {
             lines.append("\(reason)，命中率未知")
             return lines.joined(separator: "\n")

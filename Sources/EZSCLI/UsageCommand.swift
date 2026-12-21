@@ -278,7 +278,7 @@ struct PerformanceReportSummary: Decodable, Equatable {
     var ttftMeanMS: Double?
     /// Average request-level first-output latency (ms), including fallback waiting.
     var requestTTFTMeanMS: Double?
-    /// Average output throughput (tok/s) counting TTFT in the window.
+    /// Average output throughput (Token/s) counting TTFT in the window.
     var tpsIncludingTTFT: Double?
     /// Request-scope variant of `tpsIncludingTTFT`, including fallback waiting.
     var requestTpsIncludingTTFT: Double?
@@ -537,7 +537,7 @@ enum UsageTextFormatter {
 
     static func rate(_ tokensPerSecond: Double?) -> String {
         guard let tokensPerSecond, tokensPerSecond.isFinite, tokensPerSecond >= 0 else { return "—" }
-        return String(format: "%.1f tok/s", tokensPerSecond)
+        return String(format: "%.1f Token/s", tokensPerSecond)
     }
 
     // Average metrics. The overall summary is always request scope
@@ -607,8 +607,8 @@ enum UsageTextFormatter {
             "\(indent)Successful streaming: \(count(summary.successfulStreamingAttempts))/\(count(summary.attempts)) attempts",
             "\(indent)TTFT samples: \(count(summary.requestTTFTSamples ?? 0))  "
                 + "TPS samples: \(count(summary.tpsSamples))",
-            "\(indent)Average TTFT: \(duration(requestTTFTMean(summary)))",
-            "\(indent)Average TPS (incl TTFT): \(rate(requestTpsIncludingTTFT(summary)))",
+            "\(indent)TTFT: \(duration(requestTTFTMean(summary)))",
+            "\(indent)TPS (incl TTFT): \(rate(requestTpsIncludingTTFT(summary)))",
         ]
     }
 
@@ -632,8 +632,8 @@ enum UsageTextFormatter {
                 + "Successful streaming \(count(summary.successfulStreamingAttempts))/\(count(summary.attempts)) attempts",
             "    TTFT samples \(count(ttftSampleCount(summary, grouping: grouping)))  "
                 + "TPS samples \(count(summary.tpsSamples))",
-            "    Average TTFT \(duration(groupTTFTMean(summary, grouping: grouping)))  "
-                + "Average TPS (incl TTFT) \(rate(groupTpsIncludingTTFT(summary, grouping: grouping)))",
+            "    TTFT \(duration(groupTTFTMean(summary, grouping: grouping)))  "
+                + "TPS (incl TTFT) \(rate(groupTpsIncludingTTFT(summary, grouping: grouping)))",
         ]
     }
 

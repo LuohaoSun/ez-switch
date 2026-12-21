@@ -377,32 +377,32 @@ struct UsageView: View {
     private var overviewTotals: UsageTotals { model.scopedTotals }
 
     private var totalTile: some View {
-        metricTile(title: "总 Token", value: overviewTotals.total,
+        metricTile(title: UsageSortKey.total.title, value: overviewTotals.total,
                    reported: max(overviewTotals.inputAttempts, overviewTotals.outputAttempts),
-                   attempts: overviewTotals.attempts, unit: "Tokens",
+                   attempts: overviewTotals.attempts, unit: "Token",
                    helpNote: "总 Token = 输入 + 输出；缓存命中已包含在输入中，未上报的分项不作估算。",
                    primary: true, accent: AppDesign.brand)
     }
 
     private var inputTile: some View {
-        metricTile(title: "输入", value: overviewTotals.input,
+        metricTile(title: UsageSortKey.input.title, value: overviewTotals.input,
                    reported: overviewTotals.inputAttempts,
-                   attempts: overviewTotals.attempts, unit: "Tokens",
+                   attempts: overviewTotals.attempts, unit: "Token",
                    helpNote: coverageSummary,
                    accent: AppDesign.chartInput)
     }
 
     private var outputTile: some View {
-        metricTile(title: "输出", value: overviewTotals.output,
+        metricTile(title: UsageSortKey.output.title, value: overviewTotals.output,
                    reported: overviewTotals.outputAttempts,
-                   attempts: overviewTotals.attempts, unit: "Tokens",
+                   attempts: overviewTotals.attempts, unit: "Token",
                    accent: AppDesign.chartOutput)
     }
 
     private var cachedTile: some View {
-        metricTile(title: "缓存命中", value: overviewTotals.cachedInput,
+        metricTile(title: UsageSortKey.cached.title, value: overviewTotals.cachedInput,
                    reported: overviewTotals.cachedInputAttempts,
-                   attempts: overviewTotals.attempts, unit: "Tokens", helpNote: "输入的子集",
+                   attempts: overviewTotals.attempts, unit: "Token", helpNote: "输入的子集",
                    accent: AppDesign.chartInput.opacity(0.45))
     }
 
@@ -411,7 +411,7 @@ struct UsageView: View {
     /// 常态下的「命中/输入」公式不再常驻，口径留在 tooltip。
     private var cacheRateTile: some View {
         let caption = model.cacheRateCaption
-        return StatTile(title: "缓存命中率",
+        return StatTile(title: UsageSortKey.cacheRate.title,
                         value: UsageFormat.cacheRateText(model.cacheHitRate),
                         caption: caption == "命中/输入" ? "" : caption,
                         help: model.cacheRateHelp,
@@ -516,16 +516,6 @@ struct UsageView: View {
         )
     }
 
-    /// 列头文案：与总览指标同名（缓存命中 / 缓存命中率），表头、指标卡与口径说明用同一套词。
-    private func displayTitle(_ key: UsageSortKey) -> String {
-        switch key {
-        case .total: return "总 Token"
-        case .cached: return "缓存命中"
-        case .cacheRate: return "缓存命中率"
-        case .name, .input, .output: return key.title
-        }
-    }
-
     /// 列头即排序入口：点击按该列排序，再次点击反向；当前排序列右侧显示方向箭头。
     /// 与性能表列头同款，箭头隐藏时保留同宽占位，避免列表横向跳动。
     private func headerCell(_ key: UsageSortKey) -> some View {
@@ -533,14 +523,15 @@ struct UsageView: View {
         return Button {
             model.toggleUsageSort(key)
         } label: {
-            SortHeaderLabel(title: displayTitle(key),
+            SortHeaderLabel(title: key.title,
                             leading: key == .name,
                             isActive: isActive,
-                            ascending: model.usageSortAscending)
+                            ascending: model.usageSortAscending,
+                            allowsWrapping: key == .cacheRate)
         }
         .buttonStyle(.plain)
         .help(headerHelp(key))
-        .accessibilityLabel("按\(displayTitle(key))列排序")
+        .accessibilityLabel("按\(key.title)列排序")
         .accessibilityValue(isActive
                             ? (model.usageSortAscending ? "已按升序排列" : "已按降序排列")
                             : "未排序")
@@ -567,7 +558,7 @@ struct UsageView: View {
         }
     }
 
-    /// 各列统计口径；输入 / 缓存 / 缓存率的措辞与单元格 tooltip 保持一致。
+    /// 各列统计口径；输入 / 缓存 / 缓存命中率的措辞与单元格 tooltip 保持一致。
     private func columnHelp(_ key: UsageSortKey) -> String {
         switch key {
         case .name:
@@ -575,13 +566,13 @@ struct UsageView: View {
         case .total:
             return "总 Token = 输入 + 输出；缓存命中已包含在输入中。"
         case .input:
-            return "输入 token 总量（含缓存命中）。"
+            return "输入 Token 总量（含缓存命中）。"
         case .output:
-            return "输出 token 总量。"
+            return "输出 Token 总量。"
         case .cached:
-            return "缓存命中 token，是输入的子集。"
+            return "缓存命中 Token，是输入的子集。"
         case .cacheRate:
-            return "缓存命中率 = 已上报缓存 ÷ 已上报输入；未上报或无输入时无值（—）。"
+            return "缓存命中率 = 缓存命中 Token ÷ 同一批尝试的输入 Token。只统计上报了缓存用量的尝试，无有效数据时显示 —。"
         }
     }
 

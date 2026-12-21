@@ -13,7 +13,8 @@ implementation:
 2. Production Swift contains no real `.backgroundExtensionEffect(` call. The
    comment in `SettingsView.swift` that explains why it is banned is not a call.
 3. Primary pages do not inline the retired card template: the 4% black shadow,
-   `controlBackgroundColor` fill and 9% primary-color stroke it used.
+    `controlBackgroundColor` fill and 9% primary-color stroke it used.
+4. UI strings avoid retired names for metrics, routes and actions.
 
 It intentionally does not police literal corner radii, spacing values or every
 `shadow(` call: graph nodes, tiles and rows legitimately use their own shapes.
@@ -70,7 +71,23 @@ SURFACE_WRAPPER = re.compile(r"func\s+(cardSurface|ezsCardSurface)\s*\(")
 FORBIDDEN_WRAPPER_BODY = ("shadow(", "strokeBorder(", "clipShape(", ".fill(")
 
 
-def sanitize(source: str) -> str:
+RETIRED_TERMS = (
+    (r"平均\s*(?:TTFT|TPS)|含等待\s*TPS|生成\s*TPS|TPS\s*\(含\s*TTFT\)|TPS（含TTFT）", "TTFT / TPS（含 TTFT） / TPS"),
+    (r"缓存率", "缓存命中率"),
+    (r"(?<![A-Za-z0-9_])Tokens(?![A-Za-z0-9_])|(?:输入|输出|缓存|表中) token\b", "Token"),
+    (r"输出中 reasoning", "推理 Token"),
+    (r"未报告用量|未收到上游用量报告", "未上报用量"),
+    (r"路由模型 ID|(?:本机|本地|固定)模型 ID", "路由 ID"),
+    (r"^上游模型$|^目标模型 ID$", "模型 ID"),
+    (r"模型目录", "模型列表"),
+    (r"凭据待配置|待凭据", "待配置凭据"),
+    (r"已保存的 Key|完整的 Key", "API Key"),
+    (r"已折叠", "已收起"),
+    (r"EZSwitch 路由", "EZ Switch 路由"),
+)
+
+
+def sanitize(source: str, literals: list[tuple[int, str]] | None = None) -> str:
     """Blank out comments and string contents, preserving newlines and offsets.
 
     Comments must not count as calls or declarations. String contents must not
@@ -98,15 +115,19 @@ def sanitize(source: str) -> str:
                         out.append("\n")
                     i += 1
         elif source.startswith('"""', i):
+            start = i + 3
             out.append("   ")
             i += 3
             while i < n and not source.startswith('"""', i):
                 out.append("\n" if source[i] == "\n" else " ")
                 i += 1
+            if literals is not None:
+                literals.append((start, source[start:i]))
             if i < n:
                 out.append("   ")
                 i += 3
         elif source[i] == '"':
+            start = i + 1
             out.append('"')
             i += 1
             while i < n:
@@ -115,6 +136,8 @@ def sanitize(source: str) -> str:
                     out.append("  ")
                     i += 2
                 elif char == '"':
+                    if literals is not None:
+                        literals.append((start, source[start:i]))
                     out.append('"')
                     i += 1
                     break
@@ -160,7 +183,15 @@ def check(root: Path) -> list[str]:
     sanitized: dict[Path, str] = {}
     for path in files:
         try:
-            sanitized[path] = sanitize(path.read_text(encoding="utf-8"))
+            source = path.read_text(encoding="utf-8")
+            literals: list[tuple[int, str]] = []
+            sanitized[path] = sanitize(source, literals)
+            for start, literal in literals:
+                for pattern, replacement in RETIRED_TERMS:
+                    match = re.search(pattern, literal)
+                    if match:
+                        violations.append(f"{path.relative_to(ROOT)}:{line_of(source, start + match.start())}: "
+                                          f"`{match.group()}` → `{replacement}`")
         except (OSError, UnicodeDecodeError) as error:
             violations.append(f"{path.relative_to(ROOT)}: unreadable ({error})")
 

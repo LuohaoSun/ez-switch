@@ -200,13 +200,14 @@ private struct FreePane: View {
     private var state: FreeSettings { FreeSettings.read(store.config.extensions) }
     private var supportsManual: Bool { session.connected && session.version.compare("2.0.4", options: .numeric) != .orderedAscending }
     private var supported: Bool { session.connected && session.health?.supportsProviderCatalog == true }
+    private let updateHint = "当前核心不支持获取模型列表。请在「通用」中更新核心。"
 
     private func change(_ enabled: Bool, interval: Int? = nil, refresh: Bool = false) {
         do {
             var next = state
             if enabled {
                 guard supported || (supportsManual && refresh && next.enabled) else {
-                    throw CoreConfigError.invalid("请先更新到支持供应商模型目录查询的核心。")
+                    throw CoreConfigError.invalid(updateHint)
                 }
                 try FreeMerge.validateRoute(in: store.config, state: next)
             }
@@ -233,11 +234,11 @@ private struct FreePane: View {
         let info = state
         let count = store.config.fakes.first { $0.id == info.routeID && $0.fakeModelID == "free" }?.orderedRemoteIDs.count ?? 0
         ExtensionCard(title: "Free 模型", systemImage: "sparkles",
-                      summary: "汇总所有供应商中模型 ID 含 free 的模型，自动维护路由 free。",
+                      summary: "将各供应商中模型 ID 含 free 的模型加入 free 路由。",
                       isEnabled: Binding(get: { info.enabled }, set: { change($0) })) {
             VStack(alignment: .leading, spacing: 10) {
                 HStack {
-                    Text("路由 ID").foregroundStyle(.secondary)
+                    Text(RouteCopy.fieldTitle).foregroundStyle(.secondary)
                     Text("free").monospaced().textSelection(.enabled)
                     CountBadge(count: count)
                     Spacer()
@@ -251,9 +252,9 @@ private struct FreePane: View {
                     Button("立即更新") { change(true, refresh: true) }.disabled(!info.enabled || !supportsManual)
                 }
                 if !supported {
-                    Text("前端同步需要核心支持模型目录查询。请在「通用」中更新核心。").foregroundStyle(AppDesign.warning)
+                    Text(updateHint).foregroundStyle(AppDesign.warning)
                 } else if info.enabled && (info.request != info.completed || info.remainingLease(now: Int(Date().timeIntervalSince1970)) > 0) {
-                    Text("正在更新模型目录…").foregroundStyle(.secondary)
+                    Text(ProviderCatalogCopy.fetching).foregroundStyle(.secondary)
                 }
                 if let updated = info.updated {
                     Text("上次更新 \(Date(timeIntervalSince1970: Double(updated)).formatted(date: .abbreviated, time: .shortened))")
@@ -267,8 +268,8 @@ private struct FreePane: View {
                 else if let error = info.problem, info.enabled && info.request == info.completed {
                     Text(error).foregroundStyle(AppDesign.danger)
                 }
-                Text((info.interval == 0 ? "仅点击「立即更新」时拉取。" : "菜单栏应用运行时自动更新，退出后暂停，下次启动时补齐到期更新。")
-                     + "并发拉取，3 秒超时。匹配不区分大小写，名称含 free 不保证免费。停用后保留路由和已导入的模型。")
+                Text((info.interval == 0 ? "请点击「立即更新」手动刷新。" : "菜单栏应用运行时自动更新，退出后暂停，下次启动时补齐到期更新。")
+                     + "并发获取各供应商的模型列表，3 秒超时。匹配不区分大小写，模型 ID 含 free 不保证免费。停用后保留路由和已导入的模型。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }

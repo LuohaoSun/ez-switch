@@ -331,9 +331,9 @@ enum CoreConfigSyncInvalidConfig: String, CaseIterable, Sendable {
              .remoteRemovedWhileStillRouted: return "引用了不存在的模型"
         case .selectedRemoteOutsideCandidates: return "手动选择不在候选列表中"
         case .selectionTargetOutsideRoute, .selectionForUnknownRoute: return "手动切换的目标不在该路由的候选列表中"
-        case .duplicateRemoteID: return "远端 ID 重复"
-        case .duplicateRouteID: return "路由 ID 重复"
-        case .duplicateRouteModelID: return "路由模型 ID 重复"
+        case .duplicateRemoteID: return "模型记录 UUID 重复"
+        case .duplicateRouteID: return "路由记录 UUID 重复"
+        case .duplicateRouteModelID: return "路由 ID 重复"
         case .portZero, .portTooLarge: return "端口必须在 1–65535 之间"
         }
     }

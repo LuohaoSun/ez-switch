@@ -1,5 +1,15 @@
 import Foundation
 
+/// 性能总览、明细、活动详情及复制文本共用同一组名称。统计范围由帮助说明。
+enum PerformanceLabel {
+    static let requests = "请求数"
+    static let ttft = "TTFT"
+    static let ttftDescription = "\(ttft)（等待首个有效输出的时长）"
+    static let tps = "TPS"
+    static let tpsIncludingTTFT = "\(tps)（含 \(ttft)）"
+    static let rateUnit = "Token/秒"
+}
+
 /// 各阶段互不重叠，单位为毫秒。单次尝试的 priorWaitMS 恒为 0。
 struct TTFTBreakdown: Codable, Equatable, Sendable {
     var preparationMS: Double

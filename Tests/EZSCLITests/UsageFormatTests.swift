@@ -148,10 +148,10 @@ struct UsageFormatTests {
         let report = try performance(UsageFixture.performanceObject(grouping: "route"))
         let text = UsageTextFormatter.renderPerformance(report, options: UsageOptions())
         #expect(text.hasPrefix("Performance (route)\nOverall basis: request scope (includes fallback)\n"))
-        #expect(text.contains("  Average TTFT: 1.50 s"))
-        #expect(text.contains("  Average TPS (incl TTFT): 38.0 tok/s"))
+        #expect(text.contains("  TTFT: 1.50 s"))
+        #expect(text.contains("  TPS (incl TTFT): 38.0 Token/s"))
         #expect(text.contains("Groups — basis: request (includes fallback)"))
-        #expect(text.contains("    Average TTFT 1.50 s  Average TPS (incl TTFT) 38.0 tok/s"))
+        #expect(text.contains("    TTFT 1.50 s  TPS (incl TTFT) 38.0 Token/s"))
         // The upstream attempt value (1200 ms) is not the request-scope number shown here.
         #expect(!text.contains("1.20 s"))
     }
@@ -162,9 +162,9 @@ struct UsageFormatTests {
         let report = try performance(UsageFixture.performanceObject(grouping: "model"))
         let text = UsageTextFormatter.renderPerformance(report, options: UsageOptions())
         #expect(text.hasPrefix("Performance (model)\nOverall basis: request scope (includes fallback)\n"))
-        #expect(text.contains("  Average TTFT: 1.50 s"))
+        #expect(text.contains("  TTFT: 1.50 s"))
         #expect(text.contains("Groups — basis: upstream attempt"))
-        #expect(text.contains("    Average TTFT 1.20 s  Average TPS (incl TTFT) 42.3 tok/s"))
+        #expect(text.contains("    TTFT 1.20 s  TPS (incl TTFT) 42.3 Token/s"))
     }
 
     @Test func durationAndRateHelpersUseExplicitUnits() {
@@ -175,7 +175,7 @@ struct UsageFormatTests {
         #expect(UsageTextFormatter.duration(Double.nan) == "—")
         #expect(UsageTextFormatter.duration(Double.infinity) == "—")
         #expect(UsageTextFormatter.duration(-1) == "—")
-        #expect(UsageTextFormatter.rate(42.34) == "42.3 tok/s")
+        #expect(UsageTextFormatter.rate(42.34) == "42.3 Token/s")
         #expect(UsageTextFormatter.rate(nil) == "—")
         #expect(UsageTextFormatter.rate(Double.nan) == "—")
         #expect(UsageTextFormatter.rate(-2) == "—")
@@ -189,8 +189,8 @@ struct UsageFormatTests {
         let report = try performance(UsageFixture.performanceObject(groupCount: 0, summary: summary, groups: []))
         let text = UsageTextFormatter.renderPerformance(report, options: UsageOptions())
         #expect(text.contains("No performance data recorded."))
-        #expect(text.contains("  Average TTFT: —"))
-        #expect(text.contains("  Average TPS (incl TTFT): —"))
+        #expect(text.contains("  TTFT: —"))
+        #expect(text.contains("  TPS (incl TTFT): —"))
     }
 
     /// The summary always reports request-level samples; the group rows use the
@@ -217,7 +217,7 @@ struct UsageFormatTests {
         let report = try performance(UsageFixture.performanceObject(grouping: "route", summary: summary))
         let text = UsageTextFormatter.renderPerformance(report, options: UsageOptions())
         #expect(text.contains("  TTFT samples: 0  TPS samples: 3"))
-        #expect(text.contains("  Average TTFT: —"))
+        #expect(text.contains("  TTFT: —"))
         #expect(!text.contains("Warning:"))
     }
 

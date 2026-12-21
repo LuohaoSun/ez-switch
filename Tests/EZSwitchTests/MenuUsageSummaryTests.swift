@@ -288,7 +288,7 @@ struct MenuUsageSummaryTests {
         #expect(!summary.menuTitle.contains("已知"))   // 覆盖不完整时不再常驻"（已知）"后缀
     }
 
-    // MARK: - 缓存率
+    // MARK: - 缓存命中率
 
     /// 转调共用实现（与用量页同一口径与格式），避免菜单与页面文案漂移。
     private func cacheRate(input: Int?, cachedInput: Int?) -> Double? {
@@ -299,7 +299,7 @@ struct MenuUsageSummaryTests {
         UsageFormat.cacheRateText(rate)
     }
 
-    /// 上游同时上报输入与缓存命中：缓存率 = 缓存命中的输入 ÷ 输入。
+    /// 上游同时上报输入与缓存命中：缓存命中率 = 缓存命中的输入 ÷ 输入。
     @Test
     func cacheRateUsesCachedOverReportedInput() async {
         let summary = MenuUsageSummary(load: { _, _ in
@@ -311,7 +311,7 @@ struct MenuUsageSummaryTests {
         await summary.waitForIdle()
 
         #expect(summary.cacheRate == 0.25)
-        #expect(summary.menuTitle.contains("缓存率 25.0%"))
+        #expect(summary.menuTitle.contains("缓存命中率 25.0%"))
     }
 
     /// 上游未上报缓存用量：属于缺失，不能显示成精确的 0%。
@@ -326,7 +326,7 @@ struct MenuUsageSummaryTests {
         await summary.waitForIdle()
 
         #expect(summary.cacheRate == nil)
-        #expect(summary.menuTitle.contains("缓存率 —"))
+        #expect(summary.menuTitle.contains("缓存命中率 —"))
         #expect(!summary.menuTitle.contains("0.0%"))
     }
 
@@ -342,7 +342,7 @@ struct MenuUsageSummaryTests {
         await summary.waitForIdle()
 
         #expect(summary.cacheRate == nil)
-        #expect(summary.menuTitle.contains("缓存率 —"))
+        #expect(summary.menuTitle.contains("缓存命中率 —"))
     }
 
     /// 上游明确上报缓存命中为 0：是精确的 0%，与"缺失"区分开。
@@ -357,7 +357,7 @@ struct MenuUsageSummaryTests {
         await summary.waitForIdle()
 
         #expect(summary.cacheRate == 0)
-        #expect(summary.menuTitle.contains("缓存率 0.0%"))
+        #expect(summary.menuTitle.contains("缓存命中率 0.0%"))
     }
 
     /// 部分上报（覆盖不完整）时不再常驻"（已知）"后缀，说明改到 tooltip。
@@ -375,7 +375,7 @@ struct MenuUsageSummaryTests {
         #expect(summary.isCompleteCoverage == false)
         #expect(!summary.menuTitle.contains("已知"))
         #expect(!summary.menuTitle.contains("（已知）"))
-        #expect(summary.menuTitle.contains("缓存率 20.0%"))
+        #expect(summary.menuTitle.contains("缓存命中率 20.0%"))
         #expect(summary.menuHelp.contains("部分上游尝试未上报用量"))
         #expect(summary.menuHelp.contains("部分记录未上报缓存用量"))
     }
@@ -396,7 +396,7 @@ struct MenuUsageSummaryTests {
         #expect(!summary.menuHelp.contains("各字段覆盖可能不同"))
     }
 
-    /// 缓存率取值的边界：缺失 / 零分母一律 nil；文本为一位小数百分比。
+    /// 缓存命中率取值的边界：缺失 / 零分母一律 nil；文本为一位小数百分比。
     @Test
     func cacheRateHelperCoversMissingAndFormatting() {
         #expect(cacheRate(input: nil, cachedInput: 10) == nil)
@@ -411,7 +411,7 @@ struct MenuUsageSummaryTests {
         #expect(cacheRateText(0.005) == "0.5%")
     }
 
-    /// 走真实 store：只有真正上报了缓存 token 的记录才计入缓存率。
+    /// 走真实 store：只有真正上报了缓存 Token 的记录才计入缓存命中率。
     @Test
     func realStoreCacheRateFollowsReportedCachedTokens() async throws {
         let directory = FileManager.default.temporaryDirectory
@@ -424,7 +424,7 @@ struct MenuUsageSummaryTests {
                                notificationCenter: center)
         let summary = MenuUsageSummary(store: store, coalesceInterval: 0, notificationCenter: center)
 
-        // 未上报缓存 token：缓存率缺失，不显示成精确的 0%。
+        // 未上报缓存 Token：缓存命中率缺失，不显示成精确的 0%。
         store.record(UsageRecord(requestID: UUID(), timestamp: Date(), routeID: "r1", routeName: "R1",
                                  remoteID: "m1", provider: "OpenAI", model: "gpt-4o", endpoint: "chat",
                                  attempt: 1, status: 200, outcome: "success", durationMS: 5,
@@ -432,7 +432,7 @@ struct MenuUsageSummaryTests {
         try await store.flush()
         #expect(await waitUntil { summary.todayTokens == 15 })
         #expect(summary.cacheRate == nil)
-        #expect(summary.menuTitle.contains("缓存率 —"))
+        #expect(summary.menuTitle.contains("缓存命中率 —"))
 
         // 补一条上报缓存命中的记录：输入 20、缓存 6 → 30%。
         // 之前那条没上报缓存的 10 个输入不进分母，避免稀释命中率。
@@ -443,6 +443,6 @@ struct MenuUsageSummaryTests {
         try await store.flush()
         #expect(await waitUntil { summary.todayTokens == 40 })
         #expect(summary.cacheRate == 6.0 / 20.0)
-        #expect(summary.menuTitle.contains("缓存率 30.0%"))
+        #expect(summary.menuTitle.contains("缓存命中率 30.0%"))
     }
 }

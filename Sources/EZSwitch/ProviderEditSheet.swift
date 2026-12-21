@@ -71,7 +71,7 @@ struct ProviderEditSheet: View {
     /// API Key 输入框下的说明。核心下发的脱敏占位符表示“沿用核心保管的原值”，保存时不会被改动。
     private var keyHint: ProviderFormNote {
         if CoreConfigRedaction.isPlaceholder(draft.apiKey) {
-            return ProviderFormNote("已保存的 Key 由核心保管，保持不变即沿用；输入新值会统一应用到全部模型。")
+            return ProviderFormNote("已保存的 API Key 由核心保管。不修改即可沿用，输入新值会应用到全部模型。")
         }
         return draft.mixedKey
             ? ProviderFormNote("各模型的 API Key 不一致，保存后会统一为以上值。", tone: .warning)
@@ -208,7 +208,7 @@ struct ProviderEditSheet: View {
                 if draft.mixedEndpoints {
                     ProviderFormNote("各模型的协议配置不一致，保存后会统一为以上设置。", tone: .warning)
                 }
-                ProviderFormNote("Base URL 填完整前缀；路由器只追加协议相对路径。")
+                ProviderFormNote(ProviderModelCopy.baseURLHint)
             }
         }
     }

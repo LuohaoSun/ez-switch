@@ -118,7 +118,17 @@ struct ProviderIconCatalog {
 
 // MARK: - 共用文案
 
-/// 模型目录（新增供应商的选择阶段、已有供应商的“获取模型列表”sheet）共用的按钮与计数文案。
+/// 供应商侧使用真实的模型 ID，客户端请求时使用 RouteCopy 中的路由 ID。
+enum ProviderModelCopy {
+    static let fieldTitle = "模型 ID"
+    static let copyID = "复制模型 ID"
+    static let emptyError = "模型 ID 不能为空"
+    static let pendingCredentials = "待配置凭据"
+    static let baseURLHint = "为启用的协议填写完整的 Base URL 前缀，核心会自动追加接口路径。"
+    static func pendingCount(_ count: Int) -> String { "\(count) 个模型\(pendingCredentials)" }
+}
+
+/// 新增和编辑供应商、获取模型列表时共用的按钮与计数文案。
 enum ProviderCatalogCopy {
     static let fetchTitle = "获取模型列表"
     static let refetchTitle = "重新获取"
@@ -135,6 +145,8 @@ enum ProviderCatalogCopy {
 /// 路由工作区的删除确认与路由编辑 sheet 的删除确认共用，避免同一操作两套说法。
 enum RouteCopy {
     static let fieldTitle = "路由 ID"
+    static let copyID = "复制路由 ID"
+    static let editID = "编辑路由 ID"
     static let sheetSubtitle = "客户端请求时使用的路由 ID"
     static let emptyError = "路由 ID 不能为空"
     static let deleteTitle = "删除路由？"
@@ -158,6 +170,11 @@ enum RouteCopy {
 
 enum ModelDeleteCopy {
     static let title = "删除供应商模型？"
+
+    static func message(for remote: RemoteModel, routes: [FakeModel]) -> String {
+        message(provider: splitProviderModel(remote.name).provider, model: remote.model,
+                affectedRouteCount: routes.filter { $0.orderedRemoteIDs.contains(remote.id) }.count)
+    }
 
     static func message(provider: String, model: String, affectedRouteCount: Int) -> String {
         let identity = "\(provider) · \(model)"

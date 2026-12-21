@@ -88,15 +88,15 @@ struct ActivityListHeader: View {
             Text("时间").lineLimit(1).activityCell(.leading)
             Text("API 类型").lineLimit(1).activityCell(.leading)
             Text("路由 ID").lineLimit(1).activityCell(.leading)
-            Text("上游模型").lineLimit(1).activityCell(.leading)
+            Text("供应商 / 模型 ID").lineLimit(1).minimumScaleFactor(0.85).activityCell(.leading)
             Text("状态").lineLimit(1).activityCell(.leading)
             Text("输入").lineLimit(1).activityCell(.trailing)
             Text("输出").lineLimit(1).activityCell(.trailing)
-            Text("TTFT")
+            Text(PerformanceLabel.ttft)
                 .lineLimit(1)
                 .activityCell(.trailing)
                 .help("\(ActivityPerformanceHelp.ttft)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TTFT（首字等待）")
+                .accessibilityLabel(PerformanceLabel.ttftDescription)
             Text("耗时").lineLimit(1).activityCell(.trailing)
         }
         .font(ActivityTypeScale.cell)
@@ -196,7 +196,7 @@ struct ActivityRequestRow: View {
             // 首字等待达到慢请求阈值的行，TTFT 数字转琥珀；其余保持次色。
             numberCell(row.ttftText, tint: ActivityFilter.slow.includes(row) ? ActivityTheme.warning : nil)
                 .help("\(ActivityPerformanceHelp.ttft)\n当前：\(row.ttftText)\n\(ActivityPerformanceHelp.validity)")
-                .accessibilityLabel("TTFT（首字等待） \(row.ttftText)")
+                .accessibilityLabel("\(PerformanceLabel.ttftDescription) \(row.ttftText)")
 
             numberCell(row.durationText)
         }
@@ -285,7 +285,7 @@ struct ActivityRequestRow: View {
             }
             if !row.hasUpstream {
                 // 无值：与「—」同一档的最淡色。
-                Text("未绑定上游")
+                Text(row.identityModelText)
                     .font(ActivityTypeScale.cell).foregroundStyle(.tertiary)
                     .lineLimit(1)
             }

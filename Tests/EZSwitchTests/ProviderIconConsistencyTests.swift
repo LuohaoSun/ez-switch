@@ -124,6 +124,14 @@ struct ProviderIconConsistencyTests {
 
     // MARK: 路由 ID 文案
 
+    @Test func routeAndModelActionsUseTheirRespectiveIDs() {
+        #expect(RouteCopy.copyID == "复制路由 ID")
+        #expect(RouteCopy.editID == "编辑路由 ID")
+        #expect(ProviderModelCopy.copyID == "复制模型 ID")
+        #expect(ProviderModelCopy.fieldTitle == "模型 ID")
+        #expect(ProviderModelCopy.pendingCount(2) == "2 个模型待配置凭据")
+    }
+
     @Test func routeIDValidationUsesRouteIDWording() {
         #expect(RouteCopy.validationError("  ", others: []) == "路由 ID 不能为空")
         #expect(RouteCopy.validationError(" gpt-x ", others: ["gpt-x"]) == "路由 ID gpt-x 已存在")

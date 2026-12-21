@@ -22,9 +22,9 @@ struct ProviderModelCatalog {
             case .invalidURL: return "模型列表地址无效"
             case .badResponse(let status): return "获取模型列表失败（HTTP \(status)）"
             case .invalidPayload: return "接口未返回可识别的模型列表"
-            case .connectorManaged: return "该供应商的连接由扩展提供，无法通过接口地址查询模型"
+            case .connectorManaged: return "该供应商的连接由扩展提供，无法通过接口地址获取模型列表"
             case .credentialsRedacted:
-                return "凭据由核心保管，前端无法直接获取已保存供应商的模型列表；请改在核心所在设备获取，或重新输入凭据后再试"
+                return "凭据由核心保管。请更新核心或重新输入凭据，再获取模型列表。"
             }
         }
     }

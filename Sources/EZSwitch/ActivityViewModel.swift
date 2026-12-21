@@ -320,7 +320,7 @@ struct ActivityRowModel: Identifiable, Equatable {
         if let provider = upstreamProvider, let model = upstreamModel, !provider.isEmpty || !model.isEmpty {
             return provider.isEmpty ? model : "\(provider) · \(model)"
         }
-        return "未绑定上游"
+        return "未绑定模型"
     }
 
     var durationText: String { ActivityFormat.elapsed(ms: elapsedMS) }
@@ -378,7 +378,7 @@ struct ActivityRowModel: Identifiable, Equatable {
         guard let selected = selectedAttempt, selected > 1 else { return nil }
         let missing = attempts.filter { $0.attempt < selected && !$0.reportedTokens }.map(\.attempt)
         guard !missing.isEmpty else { return nil }
-        return "第 \(missing.map(String.init).joined(separator: "、")) 次尝试未报告用量；表中 token 来自第 \(selected) 次尝试。"
+        return "第 \(missing.map(String.init).joined(separator: "、")) 次尝试未上报用量，表中 Token 来自第 \(selected) 次尝试。"
     }
 
     /// 请求形状一行：字节数 + 可选的消息条数 / 推理块数（0 明确写「无推理块」）。
@@ -407,11 +407,11 @@ struct ActivityRowModel: Identifiable, Equatable {
             lines.append(attemptChainText ?? "1 次尝试，上游已完成响应。")
         case .failed:
             if didFallback, let chain = attemptChainText {
-                lines.append(chain + "；候选耗尽。")
+                lines.append(chain + "，没有可用的候选模型。")
             } else if let reason = failureReason, !reason.isEmpty {
-                lines.append("\(reason)；没有可用后备。")
+                lines.append("\(reason)，没有可用的候选模型。")
             } else {
-                lines.append("上游请求失败，没有可用后备。")
+                lines.append("上游请求失败，没有可用的候选模型。")
             }
         case .cancelled:
             lines.append("请求已取消。")
@@ -420,29 +420,32 @@ struct ActivityRowModel: Identifiable, Equatable {
         }
 
         if let progressHelp { lines = [progressHelp] }
-        var metrics: [String] = []
-        if let cached = tokens.cachedInput, cached > 0 {
-            metrics.append("输入中缓存命中 \(ActivityFormat.tokens(cached))")
-        }
-        if let write = tokens.cacheWrite, write > 0 {
-            metrics.append("缓存写入 \(ActivityFormat.tokens(write))")
-        }
-        if let reasoning = tokens.reasoning, reasoning > 0 {
-            metrics.append("输出中 reasoning \(ActivityFormat.tokens(reasoning))")
-        }
-        // TTFT 只取 performance 的真实首字度量，绝不用 firstResponseAt（首个字节）代替。
-        if let ttft = performance?.requestTTFTMS ?? performance?.ttftMS {
-            metrics.append("首字 \(ActivityFormat.seconds(ttft / 1000))")
-        }
+        var metrics = detailMetrics(ttft: performance?.requestTTFTMS ?? performance?.ttftMS)
         if attempts.count > 1 { metrics.append("\(attempts.count) 次尝试") }
         if !metrics.isEmpty { lines.append(metrics.joined(separator: " · ")) }
 
         if let note = coverageNote { lines.append(note) }
         if phase == .failed, tokens.input == nil, tokens.output == nil {
-            lines.append("未收到上游用量报告。")
+            lines.append("上游未上报用量。")
         }
         if let shapeLine = requestShapeLine { lines.append(shapeLine) }
         return lines
+    }
+
+    /// 请求与单次尝试使用相同名称。TTFT 只用真实计时，不用首字节到达时刻代替。
+    private func detailMetrics(ttft: Double?) -> [String] {
+        var metrics: [String] = []
+        if let cached = tokens.cachedInput, cached > 0 {
+            metrics.append("缓存命中 \(ActivityFormat.tokens(cached))")
+        }
+        if let write = tokens.cacheWrite, write > 0 {
+            metrics.append("缓存写入 \(ActivityFormat.tokens(write))")
+        }
+        if let reasoning = tokens.reasoning, reasoning > 0 {
+            metrics.append("推理 Token \(ActivityFormat.tokens(reasoning))")
+        }
+        if let ttft { metrics.append("\(PerformanceLabel.ttft) \(ActivityFormat.seconds(ttft / 1000))") }
+        return metrics
     }
 
     /// 逐次尝试详情：这一次为什么结束、切到哪、用量与首字。
@@ -451,7 +454,7 @@ struct ActivityRowModel: Identifiable, Equatable {
         let ordinal = attemptCount > 1 ? "第 \(attemptIndex)/\(attemptCount) 次尝试" : "本次尝试"
         switch phase {
         case .fallenBack:
-            lines.append("\(ordinal)\(attemptFailurePhrase)，已切换到 \(fallbackTo ?? "下一个候选")。")
+            lines.append("\(ordinal)\(attemptFailurePhrase)，已切换到 \(fallbackTo ?? "下一个候选模型")。")
         case .inFlight:
             lines.append("\(ordinal)已发送 · 正在等待上游响应。")
         case .receiving:
@@ -459,30 +462,17 @@ struct ActivityRowModel: Identifiable, Equatable {
         case .succeeded:
             lines.append(attemptCount > 1 ? "\(ordinal)成功完成。" : "本次尝试成功完成。")
         case .failed:
-            lines.append("\(ordinal)\(attemptFailurePhrase)，候选耗尽。")
+            lines.append("\(ordinal)\(attemptFailurePhrase)，没有可用的候选模型。")
         case .cancelled:
             lines.append("请求已取消（\(ordinal)）。")
         }
 
         if let progressHelp { lines = [progressHelp] }
-        var metrics: [String] = []
-        if let cached = tokens.cachedInput, cached > 0 {
-            metrics.append("输入中缓存命中 \(ActivityFormat.tokens(cached))")
-        }
-        if let write = tokens.cacheWrite, write > 0 {
-            metrics.append("缓存写入 \(ActivityFormat.tokens(write))")
-        }
-        if let reasoning = tokens.reasoning, reasoning > 0 {
-            metrics.append("输出中 reasoning \(ActivityFormat.tokens(reasoning))")
-        }
-        // 逐次尝试行只在该次尝试成功时展示首字；失败尝试的残缺计时不作为最终值。
-        if phase == .succeeded, let ttft = performance?.ttftMS {
-            metrics.append("首字 \(ActivityFormat.seconds(ttft / 1000))")
-        }
+        let metrics = detailMetrics(ttft: phase == .succeeded ? performance?.ttftMS : nil)
         if !metrics.isEmpty { lines.append(metrics.joined(separator: " · ")) }
 
         if tokens.input == nil, tokens.output == nil, !phase.isActive {
-            lines.append("本次尝试未收到上游用量报告。")
+            lines.append("本次尝试未上报用量。")
         }
         if let shapeLine = requestShapeLine { lines.append(shapeLine) }
         return lines
@@ -843,8 +833,9 @@ final class ActivityViewModel: ObservableObject {
                 row.attemptProgressText ?? "",
                 "\(ActivityFormat.tokenCell(row.tokens.input))/\(ActivityFormat.tokenCell(row.tokens.output))",
                 row.durationText,
-                "TPS(含TTFT) \(row.tpsIncludingTTFTText)",
-                "TPS \(row.tpsExcludingTTFTText)",
+                "\(PerformanceLabel.ttft) \(row.ttftText)",
+                "\(PerformanceLabel.tpsIncludingTTFT) \(row.tpsIncludingTTFTText)",
+                "\(PerformanceLabel.tps) \(row.tpsExcludingTTFTText)",
             ]
             .filter { !$0.isEmpty }
             .joined(separator: "  ")

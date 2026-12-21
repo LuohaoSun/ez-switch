@@ -247,7 +247,7 @@ struct ActivityViewModelTests {
             attempt(2, provider: "DeepSeek", durationMS: 8400,
                     tokens: UsageTokens(input: 8_920, output: 936)),
         ], didFallback: true, tokens: UsageTokens(input: 8_920, output: 936))
-        #expect(model.coverageNote == "第 1 次尝试未报告用量；表中 token 来自第 2 次尝试。")
+        #expect(model.coverageNote == "第 1 次尝试未上报用量，表中 Token 来自第 2 次尝试。")
     }
 
     @Test("失败请求不伪造 token，并提示未报告")
@@ -260,17 +260,17 @@ struct ActivityViewModelTests {
         #expect(model.tokens.output == nil)
         let lines = model.detailLines.joined(separator: "\n")
         #expect(lines.contains("connect: connection refused"))
-        #expect(lines.contains("未收到上游用量报告。"))
+        #expect(lines.contains("上游未上报用量。"))
     }
 
     @Test("TTFT 只用 performance 度量，不用首字节时刻")
     func ttftComesFromPerformanceOnly() {
         let withTTFT = row(phase: .receiving,
                            performance: UsagePerformance(streaming: true, ttftMS: 700))
-        #expect(withTTFT.detailLines.joined(separator: "\n").contains("首字 0.7 s"))
+        #expect(withTTFT.detailLines.joined(separator: "\n").contains("TTFT 0.7 s"))
 
         let without = row(phase: .receiving, performance: nil)
-        #expect(!without.detailLines.joined(separator: "\n").contains("首字"))
+        #expect(!without.detailLines.joined(separator: "\n").contains("TTFT"))
     }
 
     // MARK: - palette 颜色稳定性
@@ -837,7 +837,7 @@ struct ActivityViewModelTests {
         #expect(newest.ttftText == "100 ms")
         #expect(newest.tpsIncludingTTFTText == "40.0")
         #expect(newest.tpsExcludingTTFTText == "50.0")
-        #expect(model.copyText().contains("TPS(含TTFT) 40.0  TPS 50.0"))
+        #expect(model.copyText().contains("TTFT \(newest.ttftText)  TPS（含 TTFT） 40.0  TPS 50.0"))
 
         #expect(older.attemptIndex == 1)
         #expect(older.attemptCount == 2)

@@ -553,6 +553,7 @@ struct SortHeaderLabel: View {
     let leading: Bool
     let isActive: Bool
     let ascending: Bool
+    var allowsWrapping = false
 
     @StateObject private var hover = HoverState()
 
@@ -590,7 +591,9 @@ struct SortHeaderLabel: View {
     private var text: some View {
         Text(title)
             .foregroundStyle(isActive ? Color.primary : Color.secondary)
-            .lineLimit(1)
+            .lineLimit(allowsWrapping ? 2 : 1)
+            .multilineTextAlignment(leading ? .leading : .trailing)
+            .fixedSize(horizontal: false, vertical: allowsWrapping)
             .minimumScaleFactor(0.8)
             .allowsTightening(true)
     }

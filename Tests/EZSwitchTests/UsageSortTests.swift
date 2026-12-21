@@ -125,7 +125,7 @@ struct UsageSortTests {
     }
 
     @Test func sortKeysHaveExpectedTitlesAndDefaults() {
-        #expect(UsageSortKey.allCases.map(\.title) == ["名称", "总 Token", "输入", "输出", "缓存", "缓存率"])
+        #expect(UsageSortKey.allCases.map(\.title) == ["名称", "总 Token", "输入", "输出", "缓存命中", "缓存命中率"])
         #expect(UsageSortKey.name.defaultAscending)
         #expect(!UsageSortKey.total.defaultAscending)
         #expect(!UsageSortKey.input.defaultAscending)

@@ -414,8 +414,8 @@ struct ModelsPane: View {
             ServiceSummary(store: store).padding(.horizontal, 24).padding(.top, 20)
             HStack {
                 VStack(alignment: .leading, spacing: 4) {
-                    Text("模型路由").font(.title2.bold())
-                    Text("客户端使用固定模型 ID，目标可随时切换。")
+                    Text("路由").font(.title2.bold())
+                    Text("客户端使用固定的路由 ID，可随时切换供应商模型。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 Spacer()
@@ -423,7 +423,7 @@ struct ModelsPane: View {
             }.padding(.horizontal, 24)
             List(selection: $ui.selection) {
                 if store.config.fakes.isEmpty {
-                    EmptyState(title: "添加第一条路由", detail: "先添加供应商模型，再为客户端设置固定的模型 ID。", symbol: "arrow.triangle.branch")
+                    EmptyState(title: "添加第一条路由", detail: "先添加供应商模型，再为客户端设置路由 ID。", symbol: "arrow.triangle.branch")
                 }
                 ForEach(store.config.fakes) { fake in routeRow(fake) }
                     .onMove { offsets, destination in
@@ -440,8 +440,8 @@ struct ModelsPane: View {
             ToolbarItemGroup(placement: .primaryAction) {
                 Button {
                     if let fake = selectedFake { ui.target = FakeEditTarget(fake: fake) }
-                } label: { Label("编辑路由", systemImage: "pencil") }
-                .disabled(selectedFake == nil).help("编辑选中的路由")
+                } label: { Label(RouteCopy.editID, systemImage: "pencil") }
+                .disabled(selectedFake == nil).help(RouteCopy.editID)
                 Button { requestDelete() } label: { Label("删除路由", systemImage: "trash") }
                     .disabled(selectedFake == nil).help("删除选中的路由")
                 Button { ui.target = FakeEditTarget(fake: nil) } label: {
@@ -452,7 +452,7 @@ struct ModelsPane: View {
         .sheet(item: $ui.target) { target in
             FakeEditSheet(store: store, source: target.fake).id(target.id)
         }
-        .alert("删除选中的路由？", isPresented: $ui.confirmDelete) {
+        .alert(RouteCopy.deleteTitle, isPresented: $ui.confirmDelete) {
             Button("取消", role: .cancel) { ui.deletion = nil }
             Button("删除", role: .destructive) {
                 if let fake = ui.deletion { store.removeFake(id: fake.id) }
@@ -460,7 +460,7 @@ struct ModelsPane: View {
                 ui.deletion = nil
             }
         } message: {
-            Text("客户端将无法再使用 \(ui.deletion?.fakeModelID ?? "")。供应商模型会保留。")
+            Text(RouteCopy.deleteMessage(routeID: ui.deletion?.fakeModelID))
         }
     }
 
@@ -484,7 +484,7 @@ struct ModelsPane: View {
                 .frame(maxWidth: 150, alignment: .leading)
                 .fixedSize(horizontal: true, vertical: false)
             Button { copyText(fake.fakeModelID) } label: { Image(systemName: "doc.on.doc") }
-                .buttonStyle(.borderless).help("复制模型 ID").accessibilityLabel("复制模型 ID")
+                .buttonStyle(.borderless).help(RouteCopy.copyID).accessibilityLabel(RouteCopy.copyID)
             Image(systemName: "arrow.right").font(.caption).foregroundStyle(.tertiary)
                 Menu {
                     Button("未绑定") { store.setRoute(fakeID: fake.id, remoteID: nil) }
@@ -506,15 +506,15 @@ struct ModelsPane: View {
                 .menuStyle(.borderlessButton).fixedSize(horizontal: false, vertical: true)
                 .help(remote?.routeLabel ?? "选择目标模型")
             Spacer(minLength: 8)
-            StatusLabel(title: remote == nil ? "未绑定" : remote!.needsCredentials ? "凭据待配置" : "已绑定",
+            StatusLabel(title: remote == nil ? "未绑定" : remote!.needsCredentials ? ProviderModelCopy.pendingCredentials : "已绑定",
                         warning: remote == nil || remote?.needsCredentials == true)
 
         }
         .modifier(NativeListRow())
         .tag(fake.id)
         .contextMenu {
-            Button("编辑…") { ui.target = FakeEditTarget(fake: fake) }
-            Button("复制模型 ID") { copyText(fake.fakeModelID) }
+            Button(RouteCopy.editID + "…") { ui.target = FakeEditTarget(fake: fake) }
+            Button(RouteCopy.copyID) { copyText(fake.fakeModelID) }
             Divider()
             Button("上移") { store.nudgeFake(id: fake.id, by: -1) }
             Button("下移") { store.nudgeFake(id: fake.id, by: 1) }
@@ -557,7 +557,7 @@ struct FakeEditSheet: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            ProviderSheetHeader(title: source == nil ? "添加路由" : "编辑路由",
+            ProviderSheetHeader(title: source == nil ? "添加路由" : RouteCopy.editID,
                                 subtitle: RouteCopy.sheetSubtitle,
                                 symbol: "arrow.triangle.branch")
             Form {
@@ -569,7 +569,7 @@ struct FakeEditSheet: View {
                         if draft.modelTouched, let error = errorText {
                             ProviderFormNote(error, tone: .danger)
                         }
-                        ProviderFormNote("模型绑定和备用顺序在主界面拖拽设置。")
+                        ProviderFormNote("在“供应商与路由”中拖动模型，可添加候选模型或调整自动切换顺序。")
                     }
                 }
             }

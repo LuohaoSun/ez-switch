@@ -301,7 +301,7 @@ struct ActivityTimeline: View {
                     HStack(spacing: 4) {
                         Capsule().fill(kind.color).frame(width: 10, height: 5)
                         Text(kind.rawValue)
-                    }.help(kind == .neutral ? "已取消或没有首字计时的请求" : kind.rawValue)
+                    }.help(kind == .neutral ? "已取消或没有 TTFT 数据的请求" : kind.rawValue)
                 }
                 Spacer()
                 Text("\(lanes.count) 个请求").monospacedDigit()

@@ -127,7 +127,7 @@ struct OrganizationHeader: View {
                 .frame(minHeight: 26).contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .accessibilityValue(collapsed ? "已折叠" : "已展开")
+            .accessibilityValue(collapsed ? "已收起" : "已展开")
             if let group {
                 Menu { actions(group) } label: {
                     Image(systemName: "ellipsis").frame(width: 22, height: 22)

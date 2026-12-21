@@ -148,7 +148,7 @@ struct PerformanceView: View {
     }
 
     private var requestCountTile: some View {
-        StatTile(title: "请求数",
+        StatTile(title: PerformanceLabel.requests,
                  value: UsageFormat.compact(summary.requests),
                  caption: "次 · 尝试 \(PerformanceFormat.samples(summary.attempts))",
                  help: requestCountHelp,
@@ -182,7 +182,7 @@ struct PerformanceView: View {
     private var tpsIncludingTile: some View {
         metricTile(title: PerformanceSortKey.tpsIncludingTTFT.title(for: .route),
                    value: PerformanceFormat.tps(summaryTPSIncludingValue),
-                   unit: "Tokens/秒",
+                   unit: PerformanceLabel.rateUnit,
                    samples: summary.tpsSamples,
                    help: "\(tpsMeanHelp(includingTTFT: true, requestScope: summaryUsesRequestScope))\n\(coverageHelp)",
                    accent: AppDesign.chartOutput)
@@ -191,7 +191,7 @@ struct PerformanceView: View {
     private var tpsExcludingTile: some View {
         metricTile(title: PerformanceSortKey.tpsExcludingTTFT.title(for: .route),
                    value: PerformanceFormat.tps(summaryTPSExcludingValue),
-                   unit: "Tokens/秒",
+                   unit: PerformanceLabel.rateUnit,
                    samples: summary.tpsSamples,
                    help: "\(tpsMeanHelp(includingTTFT: false, requestScope: summaryUsesRequestScope))\n\(coverageHelp)",
                    accent: AppDesign.chartOutput.opacity(0.45))
@@ -199,7 +199,7 @@ struct PerformanceView: View {
 
     /// 请求数口径：去重计数与尝试数并列给出，说明自动切换只计一次。
     private var requestCountHelp: String {
-        "请求数：按 request_id 去重，同一请求的多次自动切换尝试只计一次。\n" +
+        "请求数按请求 ID 去重，同一请求的多次自动切换尝试只计一次。\n" +
         "区间内共 \(summary.attempts) 次转发尝试（含失败 / 取消 / 非流式，均计入请求数）。"
     }
 
@@ -209,8 +209,8 @@ struct PerformanceView: View {
             return "无值：区间内没有上游尝试。"
         }
         return "失败率 = 失败尝试 ÷ 全部上游尝试。\n" +
-        "失败 = outcome 不是 success，取消也计入（本区间取消 \(UsageFormat.exact(summary.cancelledAttempts)) 次）。\n" +
-        "自动切换的每次尝试各自计入；路由前失败的请求没有写入 usage.sqlite，因此不计入。"
+        "取消也计入失败，本区间取消 \(UsageFormat.exact(summary.cancelledAttempts)) 次。\n" +
+        "自动切换的每次尝试分别计入。路由前失败的请求不计入。"
     }
 
     /// 无样本时显示「—」+「无样本」，与有值但为 0 的情况分开；样本数跟在单位后面。
@@ -225,26 +225,26 @@ struct PerformanceView: View {
 
     private func ttftMeanHelp(requestScope: Bool) -> String {
         requestScope
-            ? "平均 TTFT 为请求进入路由器到首个有效输出的平均等待时间，包含自动切换等待。"
-            : "平均 TTFT 为单次上游尝试开始到首个有效输出的平均等待时间，不计此前的自动切换等待。"
+            ? "TTFT 为请求进入路由器到首个有效输出的平均等待时间，包含自动切换等待。"
+            : "TTFT 为单次上游尝试开始到首个有效输出的平均等待时间，不计此前的自动切换等待。"
     }
 
     /// 含 TTFT 的吞吐分母覆盖整个响应期，攒批一次性下发也不失真；
     /// 不含 TTFT 的版本只算生成时长，作为服务端"纯生成速度"的对照，攒批下发时会偏高。
     private func tpsMeanHelp(includingTTFT: Bool, requestScope: Bool = true) -> String {
         if !includingTTFT {
-            return "平均 TPS = 输出 Token 总数 ÷ 生成总时长（秒）。从首个有效输出计时到流结束，输出包含推理 Token。上游集中返回时数值可能偏高，可对照 TPS(含TTFT)。"
+            return "TPS = 输出 Token 总数 ÷ 生成总时长（秒）。从首个有效输出计时到流结束，输出包含推理 Token。上游集中返回时数值可能偏高，可对照 \(PerformanceLabel.tpsIncludingTTFT)。"
         }
         return requestScope
-            ? "平均 TPS(含TTFT) = 输出 Token 总数 ÷（请求 TTFT 总和 + 生成总时长）。时间以秒计，包含自动切换等待。输出包含推理 Token。"
-            : "平均 TPS(含TTFT) = 输出 Token 总数 ÷（单次尝试 TTFT 总和 + 生成总时长）。时间以秒计，不含此前的自动切换等待。输出包含推理 Token。"
+            ? "\(PerformanceLabel.tpsIncludingTTFT) = 输出 Token 总数 ÷（请求 TTFT 总和 + 生成总时长）。时间以秒计，包含自动切换等待。输出包含推理 Token。"
+            : "\(PerformanceLabel.tpsIncludingTTFT) = 输出 Token 总数 ÷（单次尝试 TTFT 总和 + 生成总时长）。时间以秒计，不含此前的自动切换等待。输出包含推理 Token。"
     }
 
     /// 分母解释：只统计成功流式请求，以及包含升级前无性能数据的全部尝试历史。
     private var coverageHelp: String {
         let s = summary
         guard s.attempts > 0 else { return "区间内没有转发尝试，因此没有可统计的性能样本。" }
-        return "区间内共 \(s.attempts) 次转发尝试，其中 \(s.successfulStreamingAttempts) 次为成功完成的流式请求。TTFT、TPS 和 TPS(含TTFT) 仅统计其中数据完整的样本。"
+        return "区间内共 \(s.attempts) 次转发尝试，其中 \(s.successfulStreamingAttempts) 次为成功完成的流式请求。TTFT、TPS 和 \(PerformanceLabel.tpsIncludingTTFT) 仅统计其中数据完整的样本。"
     }
 
     // MARK: - 请求数图表
@@ -304,8 +304,8 @@ struct PerformanceView: View {
     /// 分组口径不再单独占说明行，改为分组控件的 tooltip。
     private var groupingHelp: String {
         isRouteGrouping
-            ? "按路由分组时，TTFT 和 TPS(含TTFT) 包含自动切换等待。"
-            : "按供应商或模型分组时，TTFT 和 TPS(含TTFT) 只计算单次上游尝试。"
+            ? "按路由分组时，TTFT 和 \(PerformanceLabel.tpsIncludingTTFT) 包含自动切换等待。"
+            : "按供应商或模型分组时，TTFT 和 \(PerformanceLabel.tpsIncludingTTFT) 只计算单次上游尝试。"
     }
 
     /// 表头是一条圆角浅底带，行内缩与数据行一致，列宽逐列对齐。
@@ -329,35 +329,22 @@ struct PerformanceView: View {
         )
     }
 
-    /// 两个速率用短标题区分统计范围，完整口径见帮助和辅助功能标签。
-    private func displayTitle(_ key: PerformanceSortKey) -> String {
-        switch key {
-        case .requests: return "请求数"
-        case .failureRate: return "失败率"
-        case .networkShare: return "建连+上传"
-        case .tpsIncludingTTFT: return "含等待 TPS"
-        case .tpsExcludingTTFT: return "生成 TPS"
-        case .name, .ttftMean:
-            return key.columnTitle(for: model.performanceGrouping)
-        }
-    }
-
     /// 列头即排序入口，箭头在数值标题左侧，不影响标题与数字的右边界。
     private func headerCell(_ key: PerformanceSortKey) -> some View {
         let isActive = model.isPerformanceSortActive(key)
-        let spokenTitle = key == .tpsIncludingTTFT || key == .tpsExcludingTTFT
-            ? key.title(for: model.performanceGrouping) : displayTitle(key)
+        let title = key.columnTitle(for: model.performanceGrouping)
         return Button {
             model.togglePerformanceSort(key)
         } label: {
-            SortHeaderLabel(title: displayTitle(key),
+            SortHeaderLabel(title: title,
                             leading: key == .name,
                             isActive: isActive,
-                            ascending: model.performanceSortAscending)
+                            ascending: model.performanceSortAscending,
+                            allowsWrapping: key == .tpsIncludingTTFT)
         }
         .buttonStyle(.plain)
         .help(headerHelp(key))
-        .accessibilityLabel("按\(spokenTitle)排序")
+        .accessibilityLabel("按\(title)排序")
         .accessibilityValue(isActive
                             ? (model.performanceSortAscending ? "已按升序排列" : "已按降序排列")
                             : "未排序")
@@ -393,17 +380,15 @@ struct PerformanceView: View {
         case .name:
             return "名称：当前分组（路由 ID / 供应商 / 模型）的显示名。"
         case .failureRate:
-            return "失败率：失败尝试 ÷ 全部上游尝试；失败 = outcome 不是 success，取消也计入。自动切换的每次尝试各自计入，分母不是请求数；路由前失败未入库，不计入。"
+            return "失败率 = 失败尝试 ÷ 全部上游尝试。取消也计入失败。自动切换的每次尝试分别计入，路由前失败的请求不计入。"
         case .requests:
-            return "请求数：按 request_id 去重；同一请求的自动切换尝试只计一次。"
+            return "请求数按请求 ID 去重，同一请求的自动切换尝试只计一次。"
         case .networkShare:
             return TTFTBreakdownView.shareHelp
         case .ttftMean:
             return ttftMeanHelp(requestScope: isRouteGrouping)
         case .tpsIncludingTTFT:
-            return isRouteGrouping
-                ? tpsMeanHelp(includingTTFT: true)
-                : "平均 TPS(含TTFT) = 输出 Token 总数 ÷（上游尝试 TTFT 总和 + 生成总时长）。时间以秒计，输出包含推理 Token。"
+            return tpsMeanHelp(includingTTFT: true, requestScope: isRouteGrouping)
         case .tpsExcludingTTFT:
             return tpsMeanHelp(includingTTFT: false)
         }
@@ -471,7 +456,7 @@ struct PerformanceView: View {
     /// 无值（没有尝试，「—」）最淡；0% 是明确的零值，用次要色；达到 5% 起用危险色提醒，其余保持主文字色。
     private func failureRateCell(_ s: PerformanceSummary) -> some View {
         let help = s.attempts > 0
-            ? "失败 \(UsageFormat.exact(s.failedAttempts)) / \(UsageFormat.exact(s.attempts)) 次尝试，其中取消 \(UsageFormat.exact(s.cancelledAttempts)) 次。\n失败 = outcome 不是 success；自动切换的每次尝试各自计入。"
+            ? "失败 \(UsageFormat.exact(s.failedAttempts)) / \(UsageFormat.exact(s.attempts)) 次尝试，其中取消 \(UsageFormat.exact(s.cancelledAttempts)) 次。\n自动切换的每次尝试分别计入。"
             : "无值：该分组没有上游尝试。"
         return StatsNumberCell(text: PerformanceFormat.failureRate(s.failureRate),
                                help: help,
@@ -486,7 +471,7 @@ struct PerformanceView: View {
 
     private func requestsCell(_ s: PerformanceSummary) -> some View {
         StatsNumberCell(text: UsageFormat.compact(s.requests),
-                        help: "请求数：\(UsageFormat.exact(s.requests))（按 request_id 去重）\n转发尝试：\(UsageFormat.exact(s.attempts)) 次",
+                         help: "请求数：\(UsageFormat.exact(s.requests))（按请求 ID 去重）\n转发尝试：\(UsageFormat.exact(s.attempts)) 次",
                         isZero: s.requests == 0)
     }
 

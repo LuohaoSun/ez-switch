@@ -245,10 +245,13 @@ struct PerformanceViewModelTests {
     }
 
     @Test func sortKeyTitlesUseTheMetricNames() {
-        #expect(PerformanceSortKey.failureRate.title(for: .model) == "失败率")
-        #expect(PerformanceSortKey.ttftMean.title(for: .model) == "平均 TTFT")
-        #expect(PerformanceSortKey.tpsIncludingTTFT.title(for: .route) == "平均 TPS(含TTFT)")
-        #expect(PerformanceSortKey.tpsExcludingTTFT.title(for: .route) == "平均 TPS")
+        for grouping in UsageGrouping.allCases {
+            let keys: [PerformanceSortKey] = [.requests, .failureRate, .ttftMean, .tpsIncludingTTFT, .tpsExcludingTTFT]
+            let titles = ["请求数", "失败率", "TTFT", "TPS（含 TTFT）", "TPS"]
+            #expect(keys.map { $0.title(for: grouping) } == titles)
+            #expect(keys.map { $0.columnTitle(for: grouping) } == titles)
+        }
+        #expect(PerformanceLabel.rateUnit == "Token/秒")
     }
 
     /// 名称列按自然序比较：数字按数值大小而非逐字符（「路由 2」在「路由 10」前），降序只是反转。
@@ -307,7 +310,7 @@ struct PerformanceViewModelTests {
         #expect(!PerformanceSortKey.requests.defaultAscending)
         #expect(!PerformanceSortKey.failureRate.defaultAscending)
         #expect(PerformanceSortKey.name.title(for: .model) == "名称")
-        #expect(PerformanceSortKey.requests.columnTitle(for: .route) == "请求")
+        #expect(PerformanceSortKey.requests.columnTitle(for: .route) == "请求数")
         #expect(PerformanceSortKey.failureRate.columnTitle(for: .route) == "失败率")
     }
 

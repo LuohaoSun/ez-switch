@@ -16,15 +16,15 @@ mkdir -p "$app/Contents/MacOS"
 # 复用原始格式化和复制逻辑，避免引入同文件中的真实数据库与配置依赖。
 awk '
     BEGIN { print "import SwiftUI\nimport AppKit" }
-    /^enum (UsageFormat|PerformanceFormat) \{/ || /^func copyText\(/ { emit = 1; count++ }
+    /^enum (UsageFormat|PerformanceFormat) \{/ || /^struct UsageDateRange:/ || /^func copyText\(/ { emit = 1; count++ }
     emit { print }
     /^}/ { emit = 0 }
-    END { if (count != 3 || emit) exit 1 }
+    END { if (count != 4 || emit) exit 1 }
 ' "$src/UsageViewModel.swift" "$src/UIComponents.swift" > "$out/DisplaySupport.swift"
 
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -module-name EZSwitchActivityMock \
     "$src"/Activity*.swift "$src"/{LogWindowView,DesignSystem,UsageCardStyle,TTFTBreakdownView}.swift \
-    "$src"/{UsageTypes,PerformanceTypes,RequestShape}.swift "$out/DisplaySupport.swift" \
+    "$src"/{UsageTypes,PerformanceTypes,UsageChartSelection,RequestShape}.swift "$out/DisplaySupport.swift" \
     Scripts/ActivityMock.swift -o "$app/Contents/MacOS/EZSwitchActivityMock"
 
 printf '%s\n' '<?xml version="1.0" encoding="UTF-8"?>

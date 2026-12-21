@@ -34,10 +34,10 @@ struct WorkspaceSearchField: NSViewRepresentable {
         field.setContentHuggingPriority(.defaultLow, for: .horizontal)
         field.placeholderString = "搜索"
         switch kind {
-        case .provider: field.toolTip = "搜索分组、供应商、模型或接口域名 (⌘F)"
+        case .provider: field.toolTip = "搜索分组、供应商、模型 ID 或接口地址 (⌘F)"
         case .route:
             field.routeSearch = true
-            field.toolTip = "搜索路由或分组 (⇧⌘F)"
+            field.toolTip = "搜索分组、路由 ID、供应商或模型 ID (⇧⌘F)"
         }
         field.setAccessibilityLabel(field.toolTip)
         return field

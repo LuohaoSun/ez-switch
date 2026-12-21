@@ -210,7 +210,7 @@ struct ActivityRouteGraph: View {
     private func routerNode(_ layout: ActivityRouteGraphGeometry) -> some View {
         Button { onClear() } label: {
             VStack(spacing: 3) {
-                Text("EZSwitch").font(ActivityTypeScale.nodeTitleMedium)
+                Text("EZ Switch").font(ActivityTypeScale.nodeTitleMedium)
                     .lineLimit(1).minimumScaleFactor(0.75)
                 Text(routerSubtitle).font(ActivityTypeScale.nodeSubtitle).foregroundStyle(.secondary)
                     .lineLimit(1).minimumScaleFactor(0.8)
@@ -244,10 +244,10 @@ struct ActivityRouteGraph: View {
         }
         .buttonStyle(.plain)
         .position(x: layout.midX, y: layout.midCenterY)
-        .help(selection == nil ? "EZSwitch 路由 · \(routerSubtitle)"
+        .help(selection == nil ? "EZ Switch 路由 · \(routerSubtitle)"
                                : "已高亮 · 点击清除高亮")
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("EZSwitch 路由，\(routerSubtitle)")
+        .accessibilityLabel("EZ Switch 路由，\(routerSubtitle)")
         .accessibilityValue(selection == nil ? "未高亮" : "已高亮")
         .accessibilityHint(selection == nil ? "当前没有高亮对象" : "点击清除高亮")
     }

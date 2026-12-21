@@ -47,9 +47,9 @@ enum HarnessPrompt {
         let models: String
         if modelIDs.isEmpty {
             let base = harness == .claudeCode ? endpoint + "/v1" : endpoint
-            models = "从 \(base)/models 获取路由 ID 作为模型名。"
+            models = "从 \(base)/models 获取可用的路由 ID。"
         } else {
-            models = "可用的模型名（路由 ID）：\(modelIDs.joined(separator: "、"))。"
+            models = "可用的路由 ID 有 \(modelIDs.joined(separator: "、"))。"
         }
         let instruction: String
         switch harness {
@@ -64,7 +64,7 @@ enum HarnessPrompt {
         请直接修改本机 \(harness.displayName) 的配置，将 EZ Switch 添加为模型供应商，保留其他供应商。
         \(instruction)\(harness == .claudeCode ? "" : "API Key 用占位值 ez-switch-local。")
         \(models)
-        保持现有默认供应商和默认模型不变。如果配置或验证必须指定模型，先问我选哪个。
+        保持现有默认供应商和默认模型不变。如果配置或验证必须指定模型，先问我选哪个路由 ID，再将它填入客户端的模型字段。
         配置完成后验证接入，并告诉我如何切换到 EZ Switch。
         """
     }

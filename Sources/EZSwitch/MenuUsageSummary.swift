@@ -86,18 +86,18 @@ final class MenuUsageSummary: ObservableObject {
     var menuTitle: String {
         guard isAvailable else { return "今日用量 暂不可用" }
         guard let tokens = todayTokens else { return "今日用量 读取中…" }
-        return "今日用量 \(UsageFormat.compact(tokens)) Tokens，缓存率 \(UsageFormat.cacheRateText(cacheRate))"
+        return "今日用量 \(UsageFormat.compact(tokens)) Token，\(UsageSortKey.cacheRate.title) \(UsageFormat.cacheRateText(cacheRate))"
     }
 
-    /// 菜单项的补充说明：缓存率只在「上报了缓存」的那部分尝试里计算。
+    /// 缓存命中率只在上报了缓存用量的尝试中计算。
     var menuHelp: String {
         var lines = ["打开用量统计",
-                     "缓存率 = 缓存命中输入 ÷ 已上报缓存的输入"]
+                     "缓存命中率 = 缓存命中 Token ÷ 同一批尝试的输入 Token"]
         if cacheRate == nil {
-            lines.append("缓存率显示 —：上游未上报缓存，或输入为 0")
+            lines.append("上游未上报缓存用量或输入为 0 时，缓存命中率显示为 —")
         }
         if isCacheCoveragePartial {
-            lines.append("部分记录未上报缓存用量，不计入缓存率分母")
+            lines.append("部分记录未上报缓存用量，不计入缓存命中率分母")
         }
         if !isCompleteCoverage {
             lines.append("部分上游尝试未上报用量，各字段覆盖可能不同")

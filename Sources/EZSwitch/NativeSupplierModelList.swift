@@ -959,8 +959,8 @@ final class SupplierModelCell: NSTableCellView {
         usage.isHidden = true
 
         warning.image = NSImage(systemSymbolName: "exclamationmark.circle.fill",
-                                accessibilityDescription: "凭据待配置")
-        warning.toolTip = "凭据待配置"
+                                accessibilityDescription: ProviderModelCopy.pendingCredentials)
+        warning.toolTip = ProviderModelCopy.pendingCredentials
         warning.setContentHuggingPriority(.required, for: .horizontal)
 
         validation.font = .systemFont(ofSize: NSFont.smallSystemFontSize)

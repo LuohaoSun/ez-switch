@@ -121,11 +121,11 @@ enum CoreConfigRedaction {
             let submitted = Dictionary(incoming.remotes.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
             for (newID, sourceID) in templates {
                 guard existing[newID] == nil, let target = submitted[newID], let source = existing[sourceID] else {
-                    throw CoreConfigError.invalid("新模型或供应商模板已变更，请重新获取模型目录。")
+                    throw CoreConfigError.invalid("新模型或供应商模板已变更，请重新获取模型列表。")
                 }
                 var expected = redact(source)
                 if let retained = submitted[sourceID], retained != expected {
-                    throw CoreConfigError.invalid("供应商模板已被修改，请重新获取模型目录。")
+                    throw CoreConfigError.invalid("供应商模板已被修改，请重新获取模型列表。")
                 }
                 expected.id = newID
                 expected.model = target.model

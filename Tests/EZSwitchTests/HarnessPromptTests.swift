@@ -13,7 +13,7 @@ struct HarnessPromptTests {
         #expect(prompt.contains("验证接入"))
         #expect(prompt.contains(endpoint))
         #expect(prompt.contains("ez-switch-local"))
-        #expect(prompt.contains("ultra、main、sub"))
+        #expect(prompt.contains("路由 ID 有 ultra、main、sub"))
         #expect(!prompt.contains("只回复文本"))
         #expect(!prompt.contains("不要创建或修改文件"))
         switch target {
@@ -46,7 +46,7 @@ struct HarnessPromptTests {
             let prompt = HarnessPrompt.make(harness: target, endpoint: "http://localhost" + target.endpointPath, modelIDs: ids)
             #expect(!prompt.contains("优先使用"))
             #expect(prompt.contains("保持现有默认供应商和默认模型不变"))
-            #expect(prompt.contains("先问我选哪个"))
+            #expect(prompt.contains("先问我选哪个路由 ID"))
             #expect(prompt.contains("main") == ids.contains("main"))
         }
     }

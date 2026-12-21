@@ -164,7 +164,7 @@ struct RemotesView: View {
             if group.remotes.contains(where: \.needsCredentials) {
                 Image(systemName: "exclamationmark.circle.fill")
                     .foregroundStyle(AppDesign.warning)
-                    .help("存在待配置凭据")
+                    .help(ProviderModelCopy.pendingCredentials)
             }
             Text("\(group.remotes.count)")
                 .font(.caption)
@@ -224,7 +224,7 @@ struct RemotesView: View {
 
     private func addModelRow(_ group: RemoteGroup) -> some View {
         HStack(spacing: 8) {
-            TextField("模型 ID", text: $ui.newModel)
+            TextField(ProviderModelCopy.fieldTitle, text: $ui.newModel)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(.body, design: .monospaced))
                 .onSubmit { addModel(to: group.provider) }
@@ -372,25 +372,21 @@ struct RemotesView: View {
     }
 
     private var deletionTitle: String {
-        ui.providerDeletion == nil ? "删除选中的模型？" : "删除选中的供应商？"
+        ui.providerDeletion == nil ? ModelDeleteCopy.title : "删除供应商？"
     }
 
     private var deleteMessage: String {
         if let provider = ui.providerDeletion {
             let ids = Set(provider.remotes.map(\.id))
-            let routes = store.config.fakes.filter { $0.remoteID.map(ids.contains) == true }
+            let routes = store.config.fakes.filter { !ids.isDisjoint(with: $0.orderedRemoteIDs) }
                 .map(\.fakeModelID)
             let scope = "删除供应商 \(provider.provider) 及其 \(provider.remotes.count) 个模型。"
             return scope + (routes.isEmpty
                 ? "没有路由引用这些模型。"
-                : "以下路由将失去目标：\(routes.joined(separator: "、"))。")
+                : "这些模型将从以下路由的候选列表中移除：\(routes.joined(separator: "、"))。")
         }
         guard let remote = ui.deletion else { return "" }
-        let routes = store.config.fakes.filter { $0.remoteID == remote.id }
-            .map(\.fakeModelID)
-        return "删除 \(remote.routeLabel)。" + (routes.isEmpty
-            ? "此模型未被路由引用，其他模型会保留。"
-            : "以下路由将失去目标：\(routes.joined(separator: "、"))。")
+        return ModelDeleteCopy.message(for: remote, routes: store.config.fakes)
     }
 
     /// 行尾只显示 host（拿不到 host 时退回整串）
@@ -435,7 +431,7 @@ private struct EditableModelRow: View {
                     Image(systemName: "line.3.horizontal").foregroundStyle(.tertiary)
                         .help("拖动调整模型顺序")
                 }
-                TextField("模型 ID", text: $draft.model)
+                TextField(ProviderModelCopy.fieldTitle, text: $draft.model)
                     .font(.system(.body, design: .monospaced).weight(.medium))
                     .textFieldStyle(.plain)
                     .frame(minWidth: 0, maxWidth: .infinity)
@@ -460,8 +456,8 @@ private struct EditableModelRow: View {
                 }
                 if remote.needsCredentials {
                     Image(systemName: "exclamationmark.circle.fill")
-                        .foregroundStyle(AppDesign.warning).help("凭据待配置")
-                        .accessibilityLabel("凭据待配置")
+                        .foregroundStyle(AppDesign.warning).help(ProviderModelCopy.pendingCredentials)
+                        .accessibilityLabel(ProviderModelCopy.pendingCredentials)
                 }
                 Button(role: .destructive, action: onDelete) {
                     Image(systemName: "trash")
@@ -480,7 +476,7 @@ private struct EditableModelRow: View {
             draft.error = nil
         }
         .contextMenu {
-            Button("复制模型 ID") { copyText(remote.model) }
+            Button(ProviderModelCopy.copyID) { copyText(remote.model) }
             Button("删除…", role: .destructive, action: onDelete)
         }
     }
@@ -662,7 +658,7 @@ struct RemoteEditSheet: View {
             footer
         }
         .providerSheetFrame(width: sheetWidth, height: sheetHeight)
-        .alert("删除这个供应商模型？", isPresented: $draft.confirmDelete) {
+        .alert(Text(ModelDeleteCopy.title), isPresented: $draft.confirmDelete) {
             Button("取消", role: .cancel) {}
             Button("删除", role: .destructive) {
                 if let src = source { store.removeRemote(id: src.id) }
@@ -683,11 +679,11 @@ struct RemoteEditSheet: View {
                     .truncationMode(.middle)
                     .textSelection(.enabled)
             }
-            TextField("模型 ID", text: $draft.model)
+            TextField(ProviderModelCopy.fieldTitle, text: $draft.model)
                 .font(.system(.body, design: .monospaced))
         } footer: {
             if draft.modelTouched && draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-                ProviderFormNote("模型 ID 不能为空", tone: .danger)
+                ProviderFormNote(ProviderModelCopy.emptyError, tone: .danger)
             }
         }
     }
@@ -715,13 +711,13 @@ struct RemoteEditSheet: View {
         } header: {
             Text("接口协议")
         } footer: {
-            ProviderFormNote("启用的协议需填写 Base URL；它是完整前缀，路由器只追加协议相对路径。")
+            ProviderFormNote(ProviderModelCopy.baseURLHint)
         }
 
         Section {
             ForEach($draft.headers) { $row in
                 HStack(spacing: 8) {
-                    TextField("Header", text: $row.key, prompt: Text("名称"))
+                    TextField("请求头名称", text: $row.key, prompt: Text("名称"))
                         .labelsHidden()
                         .font(.system(.caption, design: .monospaced))
                         .frame(maxWidth: 160)
@@ -734,7 +730,7 @@ struct RemoteEditSheet: View {
                         Image(systemName: "minus.circle")
                     }
                     .buttonStyle(.borderless)
-                    .help("删除这一行")
+                    .help("删除请求头")
                     .accessibilityLabel("删除请求头")
                 }
             }
@@ -768,7 +764,7 @@ struct RemoteEditSheet: View {
                 Image(systemName: draft.revealKey ? "eye.slash" : "eye")
             }
             .buttonStyle(.borderless)
-            .help(draft.revealKey ? "隐藏 Key" : "显示 Key")
+            .help(draft.revealKey ? "隐藏 API Key" : "显示 API Key")
             .accessibilityLabel(draft.revealKey ? "隐藏 API Key" : "显示 API Key")
         }
     }
@@ -813,7 +809,7 @@ struct RemoteEditSheet: View {
             if managesConnection, draft.catalogModels == nil {
                 Button(ProviderCatalogCopy.saveTitle) { save() }
                     .disabled(errorText != nil || draft.fetchingModels)
-                    .help("暂不获取模型，先保存连接设置。需要代理的供应商：保存后到「扩展 → 出站代理」勾选并配置，再从供应商菜单获取模型列表。")
+                    .help("先保存连接设置。如需代理，请在「扩展 → 出站代理」中勾选该供应商，再从供应商菜单选择「\(ProviderCatalogCopy.fetchTitle)」。")
             }
             Button(primaryTitle) {
                 if managesConnection, draft.catalogModels == nil {
@@ -862,18 +858,9 @@ struct RemoteEditSheet: View {
         }
     }
 
-    /// 引用这个远端的路由。
-    private var referencingFakes: [String] {
-        guard let src = source else { return [] }
-        return store.config.fakes
-            .filter { $0.remoteID == src.id }
-            .map(\.fakeModelID)
-    }
-
     private var deleteMessage: String {
-        let list = referencingFakes
-        if list.isEmpty { return "此模型未被路由引用，其他供应商模型会保留。" }
-        return "删除后以下路由将失去目标：\(list.joined(separator: ", "))"
+        guard let source else { return "" }
+        return ModelDeleteCopy.message(for: source, routes: store.config.fakes)
     }
 
     /// 即时校验（红字）；nil = 可以保存
@@ -886,7 +873,7 @@ struct RemoteEditSheet: View {
             }
             if draft.catalogModels != nil, draft.selectedModels.isEmpty { return "请选择至少一个模型" }
         } else if draft.model.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return "模型 ID 不能为空"
+            return ProviderModelCopy.emptyError
         }
         return providerError ?? homepageError ?? connectionError
     }
