@@ -1,50 +1,116 @@
 import SwiftUI
-import CoreTransferable
-import UniformTypeIdentifiers
+import AppKit
 
 struct CardReorderID<Value: Hashable & Codable & Sendable>: Hashable, Codable, Sendable {
     let value: Value
 }
 
-struct ProviderCardDrag: Codable, Transferable {
-    let provider: String
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "local.ezswitch.provider-card"))
-            .visibility(.ownProcess)
-    }
-}
-
-struct RouteCardDrag: Identifiable, Codable, Transferable {
+struct ProviderCardDrag: Codable { let provider: String }
+struct RouteCardDrag: Codable {
     let id: CardReorderID<UUID>
     init(_ value: UUID) { id = CardReorderID(value: value) }
-    static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "local.ezswitch.route-card"))
-            .visibility(.ownProcess)
+}
+
+/// 卡片与表格里的模型行各用自己的类型。只在本进程注册，不依赖系统的 UTI 声明。
+enum CardDragSource: Equatable, Sendable {
+    case provider(String), route(UUID)
+
+    static func type(for kind: OrganizationKind) -> String {
+        kind == .provider ? "local.ezswitch.provider-card" : "local.ezswitch.route-card"
+    }
+
+    var kind: OrganizationKind {
+        switch self { case .provider: return .provider; case .route: return .route }
+    }
+
+    func itemProvider() -> NSItemProvider {
+        let item = NSItemProvider()
+        item.registerDataRepresentation(forTypeIdentifier: Self.type(for: kind), visibility: .ownProcess) { complete in
+            do {
+                switch self {
+                case .provider(let name): complete(try JSONEncoder().encode(ProviderCardDrag(provider: name)), nil)
+                case .route(let id): complete(try JSONEncoder().encode(RouteCardDrag(id)), nil)
+                }
+            } catch { complete(nil, error) }
+            return nil
+        }
+        return item
+    }
+
+    static func load(_ provider: NSItemProvider, kind: OrganizationKind,
+                     receive: @escaping @MainActor (CardDragSource) -> Void) -> Bool {
+        let identifier = type(for: kind)
+        guard provider.hasItemConformingToTypeIdentifier(identifier) else { return false }
+        provider.loadDataRepresentation(forTypeIdentifier: identifier) { data, _ in
+            guard let data else { return }
+            let source: CardDragSource
+            switch kind {
+            case .provider:
+                guard let card = try? JSONDecoder().decode(ProviderCardDrag.self, from: data) else { return }
+                source = .provider(card.provider)
+            case .route:
+                guard let card = try? JSONDecoder().decode(RouteCardDrag.self, from: data) else { return }
+                source = .route(card.id.value)
+            }
+            DispatchQueue.main.async { receive(source) }
+        }
+        return true
     }
 }
 
-enum CardDragSource {
-    case provider(String), route(UUID)
-}
+/// 用同一落点处理分组标题和卡片，避免拖入卡片后被嵌套的系统排序容器接管。
+struct CardDropTarget: ViewModifier {
+    let kind: OrganizationKind
+    let enabled: Bool
+    var inserting = false
+    let receive: @MainActor (CardDragSource, Bool) -> Void
+    @StateObject private var hover = Hover()
+    private enum Placement { case before, after }
+    private final class Hover: ObservableObject {
+        @Published var placement: Placement?
+    }
 
-struct NativeCardDragHandle: ViewModifier {
-    let source: CardDragSource
-    var enabled = true
-
-    @ViewBuilder
     func body(content: Content) -> some View {
-        if enabled {
-            switch source {
-            case .provider(let name): content.draggable(ProviderCardDrag(provider: name))
-            case .route(let id):
-                if #available(macOS 27, *) {
-                    content.draggable(containerItemID: CardReorderID(value: id))
+        content.overlay {
+            if let placement = hover.placement {
+                if inserting {
+                    Rectangle().fill(AppDesign.brand).frame(height: 3)
+                        .frame(maxHeight: .infinity, alignment: placement == .before ? .top : .bottom)
+                        .allowsHitTesting(false)
                 } else {
-                    content.draggable(RouteCardDrag(id))
+                    RoundedRectangle(cornerRadius: AppDesign.Radius.row)
+                        .strokeBorder(AppDesign.brand, lineWidth: 2).allowsHitTesting(false)
                 }
             }
-        } else {
-            content
+        }
+        .contentShape(Rectangle())
+        .onDrop(of: enabled ? [CardDragSource.type(for: kind)] : [], delegate: Target(
+            kind: kind, enabled: enabled, placement: $hover.placement, receive: receive))
+    }
+
+    private struct Target: DropDelegate {
+        let kind: OrganizationKind
+        let enabled: Bool
+        @Binding var placement: Placement?
+        let receive: @MainActor (CardDragSource, Bool) -> Void
+        var types: [String] { [CardDragSource.type(for: kind)] }
+        func validateDrop(info: DropInfo) -> Bool { enabled && info.hasItemsConforming(to: types) }
+        func dropEntered(info: DropInfo) { update(info) }
+        func dropExited(info: DropInfo) { placement = nil }
+        func dropUpdated(info: DropInfo) -> DropProposal? {
+            update(info)
+            return DropProposal(operation: .move)
+        }
+        func update(_ info: DropInfo) {
+            let next: Placement = info.location.y < CollapsibleMetrics.headerMinHeight / 2 ? .before : .after
+            if placement != next { placement = next }
+        }
+        func performDrop(info: DropInfo) -> Bool {
+            placement = nil
+            let items = info.itemProviders(for: types)
+            guard enabled, items.count == 1, let item = items.first else { return false }
+            let before = info.location.y < CollapsibleMetrics.headerMinHeight / 2
+            return CardDragSource.load(item, kind: kind) { source in receive(source, before) }
         }
     }
 }
@@ -58,70 +124,33 @@ struct NativeReorderableCards<Header: View, Row: View>: View {
     @ViewBuilder let header: (WorkspaceSection<FakeModel>) -> Header
     @ViewBuilder let row: (FakeModel) -> Row
 
-    @ViewBuilder
     var body: some View {
-        if #available(macOS 27, *) {
-            ScrollView(showsIndicators: false) {
-                VStack(alignment: .leading, spacing: spacing) {
-                    ForEach(sections) { section in
-                        header(section)
-                        if !collapsed(section), !section.items.isEmpty {
-                            LazyVStack(alignment: .leading, spacing: spacing) {
-                                ForEach(section.items, id: \.cardID) { item in
-                                    row(item).frame(minWidth: 0, maxWidth: .infinity)
-                                }
-                                .reorderable(collectionID: section.collapseKey)
-                            }
-                        }
-                    }
-                }
-                .background(SupplierScrollAnchor(searching: !enabled))
-                .frame(minWidth: 0, maxWidth: .infinity)
-                .padding(.bottom, 20)
-            }
-            .scrollIndicators(.never)
-            .dragContainer(for: RouteCardDrag.self) { ids in ids.map { RouteCardDrag($0.value) } }
-            .reorderContainer(for: RouteCardDrag.self, in: String.self, isEnabled: enabled) { difference in
-                let ids = difference.sources.map(\.value)
-                guard enabled, let section = sections.first(where: { $0.collapseKey == difference.destination.collectionID }) else { return }
-                switch difference.destination.position {
-                case .before(let target):
-                    if !ids.contains(target.value) { move(ids, section.id, target.value) }
-                case .end: move(ids, section.id, nil)
-                }
-            }
-        } else {
-            List {
+        ScrollView(showsIndicators: false) {
+            VStack(alignment: .leading, spacing: spacing) {
                 ForEach(sections) { section in
                     header(section)
-                        .listRowSeparator(.hidden)
-                        .listRowBackground(Color.clear)
-                        .listRowInsets(EdgeInsets(top: spacing / 2, leading: 0, bottom: spacing / 2, trailing: 0))
-                    if !collapsed(section) {
-                        ForEach(section.items) { item in
-                            row(item)
-                                .dropDestination(for: RouteCardDrag.self) { cards, location in
-                                    guard enabled, let drag = cards.first, drag.id.value != item.id else { return false }
-                                    let next = section.items.drop(while: { $0.id != item.id }).dropFirst().first?.id
-                                    let target = location.y <= CollapsibleMetrics.headerMinHeight / 2 ? item.id : next
-                                    if drag.id.value != target { move([drag.id.value], section.id, target) }
-                                    return true
-                                }
-                                .listRowSeparator(.hidden)
-                                .listRowBackground(Color.clear)
-                                .listRowInsets(EdgeInsets(top: spacing / 2, leading: 0, bottom: spacing / 2, trailing: 0))
+                    if !collapsed(section), !section.items.isEmpty {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(section.items) { item in
+                                row(item).frame(minWidth: 0, maxWidth: .infinity)
+                                    .padding(.vertical, spacing / 2)
+                                    .modifier(CardDropTarget(kind: .route, enabled: enabled, inserting: true) { source, before in
+                                        guard case .route(let id) = source, id != item.id else { return }
+                                        let next = section.items.drop(while: { $0.id != item.id }).dropFirst().first?.id
+                                        let anchor = before ? item.id : next
+                                        if id != anchor { move([id], section.id, anchor) }
+                                    })
+                            }
                         }
+                        .padding(.vertical, -spacing / 2)
+                        .transition(.workspaceGroup)
                     }
                 }
             }
-            .listStyle(.plain)
-            .scrollContentBackground(.hidden)
-            .scrollIndicators(.hidden)
+            .background(SupplierScrollAnchor(searching: !enabled))
+            .frame(minWidth: 0, maxWidth: .infinity)
+            .padding(.bottom, 20)
         }
+        .scrollIndicators(.never)
     }
-
-}
-
-private extension FakeModel {
-    var cardID: CardReorderID<UUID> { CardReorderID(value: id) }
 }

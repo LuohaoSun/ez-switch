@@ -1,8 +1,6 @@
 import SwiftUI
 
-/// 可折叠卡片的标题栏：整条标题栏是一个按钮（箭头在内，点箭头等同点标题）；
-/// 尾部 `accessory` 是标题按钮的兄弟视图，独立命中，不触发展开/折叠。
-/// 排序拖动仍由调用方经 `NativeCardDragHandle` 挂在标题按钮上。
+/// 箭头保留原生按钮与键盘操作。标题可点按或拖动，尾部操作区独立命中。
 struct CollapsibleCardHeader<Title: View, Accessory: View>: View {
     let dragID: CardDragSource
     var dragEnabled = true
@@ -17,24 +15,28 @@ struct CollapsibleCardHeader<Title: View, Accessory: View>: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Button(action: toggle) {
-                HStack(spacing: 9) {
+            HStack(spacing: 0) {
+                Button(action: toggle) {
                     Image(systemName: "chevron.right")
                         .font(.caption.weight(.semibold))
                         .foregroundStyle(.secondary)
                         .rotationEffect(.degrees(isExpanded ? 90 : 0))
                         .frame(width: 10, alignment: .center)
-                        .accessibilityHidden(true)
-                    title()
+                        .padding(.trailing, 9)
+                        .frame(minHeight: CollapsibleMetrics.headerMinHeight)
+                        .contentShape(Rectangle())
                 }
-                .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.headerMinHeight, alignment: .leading)
-                .contentShape(Rectangle())
+                .buttonStyle(.plain)
+                .accessibilityLabel(accessibilityLabel)
+                .accessibilityValue(isExpanded ? "已展开" : "已收起")
+                title()
+                    .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.headerMinHeight, alignment: .leading)
+                    .contentShape(Rectangle())
+                    .onTapGesture(perform: toggle)
+                    .modifier(CardTitleDrag(source: dragID, enabled: dragEnabled))
+                    .accessibilityHidden(true)
             }
-            .buttonStyle(.plain)
-            .modifier(NativeCardDragHandle(source: dragID, enabled: dragEnabled))
             .help(help)
-            .accessibilityLabel(accessibilityLabel)
-            .accessibilityValue(isExpanded ? "已展开" : "已收起")
             // 箭头与展开体共用同一时长/曲线，收起与展开时两处过渡一致。
             .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: isExpanded)
 
@@ -43,5 +45,14 @@ struct CollapsibleCardHeader<Title: View, Accessory: View>: View {
             accessory()
                 .fixedSize(horizontal: true, vertical: false)
         }
+    }
+}
+
+private struct CardTitleDrag: ViewModifier {
+    let source: CardDragSource
+    let enabled: Bool
+    @ViewBuilder func body(content: Content) -> some View {
+        if enabled { content.onDrag { source.itemProvider() } }
+        else { content }
     }
 }

@@ -4,7 +4,6 @@ private final class GroupDraft: ObservableObject {
     @Published var editing = false
     @Published var confirming = false
     @Published var failure: String?
-    @Published var targeted = false
     @Published var name: String
 
     init(name: String = "") { self.name = name }
@@ -82,6 +81,24 @@ private struct GroupNameSheet: View {
     }
 }
 
+/// 下方分组随布局移动，内容从标题下揭开，不缩放卡片和原生表格。
+private struct GroupReveal: AnimatableModifier {
+    var animatableData: CGFloat
+
+    func body(content: Content) -> some View {
+        content.mask(alignment: .top) {
+            Rectangle().scaleEffect(x: 1, y: animatableData, anchor: .top)
+        }
+    }
+}
+
+extension AnyTransition {
+    static var workspaceGroup: AnyTransition {
+        .modifier(active: GroupReveal(animatableData: 0), identity: GroupReveal(animatableData: 1))
+            .combined(with: .opacity)
+    }
+}
+
 struct OrganizationHeader: View {
     let store: ConfigStore
     let kind: OrganizationKind
@@ -91,13 +108,18 @@ struct OrganizationHeader: View {
     let toggle: () -> Void
     var acceptsCards = true
     @StateObject private var draft = GroupDraft()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         HStack(spacing: 4) {
-            Button(action: toggle) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { toggle() }
+            } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: collapsed ? "chevron.right" : "chevron.down")
+                    Image(systemName: "chevron.right")
                         .font(.system(size: 10, weight: .semibold)).frame(width: 12)
+                        .rotationEffect(.degrees(collapsed ? 0 : 90))
+                        .accessibilityHidden(true)
                     Text(group?.name ?? "未分组").font(.subheadline.weight(.semibold)).lineLimit(1)
                     Text(String(count)).font(.caption.monospacedDigit())
                     Spacer(minLength: 0)
@@ -116,12 +138,16 @@ struct OrganizationHeader: View {
         }
         .foregroundStyle(.secondary)
         .padding(.horizontal, 4)
-        .background(draft.targeted ? AppDesign.brand.opacity(0.16) : .clear,
-                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.row))
         .contentShape(Rectangle())
-        .modifier(GroupCardTarget(store: store, kind: kind, groupID: group?.id, enabled: acceptsCards,
-                                  targeted: $draft.targeted, failure: $draft.failure))
         .contextMenu { if let group { actions(group) } }
+        .modifier(CardDropTarget(kind: kind, enabled: acceptsCards) { source, _ in
+            do {
+                switch source {
+                case .provider(let name): try store.moveToGroup(.provider, member: name, id: group?.id)
+                case .route(let id): try store.dropRoutes([id], in: group?.id, before: nil)
+                }
+            } catch { draft.failure = error.localizedDescription }
+        })
         .sheet(isPresented: $draft.editing) {
             if let group { GroupNameSheet(store: store, kind: kind, group: group) }
         }
@@ -150,33 +176,6 @@ struct OrganizationHeader: View {
     private func move(_ group: OrganizationGroup, by offset: Int) {
         do { try store.reorderGroup(kind, id: group.id, by: offset) }
         catch { draft.failure = error.localizedDescription }
-    }
-}
-
-/// 空组、折叠组和「未分组」也始终有标题落点。只接收同栏卡片，模型行仍由原生表格处理。
-private struct GroupCardTarget: ViewModifier {
-    let store: ConfigStore
-    let kind: OrganizationKind
-    let groupID: String?
-    let enabled: Bool
-    @Binding var targeted: Bool
-    @Binding var failure: String?
-
-    @ViewBuilder func body(content: Content) -> some View {
-        if !enabled { content }
-        else if kind == .provider {
-            content.dropDestination(for: ProviderCardDrag.self) { cards, _ in
-                guard cards.count == 1, let card = cards.first else { return false }
-                do { try store.moveToGroup(.provider, member: card.provider, id: groupID); return true }
-                catch { failure = error.localizedDescription; return false }
-            } isTargeted: { targeted = $0 }
-        } else {
-            content.dropDestination(for: RouteCardDrag.self) { cards, _ in
-                guard !cards.isEmpty else { return false }
-                do { try store.dropRoutes(cards.map(\.id.value), in: groupID, before: nil); return true }
-                catch { failure = error.localizedDescription; return false }
-            } isTargeted: { targeted = $0 }
-        }
     }
 }
 
