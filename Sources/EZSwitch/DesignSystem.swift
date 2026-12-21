@@ -23,6 +23,8 @@ enum AppDesign {
     static let cardBorder: Color = adaptiveColor(light: 0xDDE3ED, dark: 0x383D49)
     static let success: Color = adaptiveColor(light: 0x107C60, dark: 0x56D4AD)
     static let warning: Color = adaptiveColor(light: 0x995800, dark: 0xE0A84E)
+    /// 流式输出停顿，与等待首字、慢请求的琥珀色区分。
+    static let stalled: Color = adaptiveColor(light: 0x8045BB, dark: 0xC898FF)
     static let danger: Color = adaptiveColor(light: 0xC43C33, dark: 0xF0736A)
     // Fixed sRGB backgrounds keep white initials legible in both appearances.
     static let monogramColors: [UInt32] = [

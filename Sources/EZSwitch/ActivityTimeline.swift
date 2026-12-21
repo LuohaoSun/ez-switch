@@ -51,14 +51,13 @@ enum ActivityFilter: String, CaseIterable {
 struct ActivityBand: Equatable {
     enum Kind: String, CaseIterable {
         case network = "准备与上传", waiting = "等待首字", output = "生成", stalled = "停顿", failed = "失败", neutral = "其他"
-        /// `brand` = 准备与上传，`warning` 淡色 = 等待首字，`success` = 生成，`warning` 全色 = 停顿，
-        /// `danger` = 失败，中性色 = 取消 / 无计时。等待与停顿同属 `warning`，靠深浅区分。
+        /// 蓝色准备、琥珀色等待、青绿色生成、紫色停顿。失败与取消沿用状态色。
         var color: Color {
             switch self {
-            case .network: return ActivityTheme.brand
-            case .waiting: return ActivityTheme.warning.opacity(0.6)
-            case .output: return ActivityTheme.success
-            case .stalled: return ActivityTheme.warning
+            case .network: return AppDesign.chartInput
+            case .waiting: return ActivityTheme.warning.opacity(0.78)
+            case .output: return AppDesign.chartOutput
+            case .stalled: return ActivityTheme.stalled
             case .failed: return ActivityTheme.danger
             case .neutral: return ActivityTheme.neutral
             }
@@ -99,6 +98,26 @@ struct ActivityBand: Equatable {
             add(.stalled, last, length)
         }
         return bands
+    }
+}
+
+enum ActivityTimelineMotion {
+    static let limit = 1.25
+
+    static func elapsed(since anchor: TimeInterval, now: TimeInterval) -> TimeInterval {
+        guard anchor.isFinite, now.isFinite else { return 0 }
+        return min(limit, max(0, now - anchor))
+    }
+
+    static func shifted(_ bands: [ActivityBand], elapsed: TimeInterval,
+                        window: ActivityWindow, active: Bool) -> [ActivityBand] {
+        guard elapsed.isFinite, elapsed > 0 else { return bands }
+        let shift = elapsed / Double(window.rawValue)
+        return bands.enumerated().compactMap { index, band in
+            let start = max(0, band.start - shift)
+            let end = active && index == bands.count - 1 ? 1 : band.end - shift
+            return end > start ? ActivityBand(kind: band.kind, start: start, end: end) : nil
+        }
     }
 }
 
@@ -169,6 +188,12 @@ private struct TimelineLabels: View {
     }
 }
 
+/// LazyVStack 会保留已滚出视口的行。仅在显示期间订阅帧更新。
+private final class LanePresentation: ObservableObject {
+    @Published var visible = false
+    @Published var completedAt: TimeInterval?
+}
+
 /// 一条请求的时间线：左侧路由、当前供应商与模型，中间分段条，右侧状态与耗时。
 /// 行高固定为 `lineHeight`，外层滚动区按它整除计算可见行数。
 private struct ActivityTimelineLaneRow: View {
@@ -178,9 +203,14 @@ private struct ActivityTimelineLaneRow: View {
     let isRelated: Bool
     let statusWidth: CGFloat
     let lineHeight: CGFloat
+    let window: ActivityWindow
+    let anchor: TimeInterval
+    let frozenAt: TimeInterval?
+    let animate: Bool
     let onToggle: () -> Void
 
     @StateObject private var hover = HoverState()
+    @StateObject private var presentation = LanePresentation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -209,6 +239,11 @@ private struct ActivityTimelineLaneRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onAppear { presentation.visible = true }
+        .onDisappear { presentation.visible = false }
+        .onChange(of: row.isActive) { active in
+            presentation.completedAt = !active && animate ? ProcessInfo.processInfo.systemUptime : nil
+        }
         .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
@@ -230,31 +265,32 @@ private struct ActivityTimelineLaneRow: View {
         }
     }
 
-    /// 轨道：浅底圆角槽 + 四条等分刻度 + 分段条；最右一条刻度是「现在」，`brand` 着色。
+    /// 帧时钟只作用于可见行的画布。标签、分组和统计仍按快照更新。
     private func track(_ row: ActivityRowModel) -> some View {
-        Canvas { context, size in
-            let groove = CGRect(x: 0, y: (size.height - 14) / 2, width: size.width, height: 14)
-            context.fill(Path(roundedRect: groove, cornerRadius: 4), with: .color(ActivityTheme.well))
-            for i in 0...4 {
-                let x = min(CGFloat(i) * size.width / 4, size.width - 1)
-                let color: Color = i == 4 ? ActivityTheme.brand.opacity(0.45) : ActivityTheme.hairline
-                context.fill(Path(CGRect(x: x, y: 0, width: 1, height: size.height)), with: .color(color))
+        let active = row.isActive
+        let moving = presentation.visible && animate && frozenAt == nil && !reduceMotion
+        let completedAt = presentation.completedAt
+        let stale = ProcessInfo.processInfo.systemUptime - anchor >= ActivityTimelineMotion.limit
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving || stale)) { _ in
+            let now = frozenAt ?? ProcessInfo.processInfo.systemUptime
+            let delta = reduceMotion ? 0 : ActivityTimelineMotion.elapsed(since: anchor, now: now)
+            let bands = ActivityTimelineMotion.shifted(lane.bands, elapsed: delta, window: window, active: active)
+            let pulse = moving && delta < ActivityTimelineMotion.limit ? (1 - cos(now * .pi)) / 2 : 0
+            let fade = completedAt.map { (now - $0) / 0.3 } ?? 1
+            Canvas { context, size in
+                ActivityTimelineDrawing.draw(context: &context, size: size, bands: bands,
+                                             active: active, pulse: pulse, showTip: active,
+                                             completion: reduceMotion ? 1 : fade)
             }
-            for band in lane.bands {
-                let x = min(band.start * size.width, size.width - 2)
-                let width = max(2, band.end * size.width - x)
-                let rect = CGRect(x: x, y: (size.height - 10) / 2, width: width, height: 10)
-                // 失败与停顿段始终全色；已结束请求的其余段压淡，进行中的保持全色。
-                let emphasized = row.isActive || band.kind == .failed || band.kind == .stalled
-                context.fill(Path(roundedRect: rect, cornerRadius: min(3, width / 2)),
-                             with: .color(band.kind.color.opacity(emphasized ? 1 : 0.6)))
-            }
-        }.frame(height: lineHeight)
+        }
+        .frame(height: lineHeight)
     }
 }
 
 struct ActivityTimeline: View {
     @ObservedObject var model: ActivityViewModel
+    @Environment(\.settingsPageActive) private var pageActive
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let height: CGFloat
     private let statusWidth: CGFloat = 119
     private let lineHeight: CGFloat = 26
@@ -263,38 +299,33 @@ struct ActivityTimeline: View {
 
     var body: some View {
         let lanes = model.lanes
+        let animate = pageActive && !reduceMotion && !model.paused
         VStack(spacing: 4) {
-            HStack(spacing: 12) {
-                TimelineLabels()
-                    .help("显示当前或最终供应商。自动切换后，悬停请求行可查看每次尝试的供应商和耗时。")
-                GeometryReader { proxy in
-                    ForEach(0...4, id: \.self) { i in
-                        Text(i == 0 && model.paused ? ActivityFormat.time(model.generatedAt) : model.timeWindow.tick(i))
-                            .foregroundStyle(i == 0 ? ActivityTheme.brand : Color.secondary)
-                            .monospacedDigit().frame(width: 60, alignment: i == 0 ? .trailing : i == 4 ? .leading : .center)
-                            .position(x: proxy.size.width * CGFloat(4 - i) / 4 + (i == 0 ? -30 : i == 4 ? 30 : 0), y: 8)
-                    }
-                }
-                Text("状态  /  耗时").frame(width: statusWidth, alignment: .trailing)
-            }
-            .font(ActivityTypeScale.cell).foregroundStyle(.secondary).frame(height: 17)
-            .padding(.horizontal, Self.sideInset)
             if lanes.isEmpty {
+                axis
                 AppInlineEmptyState(title: "这段时间内没有匹配的请求", symbol: "clock")
             } else {
                 ScrollView {
-                    LazyVStack(spacing: 0) {
-                        ForEach(lanes) { lane in
-                            ActivityTimelineLaneRow(
-                                lane: lane,
-                                accent: model.color(for: lane.request.id),
-                                isHighlighted: model.isRowHighlighted(lane.request),
-                                isRelated: model.isRequestRelated(lane.request),
-                                statusWidth: statusWidth, lineHeight: lineHeight,
-                                onToggle: { model.toggle(request: lane.request.id) })
+                    LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
+                        Section {
+                            ForEach(lanes) { lane in
+                                ActivityTimelineLaneRow(
+                                    lane: lane,
+                                    accent: model.color(for: lane.request.id),
+                                    isHighlighted: model.isRowHighlighted(lane.request),
+                                    isRelated: model.isRequestRelated(lane.request),
+                                    statusWidth: statusWidth, lineHeight: lineHeight,
+                                    window: model.timeWindow, anchor: model.timelineAnchor,
+                                    frozenAt: model.timelineFreeze, animate: animate,
+                                    onToggle: { model.toggle(request: lane.request.id) })
+                                .transition(animate ? .opacity : .identity)
+                            }
+                        } header: {
+                            axis.padding(.bottom, 4).background(AppDesign.surface)
                         }
                     }
-                }.frame(height: min(floor(height / lineHeight), CGFloat(lanes.count)) * lineHeight)
+                    .animation(animate ? .easeInOut(duration: 0.22) : nil, value: lanes.map(\.id))
+                }.frame(height: axisHeight + 4 + min(floor(height / lineHeight), CGFloat(lanes.count)) * lineHeight)
             }
             HStack(spacing: 12) {
                 ForEach(ActivityBand.Kind.allCases, id: \.self) { kind in
@@ -309,5 +340,25 @@ struct ActivityTimeline: View {
             .font(ActivityTypeScale.cell).foregroundStyle(.secondary)
             .padding(.top, 4).padding(.horizontal, Self.sideInset)
         }
+    }
+
+    // 常驻滚动条会占用可见宽度，刻度和时间条必须共用滚动区。
+    private let axisHeight: CGFloat = 17
+    private var axis: some View {
+        HStack(spacing: 12) {
+            TimelineLabels()
+                .help("显示当前或最终供应商。自动切换后，悬停请求行可查看每次尝试的供应商和耗时。")
+            GeometryReader { proxy in
+                ForEach(0...4, id: \.self) { i in
+                    Text(i == 0 && model.paused ? ActivityFormat.time(model.generatedAt) : model.timeWindow.tick(i))
+                        .foregroundStyle(i == 0 ? ActivityTheme.brand : Color.secondary)
+                        .monospacedDigit().frame(width: 60, alignment: i == 0 ? .trailing : i == 4 ? .leading : .center)
+                        .position(x: proxy.size.width * CGFloat(4 - i) / 4 + (i == 0 ? -30 : i == 4 ? 30 : 0), y: 8)
+                }
+            }
+            Text("状态  /  耗时").frame(width: statusWidth, alignment: .trailing)
+        }
+        .font(ActivityTypeScale.cell).foregroundStyle(.secondary).frame(height: axisHeight)
+        .padding(.horizontal, Self.sideInset)
     }
 }

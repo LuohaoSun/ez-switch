@@ -30,7 +30,8 @@ enum ActivityTypeScale {
 /// 状态语义与用量 / 性能页一致：
 /// - `brand`：进行中、选中；
 /// - `success`：生成中、成功；
-/// - `warning`：等待首字、自动切换、慢请求、输出停顿；
+/// - `warning`：等待首字、自动切换、慢请求；
+/// - `stalled`：输出停顿；
 /// - `danger`：最终失败；
 /// - `neutral`：空闲、已取消、正常结束的文字。
 /// 输入 / 输出序列用 `AppDesign.chartInput` / `chartOutput`。
@@ -47,11 +48,11 @@ enum ActivityTheme {
     static let brand = AppDesign.brand
     static let success = AppDesign.success
     static let warning = AppDesign.warning
+    static let stalled = AppDesign.stalled
     static let danger = AppDesign.danger
     static let neutral = Color.secondary
 
     /// 行 / 节点状态色：与 `ActivityTone` 一一对应。
-    /// 输出停顿与自动切换、慢请求同属「需要留意但未失败」，统一取 `warning`，靠状态文字与图例区分。
     static func color(for tone: ActivityTone) -> Color {
         switch tone {
         case .neutral: return neutral
@@ -59,7 +60,7 @@ enum ActivityTheme {
         case .warn: return warning
         case .fail: return danger
         case .active: return brand
-        case .stalled: return warning
+        case .stalled: return stalled
         }
     }
 }
@@ -94,11 +95,12 @@ extension ActivityRowModel {
 }
 
 extension ActivityFilter {
-    /// 异常类筛选在有命中时着色（失败 `danger`，自动切换 / 慢请求 / 停顿 `warning`）；其余保持中性。
+    /// 异常类筛选在有命中时沿用对应状态色，其余保持中性。
     var alertColor: Color? {
         switch self {
         case .failed: return ActivityTheme.danger
-        case .fallback, .slow, .stalled: return ActivityTheme.warning
+        case .fallback, .slow: return ActivityTheme.warning
+        case .stalled: return ActivityTheme.stalled
         case .all, .active: return nil
         }
     }
@@ -289,7 +291,7 @@ struct LogWindowView: View {
     /// 图表状态行：视图切换 + 进行中概况在左，时间范围与折叠在右，放得下就同一行；
     /// 窄了回落成两行：控件一行，概况一行。
     /// 概况里只有「进行中 / 已暂停」是胶囊；等待首字与生成中是正常阶段，只用一行次要色文字，
-    /// 只有出现输出停顿才升级成 `warning` 胶囊——异常强调，正常降噪。
+    /// 只有出现输出停顿才显示紫色胶囊。
     private var statusLine: some View {
         let active = model.activeRows
         let stalled = active.filter(\.isStalled).count
@@ -328,7 +330,7 @@ struct LogWindowView: View {
                 Text("等待首字 \(waiting) · 生成中 \(generating)")
                     .font(ActivityTypeScale.cell)
                     .foregroundStyle(.secondary)
-                if stalled > 0 { ActivityStatusChip(text: "停顿 \(stalled)", color: ActivityTheme.warning) }
+                if stalled > 0 { ActivityStatusChip(text: "停顿 \(stalled)", color: ActivityTheme.stalled) }
             }
         }
         .fixedSize()

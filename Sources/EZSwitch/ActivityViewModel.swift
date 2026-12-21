@@ -590,7 +590,12 @@ final class ActivityViewModel: ObservableObject {
     /// 流向图与请求级统计用：每个请求一行（取最终尝试）；`rows` 则是逐次尝试展开后的表格行。
     @Published private(set) var requestRows: [ActivityRowModel] = []
     @Published var query: String = ""
-    @Published var paused: Bool = false
+    @Published var paused: Bool = false {
+        didSet { timelineFreeze = paused ? ProcessInfo.processInfo.systemUptime : nil }
+    }
+    private(set) var timelineFreeze: TimeInterval?
+    private(set) var timelineAnchor = ProcessInfo.processInfo.systemUptime
+    private var hasTimelineSnapshot = false
     @Published var visualization = ActivityVisualization.timeline
     @Published var chartExpanded = true
     @Published var timeWindow = ActivityWindow.twoMinutes
@@ -651,6 +656,15 @@ final class ActivityViewModel: ObservableObject {
         self.activeCount = activeCount
         self.capacity = capacity
         self.evictedCount = evictedCount
+        // 重读同一帧不重置起点，避免断线时重复播放。保留相邻快照之间的时间差，
+        // 消除前端轮询早晚几毫秒造成的左右抖动，不依赖核心与前端的绝对时钟同步。
+        if !hasTimelineSnapshot || self.generatedAt != generatedAt {
+            let now = ProcessInfo.processInfo.systemUptime
+            let delta = generatedAt.timeIntervalSince(self.generatedAt)
+            let predicted = timelineAnchor + delta
+            timelineAnchor = hasTimelineSnapshot && delta > 0 && abs(predicted - now) < 0.25 ? predicted : now
+            hasTimelineSnapshot = true
+        }
         self.generatedAt = generatedAt
         if case .request(let id) = selection, !self.requestRows.contains(where: { $0.id == id }) {
             selection = nil
