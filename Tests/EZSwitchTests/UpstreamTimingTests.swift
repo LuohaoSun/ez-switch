@@ -3,6 +3,24 @@ import Testing
 @testable import EZSwitch
 
 struct UpstreamTimingTests {
+    @Test func cacheLookupsBeforeOneNetworkLoadDoNotDiscardItsTiming() {
+        typealias Fetch = URLSessionTaskMetrics.ResourceFetchType
+        func selected(_ types: [Fetch], redirects: Int = 0) -> Int? {
+            UpstreamTiming.singleNetworkLoad(Array(types.indices), redirects: redirects) { types[$0] }
+        }
+        #expect(selected([.networkLoad]) == 0)
+        #expect(selected([.localCache, .networkLoad]) == 1)
+        #expect(selected([.localCache, .localCache, .networkLoad]) == 2)
+        #expect(selected([]) == nil)
+        #expect(selected([.localCache]) == nil)
+        #expect(selected([.networkLoad, .localCache]) == nil)
+        #expect(selected([.networkLoad, .networkLoad]) == nil)
+        #expect(selected([.networkLoad, .localCache, .networkLoad]) == nil)
+        #expect(selected([.unknown, .networkLoad]) == nil)
+        #expect(selected([.serverPush, .networkLoad]) == nil)
+        #expect(selected([.localCache, .networkLoad], redirects: 1) == nil)
+    }
+
     private let start = Date(timeIntervalSinceReferenceDate: 0)
 
     private func timing(reused: Bool = false, end: Double? = 4, first: Double? = 7,

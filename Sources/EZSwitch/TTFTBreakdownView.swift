@@ -1,5 +1,20 @@
 import SwiftUI
 
+enum TTFTBreakdownCopy {
+    static func missing(available: Int) -> String {
+        guard available > 0 else { return "暂无有效 TTFT 样本，无法计算建连+上传占比。" }
+        return "已有 \(UsageFormat.exact(available)) 个有效 TTFT 样本。网络分段计时不完整，无法计算建连+上传占比。"
+    }
+
+    static func coverage(samples: Int, available: Int) -> String {
+        guard available > 0 else { return missing(available: 0) }
+        let percentage = Double(samples) / Double(available) * 100
+        let rate = samples > 0 && percentage < 0.01 ? "<0.01%" : String(format: "%.2f%%", percentage)
+        let counts = "完整计时样本 / 有效 TTFT 样本：\(UsageFormat.exact(samples)) / \(UsageFormat.exact(available))（覆盖率 \(rate)）"
+        return counts + (samples == 0 ? "\n网络分段计时不完整，无法计算建连+上传占比。" : "\n占比仅根据完整计时样本计算。")
+    }
+}
+
 /// 总览、分组与单次尝试共用一套阶段名称、顺序和占比。
 ///
 /// 视觉：一条按阶段着色的分段圆角条（段间 2pt 间隙，宽度严格按耗时占比），

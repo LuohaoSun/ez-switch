@@ -51,10 +51,18 @@ final class UpstreamTiming: @unchecked Sendable {
     private let anchorDate = Date()
     private let anchorTime = DispatchTime.now()
 
+    /// URLSession 可在实际发送 POST 前追加本地缓存查询。它不产生网络耗时，
+    /// 其等待仍在准备阶段。多次网络传输、重定向、推送和缓存响应不能按一次传输拆分。
+    static func singleNetworkLoad<T>(_ transactions: [T], redirects: Int,
+                                     fetchType: (T) -> URLSessionTaskMetrics.ResourceFetchType) -> T? {
+        guard redirects == 0, let last = transactions.last, fetchType(last) == .networkLoad,
+              transactions.dropLast().allSatisfy({ fetchType($0) == .localCache }) else { return nil }
+        return last
+    }
+
     func collect(_ metrics: URLSessionTaskMetrics) {
-        // 重试或重定向可能对应多个事务，无法靠最后一个事务还原各阶段。
-        guard metrics.transactionMetrics.count == 1, let m = metrics.transactionMetrics.first,
-              m.resourceFetchType == .networkLoad else { return }
+        guard let m = Self.singleNetworkLoad(metrics.transactionMetrics, redirects: metrics.redirectCount,
+                                             fetchType: \.resourceFetchType) else { return }
         let value = HTTPTransactionTiming(requestStart: m.requestStartDate, requestEnd: m.requestEndDate,
                                           responseStart: m.responseStartDate, reused: m.isReusedConnection,
                                           dnsStart: m.domainLookupStartDate, dnsEnd: m.domainLookupEndDate,

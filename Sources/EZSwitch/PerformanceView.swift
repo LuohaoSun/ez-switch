@@ -99,7 +99,7 @@ struct PerformanceView: View {
                     } else if summaryTTFTSamples > 0 {
                         StatusBanner(tone: .info,
                                      systemImage: "info.circle",
-                                     message: "没有计时完整的 HTTP 流式样本。")
+                                     message: TTFTBreakdownCopy.missing(available: summaryTTFTSamples))
                     }
                     requestChartCard
                     comparisonCard
@@ -436,13 +436,15 @@ struct PerformanceView: View {
 
     @ViewBuilder
     private func timingCell(_ row: PerformanceGroupRow) -> some View {
+        let available = ttftSampleCount(row.summary)
         if let timing = breakdown(row.summary) {
             let share = PerformanceFormat.networkShare(timing.mean.networkShare)
+            let coverage = TTFTBreakdownCopy.coverage(samples: timing.samples, available: available)
             StatsNumberCell(text: share,
-                            help: "\(timing.samples) 个完整样本。\n\(TTFTBreakdownView.shareHelp)",
+                            help: "\(coverage)\n\(TTFTBreakdownView.shareHelp)",
                             isZero: timing.mean.networkShare == 0)
         } else {
-            valueCell("—", help: "该分组没有计时完整的 TTFT 分段样本。")
+            StatsNumberCell(text: "—", help: TTFTBreakdownCopy.coverage(samples: 0, available: available))
         }
     }
 

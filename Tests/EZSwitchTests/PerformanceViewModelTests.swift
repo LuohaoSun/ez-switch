@@ -68,6 +68,18 @@ struct PerformanceViewModelTests {
         return PerformanceGroupRow(id: title, title: title, subtitle: "", summary: summary)
     }
 
+    @Test func networkShareHelpDistinguishesMissingTTFTFromIncompleteTiming() {
+        #expect(TTFTBreakdownCopy.missing(available: 188).contains("已有 188 个有效 TTFT 样本"))
+        let noTiming = TTFTBreakdownCopy.coverage(samples: 0, available: 188)
+        #expect(noTiming.contains("0 / 188（覆盖率 0.00%）"))
+        #expect(noTiming.contains("无法计算建连+上传占比"))
+        let noTTFT = TTFTBreakdownCopy.coverage(samples: 0, available: 0)
+        #expect(noTTFT.contains("暂无有效 TTFT 样本") && !noTTFT.contains("%"))
+        #expect(TTFTBreakdownCopy.coverage(samples: 1, available: 122).contains("1 / 122（覆盖率 0.82%）"))
+        #expect(TTFTBreakdownCopy.coverage(samples: 1, available: 30_000).contains("<0.01%"))
+        #expect(TTFTBreakdownCopy.coverage(samples: 2, available: 2).contains("100.00%"))
+    }
+
     @Test func networkShareRespectsGroupingAndMissingValues() {
         var a = makeRow("A")
         let first = TTFTBreakdown(preparationMS: 5, connectionMS: 10, uploadMS: 40,
