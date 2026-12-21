@@ -26,8 +26,9 @@ enum UsageCardMetrics {
     static let tileCornerRadius: CGFloat = AppDesign.Radius.inset
     static let rowCornerRadius: CGFloat = AppDesign.Radius.row
     static let bannerCornerRadius: CGFloat = AppDesign.Radius.inset
-    /// 明细表行与表头的水平内缩：表头底色带与悬停底色都落在这一圈内，列宽两处一致。
+    /// 表头和悬停底色在文字两侧多出的宽度。与明细卡外层边距相加等于图表边距。
     static let tableInset: CGFloat = 10
+    static let tableOuterInset = cardPadding - tableInset
     /// 总览指标块的水平内边距；折行后的横向分隔线按它内缩，与指标文字左缘对齐。
     static let tilePadding: CGFloat = 16
     /// 页面内卡片之间的纵向间距：比全局区块间距更紧，一屏能多放一张卡。

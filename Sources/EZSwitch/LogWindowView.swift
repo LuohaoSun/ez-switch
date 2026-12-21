@@ -243,6 +243,7 @@ struct LogWindowView: View {
         let available = max(90, height - 275)
         return VStack(alignment: .leading, spacing: 0) {
             statusLine
+                .padding(.horizontal, ActivityColumns.cardInset)
             if model.chartExpanded && model.visualization == .timeline {
                 ActivityTimeline(model: model, height: max(52, min(available - 66, height * 0.305)))
                     .padding(.top, 12)
@@ -258,11 +259,13 @@ struct LogWindowView: View {
                     Text(overflow)
                         .font(ActivityTypeScale.cell)
                         .foregroundStyle(.secondary)
+                        .padding(.horizontal, ActivityColumns.cardInset)
                         .padding(.top, 6)
                 }
             }
         }
-        .cardSurface(padding: 12)
+        .padding(.vertical, ActivityColumns.cardInset)
+        .modifier(CardSurfaceModifier(clipsContent: true))
     }
 
     /// 流向图放在一块嵌入底上：节点是浅色 / 石墨卡片，连线在底色上更清楚。底色不改变图的几何高度。
@@ -280,6 +283,7 @@ struct LogWindowView: View {
         )
         .background(ActivityTheme.well,
                     in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous))
+        .padding(.horizontal, ActivityColumns.cardInset)
     }
 
     /// 图表状态行：视图切换 + 进行中概况在左，时间范围与折叠在右，放得下就同一行；
@@ -313,7 +317,7 @@ struct LogWindowView: View {
     private var visualizationPicker: some View {
         Picker("图表", selection: $model.visualization) {
             ForEach(ActivityVisualization.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.labelsHidden().pickerStyle(.segmented).controlSize(.small).frame(width: 139)
+        }.labelsHidden().pickerStyle(.segmented).controlSize(.small).fixedSize()
     }
 
     private func statusSummary(activeCount: Int, waiting: Int, generating: Int, stalled: Int) -> some View {
@@ -396,10 +400,8 @@ struct LogWindowView: View {
     /// 表头若留在外面就会比行宽，弹性文本列一压缩，它右边的列集体左移。
     private var requestTable: some View {
         VStack(spacing: 0) {
-            // 筛选胶囊自带 8pt 内边距：左侧收到 4pt，让首个标签文字与时间列左缘对齐。
             listHeader
-                .padding(.leading, 4)
-                .padding(.trailing, ActivityColumns.cardInset)
+                .padding(.horizontal, ActivityColumns.cardInset)
                 .padding(.top, 8)
                 .padding(.bottom, 6)
 

@@ -471,9 +471,10 @@ struct UsageView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 220)
+                .fixedSize()
                 .accessibilityLabel("按分组查看用量")
             }
+            .padding(.horizontal, UsageCardMetrics.tableInset)
             .padding(.bottom, 10)
 
             tableHeader
@@ -493,7 +494,9 @@ struct UsageView: View {
             }
             .padding(.top, 2)
         }
-        .cardSurface(padding: UsageCardMetrics.cardPadding)
+        .padding(.vertical, UsageCardMetrics.cardPadding)
+        .padding(.horizontal, UsageCardMetrics.tableOuterInset)
+        .cardSurface(padding: 0)
     }
 
     /// 表头是一条圆角浅底带，行内缩与数据行一致，列宽逐列对齐。

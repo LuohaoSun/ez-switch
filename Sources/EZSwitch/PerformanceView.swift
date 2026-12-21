@@ -275,10 +275,11 @@ struct PerformanceView: View {
                 }
                 .pickerStyle(.segmented)
                 .labelsHidden()
-                .frame(width: 220)
+                .fixedSize()
                 .accessibilityLabel("按分组查看性能")
                 .help(groupingHelp)
             }
+            .padding(.horizontal, UsageCardMetrics.tableInset)
             .padding(.bottom, 10)
 
             tableHeader
@@ -298,7 +299,9 @@ struct PerformanceView: View {
             }
             .padding(.top, 2)
         }
-        .cardSurface(padding: UsageCardMetrics.cardPadding)
+        .padding(.vertical, UsageCardMetrics.cardPadding)
+        .padding(.horizontal, UsageCardMetrics.tableOuterInset)
+        .cardSurface(padding: 0)
     }
 
     /// 分组口径不再单独占说明行，改为分组控件的 tooltip。

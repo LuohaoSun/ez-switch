@@ -258,8 +258,8 @@ struct ActivityTimeline: View {
     let height: CGFloat
     private let statusWidth: CGFloat = 119
     private let lineHeight: CGFloat = 26
-    /// 表头与每一行左右各留的内边距：给左缘状态轨腾位置，同时让表头刻度与分段条对齐。
-    fileprivate static let sideInset: CGFloat = 6
+    /// 状态轨贴卡片左边，内容和请求表使用同一组左右边距。
+    fileprivate static let sideInset = ActivityColumns.cardInset
 
     var body: some View {
         let lanes = model.lanes
