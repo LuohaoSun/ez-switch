@@ -49,6 +49,8 @@ final class UsageStore: @unchecked Sendable {
     private var writeError: Error?
     /// 远程模式下 `record` 被调用的提示只记一次（写入应由核心完成）。
     private var loggedRemoteRecord = false
+    /// 最近生成历史的增量订阅；仅由核心注册，始终在 `queue` 上读写和调用。
+    private var generationObserver: (@Sendable (GenerationSample?) -> Void)?
 
     init(url: URL, notificationCenter: NotificationCenter = .default,
          calendar: Calendar = .current) {
@@ -111,9 +113,12 @@ final class UsageStore: @unchecked Sendable {
                 return
             }
             do {
-                try insert(db, record)
+                let inserted = try insert(db, record)
                 writeError = nil
                 postDidChange()
+                if inserted, let sample = Self.generationSample(for: record) {
+                    generationObserver?(sample)
+                }
             } catch {
                 if writeError == nil {
                     writeError = error
@@ -135,6 +140,140 @@ final class UsageStore: @unchecked Sendable {
         var output = 0.0
         // 仅回填滚动窗口覆盖的秒，不将整分钟数据平摊成秒级读数。
         var seconds: [Int: SecondTotals] = [:]
+    }
+
+    struct GenerationSample: Sendable, Equatable {
+        let provider: String
+        let model: String
+        let completedAt: Date
+        let output: Int
+        let generationMS: Double
+
+        init(provider: String, model: String, completedAt: Date, output: Int, generationMS: Double) {
+            self.provider = provider
+            self.model = model
+            self.completedAt = completedAt
+            self.output = output
+            self.generationMS = generationMS
+        }
+
+        /// 性能字段统一的有效性口径（与性能页 TPS 样本一致）；成功结果/状态码由调用方校验。
+        init?(provider: String, model: String, completedAt: Date, output: Int?,
+              performance: UsagePerformance?) {
+            guard let performance, performance.streaming,
+                  performance.outputDeltaCount >= 2,
+                  let output, output >= 2,
+                  UsagePerformance.validDuration(performance.ttftMS) != nil,
+                  let requestTTFT = UsagePerformance.validDuration(performance.requestTTFTMS),
+                  let generation = UsagePerformance.validDuration(performance.generationMS),
+                  generation > 0,
+                  (requestTTFT + generation).isFinite,
+                  completedAt.timeIntervalSince1970.isFinite else { return nil }
+            self.init(provider: provider, model: model, completedAt: completedAt,
+                      output: output, generationMS: generation)
+        }
+    }
+
+    /// 最近 24 小时完成时间窗口；只经 `idx_usage_ts` 读取窗口及向前回看的有限范围。
+    private static let generationHistoryWindow: TimeInterval = 24 * 60 * 60
+    /// 请求可能早于窗口开始才完成；回看上限保守覆盖长流式响应，避免退化为全表扫描。
+    private static let generationHistoryLongRequestBound: TimeInterval = 6 * 60 * 60
+    private static let generationHistoryLimit = 100
+
+    /// 读取最近 24 小时每个「供应商 + 模型」最近完成的 100 次有效生成。
+    /// `timestamp` 是请求开始，完成时间按请求级首字等待 + 生成时长推导；排除未来完成。
+    /// 同一数据库队列先注册 `onChange` 再加载，后续 `record`/`clear` 推送与 `completion`
+    /// 保持队列顺序。仅核心使用；远程模式不转发该能力。
+    func loadGenerationHistory(
+        endingAt now: Date,
+        onChange: (@Sendable (GenerationSample?) -> Void)? = nil,
+        completion: @escaping @Sendable (Result<[GenerationSample], Error>) -> Void
+    ) {
+        queue.async { [self] in
+            if remote != nil {
+                completion(.failure(UsageStoreError.remote(message: "generation history is only available in the core")))
+                return
+            }
+            generationObserver = onChange
+            completion(Result { try generationHistory(requireDB(force: true), endingAt: now) })
+        }
+    }
+
+    private func generationHistory(_ db: OpaquePointer, endingAt now: Date) throws -> [GenerationSample] {
+        let end = now.timeIntervalSince1970
+        let windowStart = end - Self.generationHistoryWindow
+        let scanStart = windowStart - Self.generationHistoryLongRequestBound
+        guard end.isFinite, windowStart.isFinite, scanStart.isFinite else { return [] }
+        let statement = try prepare(db, """
+            WITH valid AS (
+                SELECT id, provider, model, ts, output_tokens, generation_ms,
+                       ts + (request_ttft_ms + generation_ms) / 1000.0 AS completed_at
+                FROM usage_records
+                WHERE ts >= ?1 AND ts <= ?2
+                  AND streaming IS NOT NULL AND CAST(streaming AS INTEGER) != 0
+                  AND lower(outcome) = 'success'
+                  AND CAST(status AS INTEGER) BETWEEN 200 AND 299
+                  AND typeof(ttft_ms) IN ('integer', 'real') AND ttft_ms >= 0
+                  AND typeof(request_ttft_ms) IN ('integer', 'real') AND request_ttft_ms >= 0
+                  AND typeof(generation_ms) IN ('integer', 'real') AND generation_ms > 0
+                  AND output_delta_count >= 2
+                  AND output_tokens >= 2
+            )
+            SELECT provider, model, completed_at, output_tokens, generation_ms
+            FROM (
+                SELECT valid.*, ROW_NUMBER() OVER (
+                    PARTITION BY provider, model
+                    ORDER BY completed_at DESC, ts DESC, id DESC
+                ) AS position
+                FROM valid
+                WHERE completed_at >= ?3 AND completed_at <= ?4
+            )
+            WHERE position <= ?5
+            ORDER BY completed_at ASC, ts ASC, id ASC;
+            """)
+        defer { sqlite3_finalize(statement) }
+        sqlite3_bind_double(statement, 1, scanStart)
+        sqlite3_bind_double(statement, 2, end)
+        sqlite3_bind_double(statement, 3, windowStart)
+        sqlite3_bind_double(statement, 4, end)
+        sqlite3_bind_int64(statement, 5, Int64(Self.generationHistoryLimit))
+        var samples: [GenerationSample] = []
+        while try nextRow(db, statement) {
+            let provider = text(statement, 0) ?? ""
+            let model = text(statement, 1) ?? ""
+            let completedAt = sqlite3_column_double(statement, 2)
+            samples.append(GenerationSample(
+                provider: provider, model: model,
+                completedAt: Date(timeIntervalSince1970: completedAt),
+                output: Int(sqlite3_column_int64(statement, 3)),
+                generationMS: sqlite3_column_double(statement, 4)))
+        }
+        return samples
+    }
+
+    /// 完成时间优先使用请求级 TTFT；`timestamp` 为请求开始。
+    private static func generationCompletionDate(timestamp: TimeInterval,
+                                                 performance: UsagePerformance?) -> Date? {
+        guard let performance,
+              let requestTTFT = UsagePerformance.validDuration(performance.requestTTFTMS),
+              let generation = UsagePerformance.validDuration(performance.generationMS),
+              generation > 0 else { return nil }
+        let elapsed = requestTTFT + generation
+        guard elapsed.isFinite else { return nil }
+        let completed = timestamp + elapsed / 1000
+        guard completed.isFinite else { return nil }
+        return Date(timeIntervalSince1970: completed)
+    }
+
+    private static func generationSample(for record: UsageRecord) -> GenerationSample? {
+        guard let status = record.status, (200...299).contains(status),
+              record.outcome.lowercased() == "success",
+              let performance = record.performance,
+              let completedAt = generationCompletionDate(timestamp: record.timestamp.timeIntervalSince1970,
+                                                           performance: performance) else { return nil }
+        return GenerationSample(provider: record.provider, model: record.model,
+                                completedAt: completedAt, output: record.tokens.output,
+                                performance: performance)
     }
 
     /// 先排入与 record 相同的串行队列，再启用实时计数。包括尚未结束的当前分钟，
@@ -294,6 +433,7 @@ final class UsageStore: @unchecked Sendable {
             try execute(db, "DELETE FROM usage_records; DELETE FROM transfer_minutes;")
             writeError = nil
             postDidChange()
+            generationObserver?(nil)
         }
     }
 
@@ -484,7 +624,7 @@ final class UsageStore: @unchecked Sendable {
 
     // MARK: - 写入实现
 
-    private func insert(_ db: OpaquePointer, _ record: UsageRecord) throws {
+    private func insert(_ db: OpaquePointer, _ record: UsageRecord) throws -> Bool {
         let sql = """
         INSERT OR IGNORE INTO usage_records
           (id, request_id, ts, route_id, route_name, remote_id, provider, model, endpoint,
@@ -517,6 +657,7 @@ final class UsageStore: @unchecked Sendable {
         bindPerformance(statement, startingAt: 19, record.performance)
         bindRequestShape(statement, startingAt: 29, record.request)
         try stepToDone(db, statement)
+        return sqlite3_changes(db) > 0
     }
 
     /// 性能列整体落盘：`performance == nil` 时全写 NULL（旧/非流式记录无性能数据）。

@@ -65,9 +65,9 @@ enum BuiltinExtensions {
     }
 
     /// 当前吞吐读数；未编入吞吐采样时为 nil。
-    @MainActor static func liveThroughput(usage: UsageStore, activity: ActivityStore) -> CoreLiveThroughput? {
+    @MainActor static func liveThroughput(usage: UsageStore, activity: ActivitySnapshot) -> CoreLiveThroughput? {
         #if EZSWITCH_TPS_EXTENSION
-        return TPSCore.shared.snapshot(usage: usage, activity: activity)
+        return TPSCore.shared.snapshot(usage: usage, frame: activity, now: activity.generatedAt)
         #else
         return nil
         #endif
@@ -153,8 +153,8 @@ extension CoreLive {
     /// 核心每秒调用一次，把结果交给传输层。只读 `ActivityStore.shared` 与采样器，
     /// 不含请求/响应正文、API Key。核心尚未 `start` 时会先幂等启动。
     static func snapshot(store: ConfigStore) -> CoreLiveSnapshot {
-        let activity = ActivityStore.shared
-        return makeSnapshot(activity: activity.snapshot(),
+        let activity = ActivityStore.shared.snapshot()
+        return makeSnapshot(activity: activity,
                             throughput: BuiltinExtensions.liveThroughput(usage: store.usageStore,
                                                                          activity: activity))
     }

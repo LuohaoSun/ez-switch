@@ -15,6 +15,15 @@ import Foundation
 
 /// 吞吐监控的线格式。由核心采样，前端只读。核心未编入吞吐采样时整体为 nil。
 struct CoreLiveThroughput: Codable, Sendable, Equatable {
+    /// 输出速度是预测值，绝不作为实际用量。部分生成请求缺少样本时不显示残缺的合计。
+    struct Estimate: Codable, Sendable, Equatable {
+        var outputTPS: Double?
+        var generating: Int
+        var waiting: Int
+        var stalled: Int
+        var unrated: Int
+    }
+
     /// 最近 60 秒滚动合计（Token / 窗口，即 TPM）。
     struct Rolling: Codable, Sendable, Equatable {
         var input: Double
@@ -36,6 +45,8 @@ struct CoreLiveThroughput: Codable, Sendable, Equatable {
     var samples: [Sample]
     /// 从用量库恢复历史失败。
     var historyError: Bool
+    /// 旧核心没有该字段，保留 rolling 供旧前端使用。
+    var estimate: Estimate? = nil
 }
 
 /// 核心每秒产出的一帧完整实时快照。

@@ -77,6 +77,31 @@ enum TPSFormat {
         }
         return ">999G"
     }
+
+    /// 速率带明确单位 TPS（每秒输出 Token 的估算值），不把估算当作实际用量。
+    static func tps(_ value: Double?) -> String {
+        guard let value, value.isFinite, value >= 0 else { return "—" }
+        return compact(value) + " TPS"
+    }
+
+    /// 实时预估值带近似符号；菜单栏和面板直接使用这个完整显示串。
+    static func approximateTPS(_ value: Double?) -> String {
+        let text = tps(value)
+        guard text != "—", value != 0, !text.hasPrefix("<"), !text.hasPrefix(">") else { return text }
+        return "≈" + text
+    }
+
+    /// Token 计数用于滚动窗口和历史分钟图，与当前 TPS 区分。
+    static func tokens(_ count: Double?) -> String {
+        guard let count, count.isFinite, count >= 0 else { return "—" }
+        return compact(count) + " Token"
+    }
+
+    /// 缺失的分类与缺失的样本都显示 —；已连接的空闲则显示 0。
+    static func count(_ value: Int?) -> String {
+        guard let value, value >= 0 else { return "—" }
+        return String(value)
+    }
 }
 
 /// 前端读到的吞吐镜像：来自核心快照，本身不采样。界面只在值变化时刷新。
@@ -85,6 +110,10 @@ final class TPSMirror: ObservableObject {
     @Published private(set) var samples: [ActivityThroughput.Sample] = []
     @Published private(set) var rolling: UsageStore.SecondTotals?
     @Published private(set) var concurrent = 0
+    /// 核心实时估算；旧核心缺字段时由确认过的近期活动回退填充。
+    @Published private(set) var estimate: CoreLiveThroughput.Estimate?
+    /// 当前估算来自旧核心的近期活动回退，而不是当前帧的实时样本。
+    @Published private(set) var usesFallbackEstimate = false
     @Published private(set) var historyError = false
     /// 已收到带吞吐数据的核心帧。
     @Published private(set) var isConnected = false
@@ -94,13 +123,18 @@ final class TPSMirror: ObservableObject {
     private var observer: AnyCancellable?
 
     init(source: CoreLiveMirror = .shared) {
-        apply(source.throughput)
+        apply(source.throughput, fallback: TPSFallback.estimate(from: source.snapshot))
         observer = NotificationCenter.default
             .publisher(for: CoreLive.mirrorDidChangeNotification, object: source)
-            .sink { [weak self] _ in self?.apply(source.throughput) }
+            .sink { [weak self] _ in
+                guard let self else { return }
+                self.apply(source.throughput, fallback: TPSFallback.estimate(from: source.snapshot))
+            }
     }
 
-    func apply(_ live: CoreLiveThroughput?) {
+    /// 默认参数保持既有调用兼容。只有 live 存在却没有新字段（旧核心）时才使用回退；
+    /// 新核心字段存在时永远以实时估算为准。
+    func apply(_ live: CoreLiveThroughput?, fallback: CoreLiveThroughput.Estimate? = nil) {
         let connected = live != nil
         let concurrent = live?.concurrent ?? 0
         let historyError = live?.historyError ?? false
@@ -108,25 +142,52 @@ final class TPSMirror: ObservableObject {
         let samples = live?.samples.map {
             ActivityThroughput.Sample(minute: $0.minute, input: $0.input, output: $0.output)
         } ?? []
+        let estimate: CoreLiveThroughput.Estimate?
+        let usesFallbackEstimate: Bool
+        if let live, let liveEstimate = live.estimate {
+            estimate = liveEstimate
+            usesFallbackEstimate = false
+        } else if live != nil {
+            estimate = fallback
+            usesFallbackEstimate = true
+        } else {
+            estimate = nil
+            usesFallbackEstimate = false
+        }
         var changed = false
         if isConnected != connected { isConnected = connected; changed = true }
         if self.concurrent != concurrent { self.concurrent = concurrent; changed = true }
         if self.historyError != historyError { self.historyError = historyError; changed = true }
         if self.rolling != rolling { self.rolling = rolling; changed = true }
         if self.samples != samples { self.samples = samples; changed = true }
+        if self.estimate != estimate { self.estimate = estimate; changed = true }
+        if self.usesFallbackEstimate != usesFallbackEstimate {
+            self.usesFallbackEstimate = usesFallbackEstimate
+            changed = true
+        }
         if changed { changes.send() }
+    }
+
+    /// 菜单栏与面板共用的并发显示：未连接核心时是缺失值，不是空闲的 0。
+    var concurrencyText: String {
+        isConnected ? String(max(concurrent, 0)) : "—"
+    }
+
+    var estimatedTPSIndicator: String {
+        TPSFormat.approximateTPS(estimate?.outputTPS)
     }
 }
 
-/// 菜单栏图标的固定版式。图形固定在左、数字右对齐在固定列内：读数位数变化时
-/// 图形与数字右缘都不移动，字号也固定，只有超出列宽的极端读数（如 99.9M）才逐级缩小。
+/// 菜单栏图标的固定版式。图形固定在左，两行文字右对齐在固定列内：第一行是并发请求数，
+/// 第二行是带 ≈ 与 TPS 单位的预估值。读数位数变化时图形与右缘都不移动，字号也固定，
+/// 只有超出列宽的极端读数（如 ≈>999G TPS）才逐级缩小。
 /// 独立于 `@MainActor` 的 `TPSExtension`，绘制回调可直接取用。
 private enum TPSIndicatorLayout {
-    static let size = NSSize(width: 42, height: 22)
+    static let size = NSSize(width: 64, height: 22)
     static let inset: CGFloat = 1
     static let glyphWidth: CGFloat = 11.5
-    static let fontSizes: [CGFloat] = [9, 8.5, 8]
-    /// 两行数字的垂直中线：上行对齐箭头组，下行对齐令牌图形。
+    static let fontSizes: [CGFloat] = [9, 8.5, 8, 7.5]
+    /// 两行数字的垂直中线：第一行对齐箭头组，第二行对齐令牌图形。
     static let rowCenters: [CGFloat] = [16.5, 5.5]
 
     static func font(size: CGFloat) -> NSFont {
@@ -134,7 +195,11 @@ private enum TPSIndicatorLayout {
     }
 
     static func rows(concurrent: Int, output: String) -> [String] {
-        [concurrent > 999 ? "999+" : String(max(concurrent, 0)), output]
+        rows(concurrency: concurrent > 999 ? "999+" : String(max(concurrent, 0)), output: output)
+    }
+
+    static func rows(concurrency: String, output: String) -> [String] {
+        [concurrency, output]
     }
 
     static func fontSize(for rows: [String]) -> CGFloat {
@@ -209,26 +274,40 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
 
     private func refreshLabel() {
         guard let mirror, let button = item?.button else { return }
-        let output = mirror.rolling.map { TPSFormat.compact($0.output) } ?? "—"
-        Self.applyIndicator(concurrent: mirror.concurrent, output: output, to: button)
+        Self.applyIndicator(concurrency: mirror.concurrencyText,
+                            output: mirror.estimatedTPSIndicator, to: button)
     }
 
     static func applyIndicator(concurrent: Int, output: String, to button: NSButton) {
-        let label = "进行中 \(concurrent) 个请求\n近 60 秒输出约 \(output) TPM"
+        let concurrency = concurrent > 999 ? "999+" : String(max(concurrent, 0))
+        applyIndicator(concurrency: concurrency, output: output, to: button)
+    }
+
+    static func applyIndicator(concurrency: String, output: String, to button: NSButton) {
+        let label = indicatorLabel(concurrency: concurrency, output: output)
         guard button.toolTip != label else { return }
         button.imagePosition = .imageOnly
-        button.image = indicator(concurrent: concurrent, output: output)
+        button.image = indicator(concurrency: concurrency, output: output)
         button.toolTip = label
         button.setAccessibilityLabel(label)
     }
 
-    /// 能放进数字列的最大字号。常见读数（≤ 5 个字符）恒为 9pt。
+    static func indicatorLabel(concurrency: String, output: String) -> String {
+        "并发请求 \(concurrency) 个\n预估输出速度 \(output)"
+    }
+
+    /// 能放进数字列的最大字号。常见读数（含 ≈ 与 TPS 单位、到 8.3k 量级）恒为 9pt。
     static func indicatorFontSize(concurrent: Int, output: String) -> CGFloat {
         TPSIndicatorLayout.fontSize(for: TPSIndicatorLayout.rows(concurrent: concurrent, output: output))
     }
 
     static func indicator(concurrent: Int, output: String) -> NSImage {
-        let rows = TPSIndicatorLayout.rows(concurrent: concurrent, output: output)
+        let concurrency = concurrent > 999 ? "999+" : String(max(concurrent, 0))
+        return indicator(concurrency: concurrency, output: output)
+    }
+
+    static func indicator(concurrency: String, output: String) -> NSImage {
+        let rows = TPSIndicatorLayout.rows(concurrency: concurrency, output: output)
         let fontSize = TPSIndicatorLayout.fontSize(for: rows)
         let image = NSImage(size: TPSIndicatorLayout.size, flipped: false) { bounds in
             let font = TPSIndicatorLayout.font(size: fontSize)
@@ -313,13 +392,13 @@ private struct TPSPane: View {
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
-                      summary: "菜单栏显示进行中请求数与输出 TPM，点击查看趋势、活动和今日用量。",
+                      summary: "菜单栏显示并发请求与预估 TPS，点击查看实时估算、历史每分钟 Token、活动和今日用量。",
                       isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
-                Image(nsImage: TPSExtension.indicator(concurrent: 3, output: "8.3k"))
+                Image(nsImage: TPSExtension.indicator(concurrency: "3", output: "≈12.3 TPS"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                Text("上行为进行中请求数，下行为近 60 秒输出 TPM。\n数字每 2 秒刷新，曲线按自然分钟汇总。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
+                Text("第一行为并发请求数，第二行为预估 TPS（≈ 近似值）。\n预估缺失时显示 —，空闲为 0；历史曲线按已结束自然分钟汇总 Token。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -378,7 +457,10 @@ struct TPSPopover: View {
     var body: some View {
         VStack(spacing: 10) {
             header
-            ActivityThroughputChart(samples: mirror.samples, rolling: mirror.rolling)
+            ActivityThroughputChart(samples: mirror.samples,
+                                    estimate: mirror.estimate,
+                                    concurrency: mirror.isConnected ? mirror.concurrent : nil,
+                                    usesFallbackEstimate: mirror.usesFallbackEstimate)
                 .padding(12)
                 .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
             VStack(spacing: 0) {
@@ -398,11 +480,17 @@ struct TPSPopover: View {
         HStack(spacing: 8) {
             TPSIcon(name: "chart.xyaxis.line")
             Text("Token 监控").font(.headline)
-            Text(mirror.historyError ? "历史暂不可用" : "近 60 分钟").font(.caption).foregroundStyle(.secondary)
+            Text(headerStatus).font(.caption).foregroundStyle(.secondary)
             Spacer(minLength: 0)
         }
         .lineLimit(1)
         .padding(.horizontal, 2)
+    }
+
+    private var headerStatus: String {
+        if !mirror.isConnected { return "等待核心" }
+        if mirror.historyError { return "历史暂不可用" }
+        return ""
     }
 
     private var chevron: some View {
@@ -413,7 +501,7 @@ struct TPSPopover: View {
             .accessibilityHidden(true)
     }
 
-    /// 进行中请求数用定宽等宽数字：0…99 之间变化不改变行内布局；有请求时数字用品牌色，空闲退回次色。
+    /// 并发请求数用定宽等宽数字：0…99 之间变化不改变行内布局；有请求时数字用品牌色，空闲退回次色。
     private var activityRow: some View {
         Button { openSection(.activity) } label: {
             TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
@@ -422,8 +510,8 @@ struct TPSPopover: View {
                     Text("活动")
                     Spacer(minLength: 8)
                     HStack(spacing: 4) {
-                        Text("进行中").foregroundStyle(.secondary)
-                        Text("\(mirror.concurrent)")
+                        Text("并发请求").foregroundStyle(.secondary)
+                        Text(mirror.concurrencyText)
                             .fontWeight(.semibold).monospacedDigit()
                             .foregroundStyle(mirror.concurrent > 0 ? AppDesign.brand : Color.secondary)
                             .frame(minWidth: 18, alignment: .trailing)
@@ -435,7 +523,7 @@ struct TPSPopover: View {
         }
         .buttonStyle(.plain)
         .help("打开活动页面，查看请求时间线")
-        .accessibilityLabel("打开活动，当前进行中 \(mirror.concurrent) 个请求")
+        .accessibilityLabel("打开活动，当前并发请求 \(mirror.concurrencyText) 个")
     }
 
     private var usageValue: String {

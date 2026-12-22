@@ -7,6 +7,7 @@ import Foundation
 @MainActor
 final class TPSMonitor {
     let meter: ActivityThroughput
+    let history = TPSHistory()
     private(set) var samples: [ActivityThroughput.Sample] = []
     private(set) var rolling: UsageStore.SecondTotals?
     private(set) var concurrent = 0
@@ -16,8 +17,14 @@ final class TPSMonitor {
     init(meter: ActivityThroughput = ActivityThroughput()) { self.meter = meter }
 
     func updateConcurrency(from activity: ActivityStore = .shared) {
-        let value = activity.activeCount
-        if concurrent != value { concurrent = value }
+        concurrent = activity.activeCount
+    }
+
+    func live(frame: ActivitySnapshot, now: Date) -> CoreLiveThroughput {
+        concurrent = frame.activeCount
+        var result = live
+        result.estimate = history.estimate(frame, now: now)
+        return result
     }
 
     func restore(from store: UsageStore, now: Date = Date(), ready: @escaping @MainActor () -> Void) {
@@ -85,6 +92,7 @@ final class TPSCore {
         let monitor = TPSMonitor()
         self.monitor = monitor
         if installsGlobalMeter { ActivityThroughput.current = monitor.meter }
+        monitor.history.start(usage, now: now)
         monitor.restore(from: usage, now: now, ready: ready)
         return monitor
     }
@@ -100,10 +108,13 @@ final class TPSCore {
     /// 读取当前吞吐。未启动时先幂等启动。
     func snapshot(usage: UsageStore, activity: ActivityStore = .shared,
                   now: Date = Date()) -> CoreLiveThroughput {
+        snapshot(usage: usage, frame: activity.snapshot(), now: now)
+    }
+
+    func snapshot(usage: UsageStore, frame: ActivitySnapshot, now: Date) -> CoreLiveThroughput {
         let monitor = start(usage: usage, now: now)
-        monitor.updateConcurrency(from: activity)
         let step = Self.refreshInterval
         monitor.tick(at: Date(timeIntervalSince1970: floor(now.timeIntervalSince1970 / step) * step))
-        return monitor.live
+        return monitor.live(frame: frame, now: now)
     }
 }
