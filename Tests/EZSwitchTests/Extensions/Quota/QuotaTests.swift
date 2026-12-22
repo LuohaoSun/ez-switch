@@ -189,7 +189,7 @@ struct QuotaTests {
     @Test func staticQuotaMenuIcon() {
         let icon = QuotaExtension.menuIcon
         #expect(icon.isTemplate)
-        #expect(icon.size == CGSize(width: 20, height: 16))
+        #expect(icon.size == CGSize(width: 17, height: 16))
     }
 
     @Test func preferencesSelectionAndCancellation() async throws {

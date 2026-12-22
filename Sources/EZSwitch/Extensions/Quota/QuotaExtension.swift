@@ -43,10 +43,10 @@ final class QuotaExtension: NSObject, NSPopoverDelegate {
 
     // 静态标识。翻转坐标后从上向下画，短条在上，长条在下。
     static let menuIcon: NSImage = {
-        let image = NSImage(size: NSSize(width: 20, height: 16), flipped: true) { _ in
+        let image = NSImage(size: NSSize(width: 17, height: 16), flipped: true) { bounds in
             NSColor.black.set()
-            for (y, width): (CGFloat, CGFloat) in [(1, 6.5), (10, 11)] {
-                let frame = NSRect(x: 0.65, y: y + 0.4, width: 18.7, height: 5.2)
+            for (y, width): (CGFloat, CGFloat) in [(1, 5.25), (10, 9)] {
+                let frame = NSRect(x: 0.65, y: y + 0.4, width: bounds.width - 1.3, height: 5.2)
                 let outline = NSBezierPath(roundedRect: frame, xRadius: 2.6, yRadius: 2.6)
                 outline.lineWidth = 1.25
                 outline.stroke()
