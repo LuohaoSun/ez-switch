@@ -53,6 +53,9 @@ final class QuotaExtension: NSObject, NSPopoverDelegate {
         }
         panel.contentViewController = NSHostingController(rootView: root)
         panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if NSApp.currentEvent?.type != .keyDown && NSApp.currentEvent?.type != .keyUp {
+            panel.contentViewController?.view.window?.makeFirstResponder(nil)
+        }
     }
 
     func popoverDidClose(_ notification: Notification) { panel.contentViewController = nil }
