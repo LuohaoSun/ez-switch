@@ -1,0 +1,160 @@
+import Combine
+import Foundation
+import UserNotifications
+
+/// 监控开关只影响当前 macOS 账户。不会将额度、API Key 或上游响应写进偏好。
+@MainActor
+final class QuotaMonitor: ObservableObject {
+    typealias Query = @Sendable (UUID) async throws -> QuotaResult
+    private let defaults: UserDefaults
+    private let query: Query
+    private var timer: Timer?
+    private var observer: AnyCancellable?
+    private var job: Task<Void, Never>?
+    private var connected = false
+    private var revision = 0
+    private var warned: [UUID: [QuotaPeriod: (level: Int, reset: Date?)]] = [:]
+    private static let prefix = "EZSwitch.Quota."
+    private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: Self.prefix + key) }
+
+    @Published var enabled: Bool { didSet { save(enabled, "enabled"); restart() } }
+    @Published var showMenu: Bool { didSet { save(showMenu, "showMenu") } }
+    @Published var interval: Int { didSet { save(interval, "interval"); schedule() } }
+    @Published var notify: Bool { didSet {
+        save(notify, "notify")
+        if notify { authorize() } else { warned.removeAll() }
+    } }
+    @Published private(set) var accounts: [QuotaAccount] = []
+    @Published private(set) var results: [UUID: QuotaResult] = [:]
+    @Published private(set) var refreshing = false
+    @Published private(set) var message: String?
+    @Published private var excluded: Set<String>
+
+    init(defaults: UserDefaults = .standard, query: @escaping Query = { id in
+        let data = try await CoreTransport.shared.request("/api/v1/subscription-usage", method: "POST",
+                                                          body: JSONEncoder().encode(id))
+        return try JSONDecoder().decode(QuotaResult.self, from: data)
+    }) {
+        self.defaults = defaults
+        self.query = query
+        let key = Self.prefix
+        enabled = defaults.bool(forKey: key + "enabled")
+        showMenu = defaults.object(forKey: key + "showMenu") as? Bool ?? true
+        notify = defaults.bool(forKey: key + "notify")
+        let minutes = defaults.integer(forKey: key + "interval")
+        interval = [5, 15, 30, 60].contains(minutes) ? minutes : 5
+        excluded = Set(defaults.stringArray(forKey: key + "excluded") ?? [])
+    }
+
+    func observe(_ store: ConfigStore) {
+        observer = store.$config.combineLatest(store.$isCoreConnected)
+            .map { (QuotaAccount.accounts(in: $0), $1) }
+            .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }
+            .sink { [weak self] in self?.setAccounts($0.0, connected: $0.1) }
+    }
+
+    func setAccounts(_ list: [QuotaAccount], connected: Bool) {
+        self.connected = connected
+        accounts = list
+        results = [:]
+        if connected {
+            let ids = Set(list.map(\.id))
+            warned = warned.filter { ids.contains($0.key) }
+        }
+        restart()
+    }
+
+    func isSelected(_ account: QuotaAccount) -> Bool { !excluded.contains(account.name) }
+    func select(_ account: QuotaAccount, _ selected: Bool) {
+        if selected { excluded.remove(account.name) } else { excluded.insert(account.name) }
+        save(Array(excluded).sorted(), "excluded")
+        results[account.id] = nil
+        warned[account.id] = nil
+        restart()
+    }
+
+    var peak: Int? {
+        let now = Date()
+        return results.values.filter { $0.error == nil }.flatMap { $0.summary?.meters ?? [] }
+            .filter { ($0.resetsAt ?? .distantFuture) > now }.map { Int($0.percent.rounded(.down)) }.max()
+    }
+
+    private func schedule() {
+        timer?.invalidate()
+        timer = nil
+        guard enabled, connected, accounts.contains(where: isSelected) else { return }
+        timer = Timer.scheduledTimer(withTimeInterval: Double(max(5, interval)) * 60, repeats: true) { [weak self] _ in
+            Task { @MainActor in self?.refresh() }
+        }
+    }
+
+    private func restart() {
+        revision &+= 1
+        job?.cancel()
+        refreshing = false
+        message = nil
+        schedule()
+        guard enabled else { results = [:]; warned = [:]; return }
+        refresh()
+    }
+
+    func refresh() {
+        guard enabled, !refreshing else { return }
+        guard connected else { message = "等待连接核心"; return }
+        let selected = accounts.filter(isSelected)
+        guard !selected.isEmpty else { return }
+        let token = revision
+        refreshing = true
+        message = nil
+        job = Task { [weak self, query] in
+            defer { if self?.revision == token { self?.refreshing = false } }
+            for account in selected {
+                guard !Task.isCancelled, self?.revision == token else { return }
+                let value: QuotaResult
+                do { value = try await query(account.id) }
+                catch let error as CoreTransportError where error.statusCode == 404 {
+                    guard self?.revision == token else { return }
+                    self?.results = [:]
+                    self?.message = "套餐查询需要支持此扩展的 Core 2.0.13 或更高版本。请在通用中更新核心。"
+                    self?.timer?.invalidate()
+                    return
+                } catch { value = QuotaResult(error: "核心查询失败，请稍后重试") }
+                guard !Task.isCancelled, let self, self.revision == token else { return }
+                self.results[account.id] = value
+                if self.notify, let summary = value.summary { self.alert(account, summary) }
+            }
+        }
+    }
+
+    private func authorize() {
+        Task {
+            let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
+            guard notify else { return }
+            if !granted {
+                notify = false
+                message = "请在系统设置中允许 EZ Switch 发送通知"
+            } else { refresh() }
+        }
+    }
+
+    static func threshold(_ percent: Double) -> Int { percent >= 95 ? 95 : percent >= 80 ? 80 : 0 }
+
+    private func alert(_ account: QuotaAccount, _ summary: QuotaSummary) {
+        var lines: [String] = []
+        let now = Date()
+        for meter in summary.meters where (meter.resetsAt ?? .distantFuture) > now {
+            let level = Self.threshold(meter.percent)
+            let prior = warned[account.id]?[meter.period]
+            let last = (prior?.reset ?? .distantFuture) <= now ? 0 : prior?.level ?? 0
+            warned[account.id, default: [:]][meter.period] = (level, meter.resetsAt)
+            if level > last { lines.append("\(meter.period.title)已用 \(Int(meter.percent))%") }
+        }
+        guard !lines.isEmpty else { return }
+        let content = UNMutableNotificationContent()
+        content.title = "套餐用量提醒 · \(account.name.prefix(60))"
+        content.body = lines.joined(separator: "，")
+        UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "quota-\(account.id)", content: content, trigger: nil), withCompletionHandler: nil)
+    }
+
+    deinit { timer?.invalidate(); job?.cancel() }
+}

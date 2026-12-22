@@ -1,0 +1,125 @@
+import Foundation
+import Testing
+@testable import EZSwitch
+
+@MainActor
+struct QuotaTests {
+    private func remote(_ url: String, name: String = "test") -> RemoteModel {
+        RemoteModel(id: UUID(), name: name, apiKey: "test-key-never-export", model: "test-model",
+                    extraHeaders: [:], apiEndpoints: .all(baseURL: url))
+    }
+
+    @Test func supportedOriginsOnlyAndOneEntryPerProvider() {
+        let go = remote("https://opencode.ai/zen/go/v1/")
+        let other = remote("https://opencode.ai/inference/go", name: "other")
+        let command = remote("https://api.commandcode.ai/provider/v1", name: "third")
+        let list = QuotaAccount.accounts(in: AppConfig(remotes: [go, go, other, command]))
+        #expect(list.map(\.id) == [go.id, other.id, command.id])
+        #expect(list.map(\.provider) == [.openCode, .openCode, .command])
+        for url in ["http://opencode.ai/zen/go", "https://opencode.ai/zen/v1", "https://opencode.ai:444/zen/go",
+                    "https://api.commandcode.ai.example.org/provider/v1", "https://example.org@api.commandcode.ai/provider/v1"] {
+            #expect(QuotaProvider.identify(remote(url)) == nil)
+        }
+        var mixed = command
+        mixed.apiEndpoints.chat = go.apiEndpoints.chat
+        #expect(QuotaProvider.identify(mixed) == nil)
+        #expect(BuiltinExtensions.panes.contains { $0.id == "quota" })
+    }
+
+    @Test func openCodeDocumentedContract() async throws {
+        let json = #"{"usage":{"rolling":{"status":"ok","percent":30,"resetsAt":"2026-11-21T15:00:00.000Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2026-11-23T00:00:00Z"},"monthly":{"status":"ok","percent":50,"resetsAt":"2026-12-01T00:00:00.000Z"}}}"#
+        let summary = try await QuotaAPI.load(.openCode) { url in
+            #expect(url.absoluteString == "https://opencode.ai/inference/go/v1/usage")
+            return Data(json.utf8)
+        }
+        #expect(summary.meters.map(\.percent) == [30, 100, 50])
+        #expect(summary.meters.map(\.period) == [.rolling, .weekly, .monthly])
+        #expect(summary.meters.allSatisfy { $0.resetsAt != nil })
+        for bad in ["{}", json.replacingOccurrences(of: "100,", with: "101,"), json.replacingOccurrences(of: "2026-", with: "bad-")] {
+            #expect(throws: QuotaError.self) { try QuotaAPI.openCode(Data(bad.utf8)) }
+        }
+    }
+
+    private actor Requests {
+        var count = 0
+        func record() { count += 1 }
+    }
+
+    @Test func onlyCoreUsesKeyAndLimitsRepeatedQueries() async throws {
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: dir) }
+        let url = dir.appendingPathComponent("config.json")
+        let model = remote("https://api.commandcode.ai/provider/v1")
+        try JSONEncoder().encode(AppConfig(remotes: [model])).write(to: url)
+        let store = ConfigStore(configURL: url)
+        let calls = Requests()
+        let service = QuotaService { provider, key, policy in
+            #expect(key == model.apiKey && provider == .command)
+            await calls.record()
+            return QuotaSummary(meters: [QuotaMeter(period: .weekly, percent: 38)])
+        }
+        for _ in 0..<2 {
+            let data = try await service.reply(body: JSONEncoder().encode(model.id), store: store)
+            #expect(!String(decoding: data, as: UTF8.self).contains(model.apiKey))
+            let result = try JSONDecoder().decode(QuotaResult.self, from: data)
+            #expect(result.summary?.meters.first?.percent == 38)
+        }
+        let unknown = await service.lookup(UUID(), store: store)
+        #expect(unknown.error != nil)
+        #expect(await calls.count == 1)
+    }
+
+    @Test func preferencesPeakSelectionAndCancellation() async throws {
+        let name = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        let a = QuotaAccount(id: UUID(), name: "A", provider: .command)
+        let b = QuotaAccount(id: UUID(), name: "B", provider: .openCode)
+        let monitor = QuotaMonitor(defaults: prefs) { id in
+            QuotaResult(summary: QuotaSummary(meters: [QuotaMeter(period: .weekly, percent: id == a.id ? 98 : 30)]), updatedAt: Date())
+        }
+        monitor.setAccounts([a,b], connected: true)
+        #expect(!monitor.enabled && monitor.peak == nil && monitor.interval == 5)
+        monitor.enabled = true
+        while monitor.refreshing { await Task.yield() }
+        #expect(monitor.peak == 98)
+        monitor.select(a, false)
+        while monitor.refreshing { await Task.yield() }
+        #expect(monitor.peak == 30)
+        monitor.refresh()
+        monitor.enabled = false
+        await Task.yield()
+        #expect(monitor.peak == nil && monitor.results.isEmpty)
+        #expect(!QuotaMonitor(defaults: prefs).isSelected(a))
+        #expect([79,80,94,95,100].map { QuotaMonitor.threshold(Double($0)) } == [0,80,80,95,95])
+    }
+
+    @Test func signedLoopbackOnlyAcceptsAccountIDs() async throws {
+        let core = try CoreMgmtHarness()
+        defer { core.tearDown() }
+        let transport = CoreTransport(port: core.port, credential: core.localCredential, serverID: core.auth.serverID)
+        let path = "/api/v1/subscription-usage"
+        let data = try await transport.request(path, method: "POST", body: JSONEncoder().encode(UUID()))
+        let result = try JSONDecoder().decode(QuotaResult.self, from: data)
+        #expect(result.error == QuotaError.unavailable.message)
+        #expect(result.summary == nil)
+        do {
+            _ = try await transport.request(path, method: "POST", body: Data(#"{"url":"https://example.org"}"#.utf8))
+            Issue.record("Expected a malformed body to be rejected")
+        } catch let error as CoreTransportError { #expect(error.statusCode == 400) }
+    }
+
+    @Test func oldCoreGivesActionableMessage() async throws {
+        let name = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: name))
+        defer { prefs.removePersistentDomain(forName: name) }
+        let monitor = QuotaMonitor(defaults: prefs) { _ in throw CoreTransportError.http(status: 404, body: Data()) }
+        monitor.setAccounts([QuotaAccount(id: UUID(), name: "demo", provider: .openCode)], connected: true)
+        monitor.enabled = true
+        while monitor.refreshing { await Task.yield() }
+        #expect(monitor.message?.contains("2.0.13") == true)
+        #expect(monitor.peak == nil)
+        monitor.enabled = false
+    }
+}
