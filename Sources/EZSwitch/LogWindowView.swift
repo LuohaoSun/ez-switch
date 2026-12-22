@@ -233,11 +233,7 @@ struct LogWindowView: View {
                 .disabled(model.visibleRows.isEmpty)
             }
         }
-        .onAppear { if pageActive { model.start() } }
-        .onChange(of: pageActive) { active in
-            if active { model.start() } else { model.stop() }
-        }
-        .onDisappear { model.stop() }
+        .background(ActivityWindowVisibility(model: model, pageActive: pageActive).frame(width: 0, height: 0))
     }
 
     /// 限制流向图占用的高度，较矮的窗口仍能查看请求表。
@@ -373,11 +369,10 @@ struct LogWindowView: View {
     }
 
     private var listHeader: some View {
-        let requests = model.searchedRequests
         return HStack(spacing: 4) {
             ForEach(ActivityFilter.allCases, id: \.self) { filter in
                 ActivityFilterChip(filter: filter,
-                                   count: requests.filter(filter.includes).count,
+                                   count: model.filterCount(for: filter),
                                    isSelected: model.filter == filter) { model.filter = filter }
             }
             if let highlight = model.highlightLabel {
@@ -419,8 +414,9 @@ struct LogWindowView: View {
                                                    accent: model.color(for: row.groupID),
                                                    isHighlighted: model.isRowHighlighted(row),
                                                    isExpanded: model.isExpanded(row.id),
-                                                   onToggleExpand: { model.toggleExpanded(row.id) })
-                                Divider().opacity(0.6)
+                                                   onToggleExpand: { [model, id = row.id] in model.toggleExpanded(id) })
+                                    .equatable()
+                                    .overlay(alignment: .bottom) { Divider().opacity(0.6) }
                             }
                         }
                     } header: {

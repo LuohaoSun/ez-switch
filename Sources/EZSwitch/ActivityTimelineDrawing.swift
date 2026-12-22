@@ -1,68 +1,161 @@
 import SwiftUI
+import AppKit
+import QuartzCore
 
-/// 只绘制当前帧。时间窗口、暂停和刷新节奏由时间线管理。
+/// 同一尝试内的短阶段至少占 2pt，自动切换之间保留真实空档。
 enum ActivityTimelineDrawing {
-    static func draw(context: inout GraphicsContext, size: CGSize, bands: [ActivityBand],
-                     active: Bool, pulse: Double, showTip: Bool, completion: Double = 1) {
-        let width = size.width
-        guard width > 0, size.height > 0 else { return }
-        let normalOpacity = active ? 1 : 1 - 0.44 * min(1, max(0, completion))
-        let center = size.height / 2
-        let base = CGRect(x: 0, y: center - 3, width: width, height: 6)
-        context.fill(Path(roundedRect: base, cornerRadius: 3), with: .color(ActivityTheme.hairline.opacity(0.26)))
-        for index in 0..<4 {
-            let tick = CGRect(x: width * CGFloat(index) / 4, y: 0, width: 0.5, height: size.height)
-            context.fill(Path(tick), with: .color(ActivityTheme.hairline.opacity(0.75)))
-        }
-        let now = CGRect(x: max(0, width - 1), y: 0, width: 1, height: size.height)
-        context.fill(Path(now), with: .color(ActivityTheme.brand.opacity(0.48)))
+    struct Strip {
+        var rect: CGRect
+        var segments: [(ActivityBand.Kind, CGRect)]
+    }
 
-        // 相接的阶段只裁剪一次外轮廓。真正的时间空档分开绘制，避免跨过重试间隙。
-        var start = bands.startIndex
-        while start < bands.endIndex {
+    static func strips(_ bands: [ActivityBand], width: CGFloat) -> [Strip] {
+        guard width > 0 else { return [] }
+        var result: [Strip] = []
+        var start = 0
+        while start < bands.count {
             var end = start + 1
-            while end < bands.endIndex && bands[end].start <= bands[end - 1].end {
-                end += 1
-            }
+            while end < bands.count && bands[end].start <= bands[end - 1].end { end += 1 }
             let left = CGFloat(bands[start].start) * width
             let right = CGFloat(bands[end - 1].end) * width
-            let lower = start == 0 ? 0 : CGFloat(bands[start - 1].end) * width
-            let upper = end == bands.endIndex ? width : CGFloat(bands[end].start) * width
-            // 邻段各自最多借用空档的三分之一，短段放大后也不会填满空档。
-            let limitLeft = start == 0 ? 0 : left - (left - lower) / 3
-            let limitRight = end == bands.endIndex ? width : right + (upper - right) / 3
-            let minSpan = CGFloat(end - start) * 2
-            let span = min(max(minSpan, right - left), limitRight - limitLeft)
+            let lower = start == 0 ? 0 : left - (left - CGFloat(bands[start - 1].end) * width) / 3
+            let upper = end == bands.count ? width : right + (CGFloat(bands[end].start) * width - right) / 3
+            let span = min(max(CGFloat(end - start) * 2, right - left), upper - lower)
             if span > 0 {
-                let x = max(limitLeft, min(left, limitRight - span))
-                let rect = CGRect(x: x, y: center - 4.5, width: span, height: 9)
-                var strip = context
-                strip.clip(to: Path(roundedRect: rect, cornerRadius: min(4.5, span / 2)))
-                // 极短阶段留出至多 2pt 的可见宽度，其余边界按真实时间定位。
+                let x = max(lower, min(left, upper - span))
                 let minimum = min(2, span / CGFloat(end - start))
-                var edge = x
+                var strip = Strip(rect: CGRect(x: x, y: 0, width: span, height: 9), segments: [])
+                var edge: CGFloat = 0
                 for i in start..<end {
-                    let band = bands[i]
-                    let ceiling = rect.maxX - minimum * CGFloat(end - i - 1)
-                    let next = i == end - 1 ? rect.maxX : min(ceiling, max(edge + minimum, CGFloat(band.end) * width))
-                    let strong = band.kind == .failed || band.kind == .stalled
-                    let segment = CGRect(x: edge, y: rect.minY - 1, width: next - edge, height: rect.height + 2)
-                    strip.fill(Path(segment), with: .color(band.kind.color.opacity(strong ? 1 : normalOpacity)),
-                               style: FillStyle(antialiased: false))
+                    let ceiling = span - minimum * CGFloat(end - i - 1)
+                    let next = i == end - 1 ? span : min(ceiling, max(edge + minimum, CGFloat(bands[i].end) * width - x))
+                    strip.segments.append((bands[i].kind, CGRect(x: edge, y: 0, width: next - edge, height: 9)))
                     edge = next
                 }
+                result.append(strip)
             }
             start = end
         }
+        return result
+    }
+}
 
-        guard active, showTip, let last = bands.last else { return }
-        let tip = CGFloat(last.end) * width
-        let x = max(0, tip - min(3, max(1, CGFloat(last.end - last.start) * width / 2)))
-        let intensity = min(1, max(0, pulse))
-        let radius = 5 + CGFloat(intensity) * 1.5
-        let halo = CGRect(x: x - radius, y: center - radius, width: 2 * radius, height: 2 * radius)
-        context.fill(Path(ellipseIn: halo), with: .color(last.kind.color.opacity(0.12 + intensity * 0.1)))
-        let dot = CGRect(x: x - 2, y: center - 2, width: 4, height: 4)
-        context.fill(Path(ellipseIn: dot), with: .color(.white.opacity(0.78 + intensity * 0.2)))
+struct ActivityTimelineTrack: NSViewRepresentable, Equatable {
+    let bands: [ActivityBand]
+    let active: Bool
+    let window: ActivityWindow
+    let anchor: TimeInterval
+    let frozenAt: TimeInterval?
+    let animate: Bool
+    let reduceMotion: Bool
+
+    func makeNSView(context: Context) -> TrackView { TrackView(frame: .zero) }
+    func updateNSView(_ view: TrackView, context: Context) {
+        guard view.input != self else { return }
+        view.input = self
+        view.render()
+    }
+
+    /// 每个轨道复用自己的图层。动画最长 1.25 秒，停更、遮挡或离屏后无需定时器唤醒。
+    final class TrackView: NSView {
+        var input: ActivityTimelineTrack?
+        private var renderedSize = CGSize.zero
+        private var wasActive = false
+        private var layers: [CALayer] = []
+        private var used = 0
+
+        override init(frame: NSRect) {
+            super.init(frame: frame)
+            wantsLayer = true
+            layer?.masksToBounds = true
+        }
+        required init?(coder: NSCoder) { nil }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func layout() {
+            super.layout()
+            if bounds.size != renderedSize { render() }
+        }
+        override func viewDidChangeEffectiveAppearance() {
+            super.viewDidChangeEffectiveAppearance()
+            render()
+        }
+
+        private func shape(_ parent: CALayer, _ rect: CGRect, _ color: Color, radius: CGFloat = 0) -> CALayer {
+            if used == layers.count { layers.append(CALayer()) }
+            let item = layers[used]
+            used += 1
+            if item.superlayer !== parent { parent.addSublayer(item) }
+            item.removeAllAnimations()
+            item.anchorPoint = .zero
+            item.frame = rect
+            item.backgroundColor = NSColor(color).cgColor
+            item.cornerRadius = radius
+            item.masksToBounds = radius > 0
+            item.opacity = 1
+            return item
+        }
+
+        private func interpolate(_ item: CALayer, _ key: String, from: CGFloat, to: CGFloat, duration: Double) {
+            guard duration > 0, from != to else { return }
+            let animation = CABasicAnimation(keyPath: key)
+            animation.fromValue = from
+            animation.toValue = to
+            animation.duration = duration
+            animation.isRemovedOnCompletion = false
+            animation.fillMode = .forwards
+            item.add(animation, forKey: key)
+        }
+
+        func render() {
+            guard let input, let root = layer, bounds.width > 0, bounds.height > 0 else { return }
+            renderedSize = bounds.size
+            CATransaction.begin()
+            CATransaction.setDisableActions(true)
+            defer { CATransaction.commit() }
+            used = 0
+            let w = bounds.width, y = bounds.midY
+            let now = input.frozenAt ?? ProcessInfo.processInfo.systemUptime
+            let elapsed = input.reduceMotion ? 0 : ActivityTimelineMotion.elapsed(since: input.anchor, now: now)
+            let duration = input.animate && input.frozenAt == nil ? ActivityTimelineMotion.limit - elapsed : 0
+            let distance = w * duration / Double(input.window.rawValue)
+            let bands = ActivityTimelineMotion.shifted(input.bands, elapsed: elapsed, window: input.window, active: input.active)
+            let strips = ActivityTimelineDrawing.strips(bands, width: w)
+            _ = shape(root, CGRect(x: 0, y: y - 3, width: w, height: 6), ActivityTheme.hairline.opacity(0.26), radius: 3)
+            for index in 0..<4 {
+                _ = shape(root, CGRect(x: w * CGFloat(index) / 4, y: 0, width: 0.5, height: bounds.height), ActivityTheme.hairline.opacity(0.75))
+            }
+            _ = shape(root, CGRect(x: w - 1, y: 0, width: 1, height: bounds.height), ActivityTheme.brand.opacity(0.48))
+            for (index, strip) in strips.enumerated() {
+                let grows = input.active && index == strips.count - 1
+                let group = shape(root, strip.rect.offsetBy(dx: 0, dy: y - 4.5), .clear, radius: min(4.5, strip.rect.width / 2))
+                interpolate(group, "position.x", from: strip.rect.minX, to: strip.rect.minX - distance, duration: duration)
+                if grows {
+                    interpolate(group, "bounds.size.width", from: strip.rect.width, to: strip.rect.width + distance, duration: duration)
+                }
+                for (i, segment) in strip.segments.enumerated() {
+                    let (kind, rect) = segment
+                    let part = shape(group, rect, kind.color)
+                    if !input.active && kind != .failed && kind != .stalled {
+                        part.opacity = 0.56
+                        if wasActive && duration > 0 { interpolate(part, "opacity", from: 1, to: 0.56, duration: 0.3) }
+                    }
+                    if grows && i == strip.segments.count - 1 {
+                        interpolate(part, "bounds.size.width", from: rect.width, to: rect.width + distance, duration: duration)
+                    }
+                }
+            }
+            if input.active, let last = bands.last {
+                let x = w - min(3, max(1, (last.end - last.start) * w / 2))
+                let halo = shape(root, CGRect(x: x - 6, y: y - 6, width: 12, height: 12), last.kind.color.opacity(0.22), radius: 6)
+                if duration > 0 {
+                    let start = 0.75 - 0.25 * cos(now * .pi)
+                    let end = 0.75 - 0.25 * cos((now + duration) * .pi)
+                    interpolate(halo, "opacity", from: start, to: end, duration: duration)
+                }
+                _ = shape(root, CGRect(x: x - 2, y: y - 2, width: 4, height: 4), .white.opacity(0.88), radius: 2)
+            }
+            while layers.count > used { layers.removeLast().removeFromSuperlayer() }
+            wasActive = input.active
+        }
     }
 }

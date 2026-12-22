@@ -361,10 +361,19 @@ struct ActivityViewModelTests {
 
         model.query = "AB12"
         #expect(model.visibleRows.map(\.id) == [first.id])
+        #expect(model.filterCount(for: .all) == 1)
+        model.filter = .fallback
+        #expect(model.visibleRows.isEmpty)
+        #expect(model.filterCount(for: .all) == 1)
+        model.filter = .all
         // 清除搜索后仍保留高亮，且恢复全部行。
         model.query = ""
         #expect(model.visibleRows.count == 2)
         #expect(model.isRowHighlighted(second))
+        #expect(model.filterCount(for: .all) == 2)
+        model.ingest(rows: [], activeCount: 0)
+        #expect(model.visibleRows.isEmpty)
+        #expect(model.filterCount(for: .all) == 0)
     }
 
     // MARK: - 表列宽

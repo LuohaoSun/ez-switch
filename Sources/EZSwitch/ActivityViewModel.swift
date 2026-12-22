@@ -589,7 +589,9 @@ final class ActivityViewModel: ObservableObject {
     @Published private(set) var rows: [ActivityRowModel] = []
     /// 流向图与请求级统计用：每个请求一行（取最终尝试）；`rows` 则是逐次尝试展开后的表格行。
     @Published private(set) var requestRows: [ActivityRowModel] = []
-    @Published var query: String = ""
+    @Published var query: String = "" {
+        didSet { if query != oldValue { rebuildTableCache() } }
+    }
     @Published var paused: Bool = false {
         didSet { timelineFreeze = paused ? ProcessInfo.processInfo.systemUptime : nil }
     }
@@ -599,17 +601,24 @@ final class ActivityViewModel: ObservableObject {
     @Published var visualization = ActivityVisualization.timeline
     @Published var chartExpanded = true
     @Published var timeWindow = ActivityWindow.twoMinutes
-    @Published var filter = ActivityFilter.all
+    @Published var filter = ActivityFilter.all {
+        didSet { if filter != oldValue { rebuildTableCache() } }
+    }
     @Published private(set) var selection: ActivitySelection?
     @Published private(set) var activeCount: Int = 0
     @Published private(set) var capacity: Int = 0
     @Published private(set) var evictedCount: Int = 0
     /// 展开详情的请求集合。放在 ObservableObject 上，避开仅 CLT 环境下 `@State` 宏不可用。
     @Published private(set) var expandedIDs: Set<UUID> = []
+    /// 请求表的可见行与各筛选项命中数只在数据、搜索或筛选变化时计算一次。
+    private(set) var visibleRows: [ActivityRowModel] = []
+    private var filterCounts: [ActivityFilter: Int] = [:]
 
     private var timer: Timer?
     private var assigner = ActivityColorAssigner()
     private var colorSlots: [UUID: Int] = [:]
+    /// 最近一次快照中未变请求的展示模型，刷新时按请求 ID 与值复用。
+    private var appliedPresentations: [UUID: AppliedPresentation] = [:]
     /// 最近一次快照的生成时刻；终态驻留以它为参考（暂停时冻结，恢复后按新快照计算）。
     private(set) var generatedAt: Date = Date()
     private let snapshotProvider: () -> ActivitySnapshot
@@ -620,6 +629,13 @@ final class ActivityViewModel: ObservableObject {
     }
 
     private let pollInterval: TimeInterval = 1
+
+    private struct AppliedPresentation {
+        let request: ActivityRequest
+        let requestRow: ActivityRowModel
+        let attemptRows: [ActivityRowModel]
+        let reusable: Bool
+    }
 
     func start() {
         guard timer == nil else { return }
@@ -651,14 +667,28 @@ final class ActivityViewModel: ObservableObject {
                 activeCount: Int, capacity: Int = 0, evictedCount: Int = 0,
                 generatedAt: Date = Date()) {
         let sorted = rows.sorted(by: Self.newestFirst)
-        self.rows = sorted
-        self.requestRows = (requestRows ?? rows).sorted(by: Self.newestFirst)
-        self.activeCount = activeCount
-        self.capacity = capacity
-        self.evictedCount = evictedCount
+        let sortedRequestRows = (requestRows ?? rows).sorted(by: Self.newestFirst)
+        var tableChanged = false
+        if sorted != self.rows {
+            self.rows = sorted
+            tableChanged = true
+        }
+        if sortedRequestRows != self.requestRows {
+            self.requestRows = sortedRequestRows
+            tableChanged = true
+        }
+        if self.activeCount != activeCount { self.activeCount = activeCount }
+        if self.capacity != capacity { self.capacity = capacity }
+        if self.evictedCount != evictedCount { self.evictedCount = evictedCount }
+        if tableChanged { rebuildTableCache() }
         // 重读同一帧不重置起点，避免断线时重复播放。保留相邻快照之间的时间差，
         // 消除前端轮询早晚几毫秒造成的左右抖动，不依赖核心与前端的绝对时钟同步。
         if !hasTimelineSnapshot || self.generatedAt != generatedAt {
+            // 没有新请求时，最近完成的时间条仍需左移，流向图也要按期移除驻留项。
+            if !tableChanged, chartExpanded, let latest = self.requestRows.compactMap(\.endedAt).max(),
+               self.generatedAt.timeIntervalSince(latest) < Double(timeWindow.rawValue) {
+                objectWillChange.send()
+            }
             let now = ProcessInfo.processInfo.systemUptime
             let delta = generatedAt.timeIntervalSince(self.generatedAt)
             let predicted = timelineAnchor + delta
@@ -681,6 +711,28 @@ final class ActivityViewModel: ObservableObject {
         if a.groupID != b.groupID { return a.groupID.uuidString > b.groupID.uuidString }
         if a.attemptIndex != b.attemptIndex { return a.attemptIndex > b.attemptIndex }
         return a.id.uuidString > b.id.uuidString
+    }
+
+    /// 只按已缓存的请求级命中集重建表格，保留原有搜索、筛选和进行中优先顺序。
+    private func rebuildTableCache() {
+        let searched = searchedRows
+        let searchedIDs = Set(searched.map(\.groupID))
+        let requests = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            ? requestRows
+            : requestRows.filter { searchedIDs.contains($0.id) }
+        let filtered = requests.filter(filter.includes)
+        filterCounts = Dictionary(uniqueKeysWithValues: ActivityFilter.allCases.map { item in
+            (item, requests.reduce(0) { $0 + (item.includes($1) ? 1 : 0) })
+        })
+        let ids = Set(filtered.map(\.id))
+        let active = Set(filtered.filter(\.isActive).map(\.id))
+        let matching = searched.filter { ids.contains($0.groupID) }
+        visibleRows = matching.filter { active.contains($0.groupID) }
+            + matching.filter { !active.contains($0.groupID) }
+    }
+
+    func filterCount(for filter: ActivityFilter) -> Int {
+        filterCounts[filter] ?? 0
     }
 
     /// 流向图用：进行中请求按开始时间升序（旧 → 新），新请求追加在下方，位置稳定不抖动。
@@ -751,15 +803,6 @@ final class ActivityViewModel: ObservableObject {
     }
 
     var filteredRequests: [ActivityRowModel] { searchedRequests.filter(filter.includes) }
-
-    /// 筛选按请求归组，保留每次自动切换。文本搜索仍精确到尝试。
-    var visibleRows: [ActivityRowModel] {
-        let requests = filteredRequests
-        let ids = Set(requests.map(\.id))
-        let active = Set(requests.filter(\.isActive).map(\.id))
-        let matching = searchedRows.filter { ids.contains($0.groupID) }
-        return matching.filter { active.contains($0.groupID) } + matching.filter { !active.contains($0.groupID) }
-    }
 
     var statusSummary: String {
         if paused { return "显示已暂停" }
@@ -865,10 +908,30 @@ extension ActivityViewModel {
     }
 
     func apply(_ snapshot: ActivitySnapshot) {
-        let requestRows = snapshot.requests.map(ActivityRowModel.init(request:))
-        let attemptRows = snapshot.requests.flatMap {
-            ActivityRowModel.attemptRows(for: $0, asOf: snapshot.generatedAt)
+        var requestRows: [ActivityRowModel] = []
+        var attemptRows: [ActivityRowModel] = []
+        var nextPresentations: [UUID: AppliedPresentation] = [:]
+        requestRows.reserveCapacity(snapshot.requests.count)
+        for request in snapshot.requests {
+            let cached = appliedPresentations[request.id]
+            if let cached, cached.reusable, cached.request == request {
+                requestRows.append(cached.requestRow)
+                attemptRows.append(contentsOf: cached.attemptRows)
+                nextPresentations[request.id] = cached
+            } else {
+                let requestRow = ActivityRowModel(request: request)
+                let rows = ActivityRowModel.attemptRows(for: request, asOf: snapshot.generatedAt)
+                requestRows.append(requestRow)
+                attemptRows.append(contentsOf: rows)
+                nextPresentations[request.id] = AppliedPresentation(
+                    request: request,
+                    requestRow: requestRow,
+                    attemptRows: rows,
+                    // 缺少尝试耗时时 elapsed 依赖快照时刻，这类行不跨快照复用。
+                    reusable: request.attempts.allSatisfy { $0.durationMS != nil })
+            }
         }
+        appliedPresentations = nextPresentations
         ingest(rows: attemptRows, requestRows: requestRows,
                activeCount: snapshot.activeCount,
                capacity: snapshot.capacity,

@@ -188,12 +188,6 @@ private struct TimelineLabels: View {
     }
 }
 
-/// LazyVStack 会保留已滚出视口的行。仅在显示期间订阅帧更新。
-private final class LanePresentation: ObservableObject {
-    @Published var visible = false
-    @Published var completedAt: TimeInterval?
-}
-
 /// 一条请求的时间线：左侧路由、当前供应商与模型，中间分段条，右侧状态与耗时。
 /// 行高固定为 `lineHeight`，外层滚动区按它整除计算可见行数。
 private struct ActivityTimelineLaneRow: View {
@@ -210,7 +204,6 @@ private struct ActivityTimelineLaneRow: View {
     let onToggle: () -> Void
 
     @StateObject private var hover = HoverState()
-    @StateObject private var presentation = LanePresentation()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -239,11 +232,6 @@ private struct ActivityTimelineLaneRow: View {
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .onAppear { presentation.visible = true }
-        .onDisappear { presentation.visible = false }
-        .onChange(of: row.isActive) { active in
-            presentation.completedAt = !active && animate ? ProcessInfo.processInfo.systemUptime : nil
-        }
         .accessibilityAddTraits(isHighlighted ? .isSelected : [])
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
@@ -265,25 +253,13 @@ private struct ActivityTimelineLaneRow: View {
         }
     }
 
-    /// 帧时钟只作用于可见行的画布。标签、分组和统计仍按快照更新。
+    /// 快照变化时才更新图层。动画在合成器中结束，不需要每行订阅帧时钟。
     private func track(_ row: ActivityRowModel) -> some View {
-        let active = row.isActive
-        let moving = presentation.visible && animate && frozenAt == nil && !reduceMotion
-        let completedAt = presentation.completedAt
-        let stale = ProcessInfo.processInfo.systemUptime - anchor >= ActivityTimelineMotion.limit
-        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !moving || stale)) { _ in
-            let now = frozenAt ?? ProcessInfo.processInfo.systemUptime
-            let delta = reduceMotion ? 0 : ActivityTimelineMotion.elapsed(since: anchor, now: now)
-            let bands = ActivityTimelineMotion.shifted(lane.bands, elapsed: delta, window: window, active: active)
-            let pulse = moving && delta < ActivityTimelineMotion.limit ? (1 - cos(now * .pi)) / 2 : 0
-            let fade = completedAt.map { (now - $0) / 0.3 } ?? 1
-            Canvas { context, size in
-                ActivityTimelineDrawing.draw(context: &context, size: size, bands: bands,
-                                             active: active, pulse: pulse, showTip: active,
-                                             completion: reduceMotion ? 1 : fade)
-            }
-        }
-        .frame(height: lineHeight)
+        ActivityTimelineTrack(bands: lane.bands, active: row.isActive, window: window,
+                              anchor: anchor, frozenAt: frozenAt, animate: animate && !reduceMotion,
+                              reduceMotion: reduceMotion)
+            .frame(maxWidth: .infinity).frame(height: lineHeight)
+            .allowsHitTesting(false)
     }
 }
 
@@ -324,7 +300,6 @@ struct ActivityTimeline: View {
                             axis.padding(.bottom, 4).background(AppDesign.surface)
                         }
                     }
-                    .animation(animate ? .easeInOut(duration: 0.22) : nil, value: lanes.map(\.id))
                 }.frame(height: axisHeight + 4 + min(floor(height / lineHeight), CGFloat(lanes.count)) * lineHeight)
             }
             HStack(spacing: 12) {

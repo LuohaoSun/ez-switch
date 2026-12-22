@@ -110,7 +110,13 @@ struct ActivityListHeader: View {
 
 /// 一行请求。点击展开详情（缓存 / TTFT / 回退链），点图节点只高亮本行。
 /// 展开状态由 `ActivityViewModel.expandedIDs` 持有，避免 `@State`（仅 CLT 环境不支持其宏）。
-struct ActivityRequestRow: View {
+struct ActivityRequestRow: View, Equatable {
+    // 回调只捕获当前表持有的模型和行 ID，新快照生成的新闭包不应使历史行失效。
+    nonisolated static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.isHighlighted == rhs.isHighlighted && lhs.isExpanded == rhs.isExpanded
+            && lhs.accent == rhs.accent && lhs.row == rhs.row
+    }
+
     let row: ActivityRowModel
     let accent: Color
     let isHighlighted: Bool

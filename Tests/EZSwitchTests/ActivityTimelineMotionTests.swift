@@ -3,6 +3,19 @@ import Testing
 @testable import EZSwitch
 
 struct ActivityTimelineMotionTests {
+    @Test func tinyPhasesRemainVisibleWithoutJoiningSeparateAttempts() throws {
+        let bands = [ActivityBand(kind: .failed, start: 0.1, end: 0.2),
+                     ActivityBand(kind: .network, start: 0.91, end: 0.911),
+                     ActivityBand(kind: .output, start: 0.911, end: 1)]
+        let strips = ActivityTimelineDrawing.strips(bands, width: 100)
+        #expect(strips.count == 2)
+        let last = try #require(strips.last)
+        #expect(last.rect.minX > strips[0].rect.maxX)
+        #expect(last.segments.first?.1.width == 2)
+        #expect(last.segments.last?.1.maxX == last.rect.width)
+        #expect(ActivityTimelineDrawing.strips(bands, width: 0).isEmpty)
+    }
+
     @MainActor @Test func repeatedSnapshotsDoNotRestartMotionAndPauseFreezesTheClock() {
         let snapshot = Date(timeIntervalSince1970: 1_000)
         let model = ActivityViewModel(snapshotProvider: { .empty(generatedAt: snapshot) })
