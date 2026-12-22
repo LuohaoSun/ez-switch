@@ -16,12 +16,13 @@ final class QuotaExtension: NSObject, NSPopoverDelegate {
         panel.delegate = self
         panel.animates = false
         model.observe(store)
-        observer = model.objectWillChange.receive(on: DispatchQueue.main).sink { [weak self] in self?.sync() }
-        sync()
+        observer = model.$enabled.combineLatest(model.$showMenu)
+            .map { $0 && $1 }.removeDuplicates()
+            .sink { [weak self] in self?.setVisible($0) }
     }
 
-    private func sync() {
-        guard model.enabled && model.showMenu else {
+    private func setVisible(_ visible: Bool) {
+        guard visible else {
             if let item { panel.close(); NSStatusBar.system.removeStatusItem(item) }
             item = nil
             return
@@ -32,18 +33,31 @@ final class QuotaExtension: NSObject, NSPopoverDelegate {
             entry.isVisible = true
             entry.button?.target = self
             entry.button?.action = #selector(toggle(_:))
-            entry.button?.image = NSImage(systemSymbolName: "gauge", accessibilityDescription: "额度监控")
-            entry.button?.imagePosition = .imageLeading
-            entry.button?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
+            entry.button?.image = Self.menuIcon
+            entry.button?.imagePosition = .imageOnly
+            entry.button?.toolTip = "额度监控"
+            entry.button?.setAccessibilityLabel("额度监控")
             item = entry
         }
-        let wallets = model.results.values.flatMap { $0.summary?.wallets ?? [] }
-        let low = wallets.filter(model.isLow).count
-        let text = model.peak.map { "\($0)%" } ?? (wallets.isEmpty ? "—" : "")
-        item?.button?.title = text
-        let usage = text.isEmpty ? "" : " · 最高已用 \(text)"
-        item?.button?.toolTip = model.message ?? "额度监控" + usage + (low > 0 ? " · \(low) 笔余额偏低" : "")
     }
+
+    // 静态标识。翻转坐标后从上向下画，短条在上，长条在下。
+    static let menuIcon: NSImage = {
+        let image = NSImage(size: NSSize(width: 20, height: 16), flipped: true) { _ in
+            NSColor.black.set()
+            for (y, width): (CGFloat, CGFloat) in [(1, 6.5), (10, 11)] {
+                let frame = NSRect(x: 0.65, y: y + 0.4, width: 18.7, height: 5.2)
+                let outline = NSBezierPath(roundedRect: frame, xRadius: 2.6, yRadius: 2.6)
+                outline.lineWidth = 1.25
+                outline.stroke()
+                let fill = NSRect(x: 2.25, y: y + 2, width: width, height: 2)
+                NSBezierPath(roundedRect: fill, xRadius: 1, yRadius: 1).fill()
+            }
+            return true
+        }
+        image.isTemplate = true
+        return image
+    }()
 
     @objc private func toggle(_ button: NSStatusBarButton) {
         if panel.isShown { panel.performClose(nil); return }

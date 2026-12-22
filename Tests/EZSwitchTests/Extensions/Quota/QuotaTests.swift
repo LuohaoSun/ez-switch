@@ -53,7 +53,7 @@ struct QuotaTests {
         #expect(QuotaProvider.identify(invalid) == nil)
     }
 
-    @Test func legacyGLMToolQuotaDoesNotAffectPeakOrDisplay() async throws {
+    @Test func legacyGLMToolQuotaIsExcludedFromDisplay() async throws {
         let suite = "QuotaTests-\(UUID())"
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -65,7 +65,7 @@ struct QuotaTests {
         monitor.setAccounts([account], connected: true)
         monitor.enabled = true
         while monitor.refreshing { await Task.yield() }
-        #expect(monitor.peak == 22)
+        #expect(monitor.results[account.id]?.summary?.meters.first?.percent == 22)
         #expect(monitor.results[account.id]?.summary?.meters.map(\.title) == ["1 周"])
         monitor.enabled = false
     }
@@ -186,7 +186,13 @@ struct QuotaTests {
         #expect(await calls.count == 1)
     }
 
-    @Test func preferencesPeakSelectionAndCancellation() async throws {
+    @Test func staticQuotaMenuIcon() {
+        let icon = QuotaExtension.menuIcon
+        #expect(icon.isTemplate)
+        #expect(icon.size == CGSize(width: 20, height: 16))
+    }
+
+    @Test func preferencesSelectionAndCancellation() async throws {
         let name = "QuotaTests-\(UUID())"
         let prefs = try #require(UserDefaults(suiteName: name))
         defer { prefs.removePersistentDomain(forName: name) }
@@ -196,17 +202,18 @@ struct QuotaTests {
             QuotaResult(summary: QuotaSummary(meters: [QuotaMeter(period: .weekly, percent: id == a.id ? 98 : 30)]), updatedAt: Date())
         }
         monitor.setAccounts([a,b], connected: true)
-        #expect(!monitor.enabled && monitor.peak == nil && monitor.interval == 5)
+        #expect(!monitor.enabled && monitor.results.isEmpty && monitor.interval == 5)
         monitor.enabled = true
         while monitor.refreshing { await Task.yield() }
-        #expect(monitor.peak == 98)
+        #expect(monitor.results[a.id]?.summary?.meters.first?.percent == 98)
         monitor.select(a, false)
         while monitor.refreshing { await Task.yield() }
-        #expect(monitor.peak == 30)
+        #expect(monitor.results[a.id] == nil)
+        #expect(monitor.results[b.id]?.summary?.meters.first?.percent == 30)
         monitor.refresh()
         monitor.enabled = false
         await Task.yield()
-        #expect(monitor.peak == nil && monitor.results.isEmpty)
+        #expect(monitor.results.isEmpty)
         #expect(!QuotaMonitor(defaults: prefs).isSelected(a))
         #expect([79,80,94,95,100].map { QuotaMonitor.threshold(Double($0)) } == [0,80,80,95,95])
     }
@@ -235,7 +242,7 @@ struct QuotaTests {
         monitor.enabled = true
         while monitor.refreshing { await Task.yield() }
         #expect(monitor.message?.contains("2.0.16") == true)
-        #expect(monitor.peak == nil)
+        #expect(monitor.results.isEmpty)
         monitor.enabled = false
     }
 }

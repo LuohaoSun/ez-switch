@@ -12,7 +12,7 @@ struct QuotaPane: View {
                 if let message = model.message { PaneNote(text: message, tone: .warning) }
                 VStack(alignment: .leading, spacing: 10) {
                     HStack {
-                        Toggle("菜单栏显示最高已用百分比", isOn: $model.showMenu)
+                        Toggle("在菜单栏显示额度监控图标", isOn: $model.showMenu)
                         Spacer()
                         Picker("自动刷新", selection: $model.interval) {
                             ForEach([5, 15, 30, 60], id: \.self) { Text("每 \($0) 分钟").tag($0) }

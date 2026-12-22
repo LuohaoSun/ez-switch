@@ -88,12 +88,6 @@ final class QuotaMonitor: ObservableObject {
         restart()
     }
 
-    var peak: Int? {
-        let now = Date()
-        return results.values.filter { $0.error == nil }.flatMap { $0.summary?.meters ?? [] }
-            .filter { ($0.resetsAt ?? .distantFuture) > now }.map { Int($0.percent.rounded(.down)) }.max()
-    }
-
     private func schedule() {
         timer?.invalidate()
         timer = nil
