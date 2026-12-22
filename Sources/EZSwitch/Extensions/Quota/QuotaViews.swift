@@ -21,7 +21,7 @@ struct QuotaPane: View {
                 .disabled(!model.enabled)
                 Divider()
                 HStack {
-                    Text("监控账户").font(.headline)
+                    Text("监控供应商").font(.headline)
                     Spacer()
                     QuotaRefresh(model: model)
                 }
@@ -57,7 +57,7 @@ struct QuotaPopover: View {
             }
             if let message = model.message { PaneNote(text: message, tone: .warning) }
             if selected.isEmpty && model.message == nil {
-                Text(model.accounts.isEmpty ? "暂无支持的账户" : "请在设置中选择监控账户")
+                Text(model.accounts.isEmpty ? "暂无支持的供应商" : "请在设置中选择监控供应商")
                     .font(.callout).foregroundStyle(.secondary).padding(.vertical, 18)
             } else if !model.results.isEmpty || model.message == nil {
                 ViewThatFits(in: .vertical) {
@@ -95,7 +95,7 @@ private struct QuotaRefresh: View {
         Button { model.refresh() } label: {
             Image(systemName: "arrow.clockwise").frame(width: 18, height: 18)
         }
-        .controlSize(.small).accessibilityLabel("刷新套餐用量").help("刷新已选账户")
+        .controlSize(.small).accessibilityLabel("刷新套餐用量").help("刷新已选供应商")
         .disabled(!model.enabled || model.refreshing || !model.accounts.contains(where: model.isSelected))
     }
 }

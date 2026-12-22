@@ -43,7 +43,10 @@ final class QuotaMonitor: ObservableObject {
         notify = defaults.bool(forKey: key + "notify")
         let minutes = defaults.integer(forKey: key + "interval")
         interval = [5, 15, 30, 60].contains(minutes) ? minutes : 5
-        excluded = Set(defaults.stringArray(forKey: key + "excluded") ?? [])
+        // 旧版偏好存的是「供应商 · 模型」。曾取消勾选的供应商保持关闭，避免意外查询。
+        let saved = defaults.stringArray(forKey: key + "excluded") ?? []
+        excluded = Set(saved.map { splitProviderModel($0).provider })
+        if excluded != Set(saved) { defaults.set(excluded.sorted(), forKey: key + "excluded") }
     }
 
     func observe(_ store: ConfigStore) {

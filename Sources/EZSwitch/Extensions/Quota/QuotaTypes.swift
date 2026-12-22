@@ -81,8 +81,10 @@ struct QuotaAccount: Identifiable, Equatable, Sendable {
     static func accounts(in config: AppConfig) -> [Self] {
         var seen = Set<String>()
         return config.remotes.compactMap { remote in
-            guard let provider = QuotaProvider.identify(remote), seen.insert(remote.name).inserted else { return nil }
-            return Self(id: remote.id, name: remote.name, provider: provider)
+            // 同一供应商的模型共用连接配置。仅以首条记录的 UUID 向 Core 定位账户。
+            let name = splitProviderModel(remote.name).provider
+            guard let provider = QuotaProvider.identify(remote), seen.insert(name).inserted else { return nil }
+            return Self(id: remote.id, name: name, provider: provider)
         }
     }
 }

@@ -10,10 +10,13 @@ struct QuotaTests {
     }
 
     @Test func supportedOriginsOnlyAndOneEntryPerProvider() {
-        let go = remote("https://opencode.ai/zen/go/v1/")
-        let other = remote("https://opencode.ai/inference/go", name: "other")
-        let command = remote("https://api.commandcode.ai/provider/v1", name: "third")
-        let list = QuotaAccount.accounts(in: AppConfig(remotes: [go, go, other, command]))
+        let go = remote("https://opencode.ai/zen/go/v1/", name: "OpenCode · beam-free")
+        let flash = remote("https://opencode.ai/zen/go/v1/", name: "OpenCode · deepseek-v4.1-flash")
+        let other = remote("https://opencode.ai/inference/go", name: "OpenCode-163 · beam-free")
+        let command = remote("https://api.commandcode.ai/provider/v1", name: "Command · deepseek/deepseek-v4.1-flash")
+        let free = remote("https://api.commandcode.ai/provider/v1", name: "Command · recursive/flint-v1.1:free")
+        let list = QuotaAccount.accounts(in: AppConfig(remotes: [go, flash, other, command, free]))
+        #expect(list.map(\.name) == ["OpenCode", "OpenCode-163", "Command"])
         #expect(list.map(\.id) == [go.id, other.id, command.id])
         #expect(list.map(\.provider) == [.openCode, .openCode, .command])
         for url in ["http://opencode.ai/zen/go", "https://opencode.ai/zen/v1", "https://opencode.ai:444/zen/go",
@@ -43,6 +46,30 @@ struct QuotaTests {
     private actor Requests {
         var count = 0
         func record() { count += 1 }
+    }
+
+    @Test func oneQueryPerSupplierAndExistingOptOutSurvivesModelChanges() async throws {
+        let suite = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(["Command · old-model"], forKey: "EZSwitch.Quota.excluded")
+        let calls = Requests()
+        let monitor = QuotaMonitor(defaults: prefs) { _ in
+            await calls.record()
+            return QuotaResult(summary: QuotaSummary(meters: []), updatedAt: Date())
+        }
+        let models = ["a", "b", "c"].map { remote("https://api.commandcode.ai/provider/v1", name: "Command · \($0)") }
+        let accounts = QuotaAccount.accounts(in: AppConfig(remotes: models))
+        let command = try #require(accounts.first)
+        monitor.setAccounts(accounts, connected: true)
+        monitor.enabled = true
+        #expect(!monitor.isSelected(command))
+        #expect(await calls.count == 0)
+        monitor.select(command, true)
+        while monitor.refreshing { await Task.yield() }
+        #expect(await calls.count == 1)
+        #expect(monitor.results.count == 1)
+        monitor.enabled = false
     }
 
     @Test func onlyCoreUsesKeyAndLimitsRepeatedQueries() async throws {
