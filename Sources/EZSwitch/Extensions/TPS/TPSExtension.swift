@@ -78,13 +78,24 @@ enum TPSFormat {
         return ">999G"
     }
 
-    /// 速率带明确单位 TPS（每秒输出 Token 的估算值），不把估算当作实际用量。
-    static func tps(_ value: Double?) -> String {
+    /// 监控只显示整数。超过四位用整千计，保留与无样本和空闲的区别。
+    static func integerRate(_ value: Double?) -> String {
         guard let value, value.isFinite, value >= 0 else { return "—" }
-        return compact(value) + " TPS"
+        if value == 0 { return "0" }
+        if value < 1 { return "<1" }
+        if value < 9999.5 { return String(Int(value.rounded())) }
+        for (scale, suffix) in [(1e3, "k"), (1e6, "M"), (1e9, "G")] {
+            let count = (value / scale).rounded()
+            if count < 1000 { return String(Int(count)) + suffix }
+        }
+        return ">1T"
     }
 
-    /// 展开面板显示近似符号和单位，菜单栏只保留数字。
+    static func tps(_ value: Double?) -> String {
+        let text = integerRate(value)
+        return text == "—" ? text : text + " TPS"
+    }
+
     static func approximateTPS(_ value: Double?) -> String {
         let text = tps(value)
         guard text != "—", value != 0, !text.hasPrefix("<"), !text.hasPrefix(">") else { return text }
@@ -120,16 +131,26 @@ final class TPSMirror: ObservableObject {
     /// 任一读数变化后发出，用于刷新菜单栏标签。
     let changes = PassthroughSubject<Void, Never>()
 
+    @Published private(set) var trend = TPSConcurrencyTrend()
     private var observer: AnyCancellable?
 
     init(source: CoreLiveMirror = .shared) {
-        apply(source.throughput, fallback: TPSFallback.estimate(from: source.snapshot))
+        receive(source.snapshot)
         observer = NotificationCenter.default
             .publisher(for: CoreLive.mirrorDidChangeNotification, object: source)
             .sink { [weak self] _ in
-                guard let self else { return }
-                self.apply(source.throughput, fallback: TPSFallback.estimate(from: source.snapshot))
+                self?.receive(source.snapshot)
             }
+    }
+
+    private func receive(_ frame: CoreLiveSnapshot?) {
+        apply(frame?.throughput, fallback: TPSFallback.estimate(from: frame))
+        guard let frame, frame.throughput != nil else {
+            trend = TPSConcurrencyTrend()
+            return
+        }
+        trend.record(second: Int(frame.generatedAt.timeIntervalSince1970.rounded()),
+                     coreID: frame.coreID, concurrent: concurrent, estimate: estimate)
     }
 
     /// 默认参数保持既有调用兼容。只有 live 存在却没有新字段（旧核心）时才使用回退；
@@ -174,16 +195,17 @@ final class TPSMirror: ObservableObject {
     }
 
     var estimatedTPSIndicator: String {
-        estimate?.outputTPS.map(TPSFormat.compact) ?? "—"
+        TPSFormat.integerRate(estimate?.outputTPS)
     }
 }
 
 /// 菜单栏图标的固定版式。图形固定在左，两行文字右对齐在固定列内：第一行是并发请求数，
 /// 第二行只显示预估速度数值。读数位数变化时图形与右缘都不移动，字号也固定，
-/// 只有超出列宽的极端读数（如 >999G）才逐级缩小。
+/// 只有超出列宽的极端读数（如 999M）才逐级缩小。
 /// 独立于 `@MainActor` 的 `TPSExtension`，绘制回调可直接取用。
 private enum TPSIndicatorLayout {
-    static let size = NSSize(width: 42, height: 22)
+    // 9pt 等宽数字下四位约 24.3pt，另留 11.5pt 图形和两侧各 1pt。
+    static let size = NSSize(width: 38, height: 22)
     static let inset: CGFloat = 1
     static let glyphWidth: CGFloat = 11.5
     static let fontSizes: [CGFloat] = [9, 8.5, 8, 7.5]
@@ -374,7 +396,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         }
     }
 
-    /// 仅在鼠标打开时清除初始焦点，Tab 仍可访问活动与用量入口。
+    /// 仅在鼠标打开时清除初始焦点，Tab 仍可访问三个页面入口。
     static func prepareInitialFocus(in window: NSWindow, event: NSEvent.EventType?) {
         if event != .keyDown && event != .keyUp {
             window.makeFirstResponder(nil)
@@ -392,13 +414,13 @@ private struct TPSPane: View {
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
-                      summary: "菜单栏显示并发请求与预估 TPS，点击查看实时估算、历史每分钟 Token、活动和今日用量。",
+                      summary: "菜单栏显示并发请求数与预估 TPS，点击查看最近 60 秒的并发变化。",
                       isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
-                Image(nsImage: TPSExtension.indicator(concurrency: "3", output: "12.3"))
+                Image(nsImage: TPSExtension.indicator(concurrency: "3", output: "128"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                Text("第一行为并发请求数，第二行为预估 TPS。\n预估缺失时显示 —，空闲为 0；历史曲线按已结束自然分钟汇总 Token。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
+                Text("第一行为并发请求数，第二行为预估 TPS。\n缺少样本时显示 —，空闲为 0。点击可打开活动、用量或性能页。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -447,26 +469,55 @@ private struct TPSIcon: View {
     }
 }
 
-/// 菜单栏 Token 监控面板：冷灰画布上两张卡片——吞吐曲线卡与入口卡，标题行在画布上。
-/// 入口卡把「活动」「今日用量」放在同一组：图标、标题、数值、箭头逐列对齐，行高相同。
+/// 三个并列入口与设置窗口侧栏使用同一标识。今日用量独立于并发快照。
 struct TPSPopover: View {
     @ObservedObject var mirror: TPSMirror
     @ObservedObject var usage: MenuUsageSummary
     let openSection: (SettingsSection) -> Void
 
+    static let destinations: [SettingsSection] = [.activity, .usage, .performance]
+
     var body: some View {
         VStack(spacing: 10) {
-            header
-            ActivityThroughputChart(samples: mirror.samples,
-                                    estimate: mirror.estimate,
-                                    concurrency: mirror.isConnected ? mirror.concurrent : nil,
-                                    usesFallbackEstimate: mirror.usesFallbackEstimate)
-                .padding(12)
-                .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
-            VStack(spacing: 0) {
-                activityRow
-                Divider().padding(.horizontal, 8)
-                usageRow
+            HStack(spacing: 6) {
+                TPSIcon(name: "chart.xyaxis.line")
+                Text("Token 监控").font(.headline)
+                Spacer()
+                Text(!mirror.isConnected ? "等待核心" : mirror.usesFallbackEstimate ? "基于近期活动估算" : "基于近 24 小时的生成速度估算")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            .padding(.horizontal, 2)
+            VStack(spacing: 12) {
+                ActivityThroughputChart(trend: mirror.trend, estimate: mirror.estimate,
+                                        concurrency: mirror.isConnected ? mirror.concurrent : nil)
+                Divider()
+                HStack(spacing: 5) {
+                    Text("今日用量").foregroundStyle(.secondary)
+                    Text(usageValue).fontWeight(.medium)
+                    Spacer(minLength: 4)
+                    Text(UsageSortKey.cacheRate.title).foregroundStyle(.secondary)
+                    Text(UsageFormat.cacheRateText(usage.cacheRate)).fontWeight(.medium)
+                }
+                .font(.caption).monospacedDigit().lineLimit(1)
+                .help(usage.menuHelp).accessibilityElement(children: .combine)
+            }
+            .padding(12)
+            .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
+            HStack(spacing: 0) {
+                ForEach(Self.destinations, id: \.self) { section in
+                    if section != .activity { Divider().frame(height: 16) }
+                    Button { openSection(section) } label: {
+                        TPSLinkRow(horizontalPadding: 4, verticalPadding: 7) {
+                            HStack(spacing: 5) {
+                                TPSIcon(name: section == .activity ? "waveform.path.ecg" : section == .usage ? "chart.bar" : "speedometer")
+                                Text(section.title).font(.callout.weight(.medium))
+                            }.frame(maxWidth: .infinity)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .help("打开\(section.title)页面")
+                    .accessibilityLabel("打开\(section.title)")
+                }
             }
             .padding(4)
             .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
@@ -476,79 +527,8 @@ struct TPSPopover: View {
         .background(ActivityTheme.canvas)
     }
 
-    private var header: some View {
-        HStack(spacing: 8) {
-            TPSIcon(name: "chart.xyaxis.line")
-            Text("Token 监控").font(.headline)
-            Text(headerStatus).font(.caption).foregroundStyle(.secondary)
-            Spacer(minLength: 0)
-        }
-        .lineLimit(1)
-        .padding(.horizontal, 2)
-    }
-
-    private var headerStatus: String {
-        if !mirror.isConnected { return "等待核心" }
-        if mirror.historyError { return "历史暂不可用" }
-        return ""
-    }
-
-    private var chevron: some View {
-        Image(systemName: "chevron.right")
-            .font(.system(size: 9, weight: .semibold))
-            .foregroundStyle(.tertiary)
-            .frame(width: 10)
-            .accessibilityHidden(true)
-    }
-
-    /// 并发请求数用定宽等宽数字：0…99 之间变化不改变行内布局；有请求时数字用品牌色，空闲退回次色。
-    private var activityRow: some View {
-        Button { openSection(.activity) } label: {
-            TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
-                HStack(spacing: 8) {
-                    TPSIcon(name: "waveform.path.ecg")
-                    Text("活动")
-                    Spacer(minLength: 8)
-                    HStack(spacing: 4) {
-                        Text("并发请求").foregroundStyle(.secondary)
-                        Text(mirror.concurrencyText)
-                            .fontWeight(.semibold).monospacedDigit()
-                            .foregroundStyle(mirror.concurrent > 0 ? AppDesign.brand : Color.secondary)
-                            .frame(minWidth: 18, alignment: .trailing)
-                    }
-                    chevron
-                }
-                .font(.callout).lineLimit(1)
-            }
-        }
-        .buttonStyle(.plain)
-        .help("打开活动页面，查看请求时间线")
-        .accessibilityLabel("打开活动，当前并发请求 \(mirror.concurrencyText) 个")
-    }
-
     private var usageValue: String {
         guard usage.isAvailable else { return "暂不可用" }
         return usage.todayTokens.map { UsageFormat.compact($0) + " Token" } ?? "读取中…"
-    }
-
-    /// 缓存命中率列为完整百分比留出空间。
-    private var usageRow: some View {
-        Button { openSection(.usage) } label: {
-            TPSLinkRow(horizontalPadding: 8, verticalPadding: 6) {
-                HStack(spacing: 8) {
-                    TPSIcon(name: "chart.bar")
-                    Text("今日用量")
-                    Text(usageValue).fontWeight(.semibold).monospacedDigit()
-                    Spacer(minLength: 8)
-                    Text("\(UsageSortKey.cacheRate.title) \(UsageFormat.cacheRateText(usage.cacheRate))")
-                        .monospacedDigit().foregroundStyle(.secondary)
-                        .frame(minWidth: 108, alignment: .trailing)
-                    chevron
-                }
-                .font(.callout).lineLimit(1)
-            }
-        }
-        .buttonStyle(.plain)
-        .help(usage.menuHelp).accessibilityLabel(usage.menuTitle)
     }
 }

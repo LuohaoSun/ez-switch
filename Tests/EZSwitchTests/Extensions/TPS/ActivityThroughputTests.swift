@@ -124,7 +124,7 @@ struct ActivityThroughputTests {
         #expect(meter.snapshot(at: 130).allSatisfy { $0.output == 2 })
     }
 
-    @Test func delayedUsageRespectsCalendarBoundaryAndIndependentScales() throws {
+    @Test func delayedUsageRespectsCalendarBoundary() throws {
         let meter = ActivityThroughput()
         let start = Date(timeIntervalSince1970: 6059.99)
         let end = Date(timeIntervalSince1970: 6060)
@@ -137,9 +137,6 @@ struct ActivityThroughputTests {
         #expect(previous.output == 0)
         #expect(history.last?.output == 600)
         #expect(history.last?.input == 0)
-        let tokens = ActivityRateScale(history)
-        #expect(tokens.leftPeak == 120000 && tokens.rightPeak == 600)
-        #expect(tokens.leftMax >= 120000 && tokens.rightMax < 1200)
     }
 
     @MainActor @Test func snapshotsOnlyChangeAtMinuteBoundaries() {
@@ -183,32 +180,32 @@ struct ActivityThroughputTests {
         TPSExtension.applyIndicator(concurrent: 0, output: "—", to: button)
         let initial = try #require(button.image)
         #expect(initial.isTemplate)
-        #expect(initial.size == NSSize(width: 42, height: 22))
+        #expect(initial.size == NSSize(width: 38, height: 22))
         #expect(button.imagePosition == .imageOnly)
         button.frame.size = NSSize(width: 78, height: 24)
         TPSExtension.applyIndicator(concurrent: 0, output: "—", to: button)
         #expect(button.image === initial)
-        TPSExtension.applyIndicator(concurrent: 2, output: TPSFormat.compact(8_300), to: button)
+        TPSExtension.applyIndicator(concurrent: 2, output: TPSFormat.integerRate(8_300), to: button)
         #expect(button.image !== initial)
         #expect(button.image?.size == initial.size)
         #expect(button.toolTip?.contains("并发请求 2 个") == true)
-        #expect(button.toolTip?.contains("预估 TPS 8.3k") == true)
+        #expect(button.toolTip?.contains("预估 TPS 8300") == true)
         #expect(button.toolTip?.contains("TPM") == false)
     }
 
     @MainActor @Test func menuIndicatorKeepsStableSizeAndContrast() {
         let idle = TPSExtension.indicator(concurrency: "0", output: TPSFormat.compact(0))
-        let busy = TPSExtension.indicator(concurrency: "999+", output: TPSFormat.compact(99_900_000_000))
+        let busy = TPSExtension.indicator(concurrency: "999+", output: TPSFormat.integerRate(99_900_000_000))
         #expect(idle.size == busy.size)
-        #expect(idle.size == NSSize(width: 42, height: 22))
+        #expect(idle.size == NSSize(width: 38, height: 22))
         #expect(idle.isTemplate && busy.isTemplate)
         #expect(BuiltinExtensions.panes.contains { $0.id == "tps" })
     }
 
     /// 常见读数共用同一字号：数字位数变化不会让字号跳动；只有极端读数才缩小。
     @MainActor @Test func menuIndicatorFontSizeStaysFixedForCommonReadings() {
-        let common = [(0, "0"), (3, "8.3k"), (12, "81.4"),
-                      (999, "999"), (1000, "<0.1"), (5, "—")]
+        let common = [(0, "0"), (3, "8300"), (12, "81"),
+                      (999, "999"), (1000, "<1"), (5, "—")]
         let sizes = Set(common.map { TPSExtension.indicatorFontSize(concurrent: $0.0, output: $0.1) })
         #expect(sizes == [9])
         #expect(TPSExtension.indicatorFontSize(concurrent: 0, output: ">999G") < 9)

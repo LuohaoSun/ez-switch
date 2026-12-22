@@ -1,137 +1,108 @@
 import SwiftUI
-import Charts
 
-/// 输入和输出共用绘图区，按各自的分钟峰值独立缩放。
-struct ActivityRateScale {
-    let leftPeak: Double
-    let rightPeak: Double
-    let leftMax: Double
-    let rightMax: Double
-
-    init(_ samples: [ActivityThroughput.Sample]) {
-        leftPeak = samples.map { Double($0.input) }.max() ?? 0
-        rightPeak = samples.map(\.output).max() ?? 0
-        leftMax = Self.ceiling(leftPeak)
-        rightMax = Self.ceiling(rightPeak)
+/// 仅保留最近一分钟的前端快照，不从用量记录推算过去的并发状态。
+struct TPSConcurrencyTrend: Equatable {
+    struct Point: Equatable {
+        let second: Int
+        let generating: Int
+        let waiting: Int
+        let stalled: Int
+        var total: Int { generating + waiting + stalled }
     }
 
-    private static func ceiling(_ peak: Double) -> Double {
-        guard peak > 0 else { return 1 }
-        // 按两位有效数字向上取整，避免峰值刚跨量级时曲线只占半幅。
-        let step = pow(10.0, floor(log10(peak)) - 1)
-        return ceil(peak / step * 1.05) * step
+    private var source: UUID?
+    private(set) var end = 0
+    private(set) var points: [Point] = []
+    var peak: Int? { points.map(\.total).max() }
+
+    mutating func record(second: Int, coreID: UUID, concurrent: Int, estimate: CoreLiveThroughput.Estimate?) {
+        if source != coreID || second < end { points.removeAll(keepingCapacity: true) }
+        source = coreID
+        end = second
+        points.removeAll { $0.second <= second - 60 || $0.second == second }
+        guard let e = estimate, e.generating >= 0, e.waiting >= 0, e.stalled >= 0,
+              concurrent >= e.generating, concurrent - e.generating >= e.waiting,
+              concurrent - e.generating - e.waiting == e.stalled else { return }
+        points.append(Point(second: second, generating: e.generating, waiting: e.waiting, stalled: e.stalled))
     }
 }
 
 struct ActivityThroughputChart: View, Equatable {
-    let samples: [ActivityThroughput.Sample]
-    var estimate: CoreLiveThroughput.Estimate? = nil
-    /// nil = 尚未连接核心，显示缺失的 —；0 才是已连接时的空闲。
-    var concurrency: Int? = nil
-    var usesFallbackEstimate = false
-
-    /// 图高固定：有无数据、坐标标签宽窄变化时，弹窗尺寸不跳。
-    private let chartHeight: CGFloat = 100
-    private let axisLabelWidth: CGFloat = 26
-
-    /// 输入与输出分别使用全局图表数据色；图例、读数、曲线、轴标签共用。
-    private var inputColor: Color { AppDesign.chartInput }
-    private var outputColor: Color { AppDesign.chartOutput }
+    let trend: TPSConcurrencyTrend
+    let estimate: CoreLiveThroughput.Estimate?
+    let concurrency: Int?
 
     var body: some View {
-        let scale = ActivityRateScale(samples)
-        let end = samples.last?.minute ?? 0
         VStack(spacing: 10) {
             liveEstimate
-            Rectangle()
-                .fill(ActivityTheme.hairline)
-                .frame(height: 0.5)
-                .accessibilityHidden(true)
-            HStack(alignment: .firstTextBaseline, spacing: 10) {
-                Text("近 1 小时 · 每分钟 Token").font(.caption.weight(.medium)).foregroundStyle(.secondary)
-                Spacer(minLength: 0)
-                legend("输入", color: inputColor)
-                legend("输出", color: outputColor)
-            }
-            .lineLimit(1)
-            .help("历史每分钟 Token：按已结束自然分钟汇总，输入看蓝色左轴，输出看绿色右轴；事件先估后校准，缺上报时仍为估算。")
-            if samples.isEmpty {
-                Text("正在读取用量…")
-                    .font(.callout).foregroundStyle(.secondary)
-                    .frame(maxWidth: .infinity).frame(height: chartHeight)
-            } else {
-                Chart(samples, id: \.minute) { sample in
-                    let minute = sample.minute - end
-                    let left = Double(sample.input)
-                    let right = sample.output
-                    // 两条曲线下各铺一层向下渐隐的淡色面；`unstacked` 让两层互相独立，不叠加。
-                    AreaMark(x: .value("分钟", minute), y: .value("速率", left / scale.leftMax),
-                             series: .value("方向", "输入面"), stacking: .unstacked)
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(fade(inputColor, top: 0.14))
-                        .accessibilityHidden(true)
-                    AreaMark(x: .value("分钟", minute), y: .value("速率", right / scale.rightMax),
-                             series: .value("方向", "输出面"), stacking: .unstacked)
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(fade(outputColor, top: 0.20))
-                        .accessibilityHidden(true)
-                    LineMark(x: .value("分钟", minute), y: .value("速率", left / scale.leftMax),
-                             series: .value("方向", "输入"))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(inputColor)
-                        .lineStyle(StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
-                        .accessibilityLabel("\(1 - minute) 分钟前，输入")
-                        .accessibilityValue(minuteTokens(left))
-                    LineMark(x: .value("分钟", minute), y: .value("速率", right / scale.rightMax),
-                             series: .value("方向", "输出"))
-                        .interpolationMethod(.monotone)
-                        .foregroundStyle(outputColor)
-                        .lineStyle(StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
-                        .accessibilityLabel("\(1 - minute) 分钟前，输出")
-                        .accessibilityValue(minuteTokens(right))
-                }
-                .chartXScale(domain: -59...0)
-                .chartYScale(domain: 0.0...1.0)
-                // 绘图区下沉成一块浅色底，网格线只留细虚线，轴标签在底外。
-                .chartPlotStyle { plot in
-                    plot.background(ActivityTheme.well,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }
-                .chartXAxis {
-                    AxisMarks(values: [-59, -44, -29, -14, 0]) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(ActivityTheme.hairline)
-                        if let n = value.as(Int.self) {
-                            AxisValueLabel(anchor: n == 0 ? .topTrailing : (n == -59 ? .topLeading : .top)) {
-                                Text("−\(1 - n)m").font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                .chartYAxis {
-                    AxisMarks(position: .leading, values: [0.0, 0.5, 1.0]) { value in
-                        AxisGridLine(stroke: StrokeStyle(lineWidth: 0.5, dash: [2, 3]))
-                            .foregroundStyle(ActivityTheme.hairline)
-                        if let n = value.as(Double.self) {
-                            AxisValueLabel { Text(tick(n * scale.leftMax))
-                                .font(.caption2).monospacedDigit().foregroundStyle(inputColor)
-                                .frame(minWidth: axisLabelWidth, alignment: .trailing) }
-                        }
-                    }
-                    AxisMarks(position: .trailing, values: [0.0, 0.5, 1.0]) { value in
-                        if let n = value.as(Double.self) {
-                            AxisValueLabel { Text(tick(n * scale.rightMax))
-                                .font(.caption2).monospacedDigit().foregroundStyle(outputColor)
-                                .frame(minWidth: axisLabelWidth, alignment: .leading) }
-                        }
-                    }
-                }
-                .frame(height: chartHeight)
-            }
+            Divider()
+            HStack {
+                Text("近 60 秒并发").fontWeight(.medium)
+                Spacer()
+                Text("峰值 \(TPSFormat.count(trend.peak))").monospacedDigit().foregroundStyle(.secondary)
+            }.font(.caption)
+            plot
         }
     }
 
-    /// 当前并发请求与预估 TPS、历史每分钟 Token 用量分开展示。
+    private var plot: some View {
+        let peak = trend.peak ?? 0
+        let scale = max(2, peak + peak % 2)
+        return VStack(spacing: 4) {
+            HStack(spacing: 6) {
+                VStack(alignment: .trailing, spacing: 0) {
+                    Text(String(scale))
+                    Spacer()
+                    Text(String(scale / 2))
+                    Spacer()
+                    Text("0")
+                }.frame(minWidth: 16, alignment: .trailing)
+                Canvas { context, size in
+                    let step = size.width / 60
+                    let unit = size.height / CGFloat(scale)
+                    for i in 0...2 {
+                        let grid = CGRect(x: 0, y: CGFloat(i) * (size.height - 0.5) / 2, width: size.width, height: 0.5)
+                        context.fill(Path(grid), with: .color(ActivityTheme.hairline))
+                    }
+                    for point in trend.points {
+                        let x = CGFloat(59 - (trend.end - point.second)) * step + 0.5
+                        let width = max(1, step - 1)
+                        if point.total == 0 {
+                            let tick = CGRect(x: x, y: size.height - 2, width: width, height: 2)
+                            context.fill(Path(roundedRect: tick, cornerRadius: 1), with: .color(.secondary.opacity(0.35)))
+                            continue
+                        }
+                        let height = CGFloat(point.total) * unit
+                        let bar = CGRect(x: x, y: size.height - height, width: width, height: height)
+                        var column = context
+                        column.clip(to: Path(roundedRect: bar, cornerRadius: min(1.5, width / 2)))
+                        var bottom = size.height
+                        for (count, color) in [(point.generating, ActivityTheme.success),
+                                               (point.waiting, ActivityTheme.warning),
+                                               (point.stalled, ActivityTheme.stalled)] where count > 0 {
+                            let h = CGFloat(count) * unit
+                            bottom -= h
+                            column.fill(Path(CGRect(x: x, y: bottom, width: width, height: h)),
+                                        with: .color(color), style: FillStyle(antialiased: false))
+                        }
+                    }
+                }
+                .padding(.vertical, 5)
+            }.frame(height: 92)
+            HStack {
+                Text("60 秒前")
+                Spacer()
+                Text("30 秒前")
+                Spacer()
+                Text("现在")
+            }.padding(.leading, 22)
+        }
+        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("近 60 秒并发，峰值 \(TPSFormat.count(trend.peak))，共 \(trend.points.count) 个采样点")
+        .help("每秒一柱，柱高为并发请求数。绿色为生成中，琥珀色为等待首字，紫色为输出停顿。灰点表示空闲，缺少记录时留空。")
+    }
+
     private var liveEstimate: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
@@ -141,7 +112,7 @@ struct ActivityThroughputChart: View, Equatable {
                        help: "当前正在处理的请求数，含等待首字和输出停顿。同一请求自动切换时只计一次。")
                 metric("预估 TPS",
                        TPSFormat.approximateTPS(estimate?.outputTPS),
-                       tint: estimate?.outputTPS == nil ? .secondary : outputColor,
+                       tint: estimate?.outputTPS == nil ? .secondary : ActivityTheme.success,
                        help: "只合计生成中的请求。按供应商和模型取近 24 小时最多 100 个有效样本，按生成时长和时间衰减取加权中位数（半衰期 15 分钟）。\n任一生成中的模型缺少样本时显示 —。预估值不计入用量。")
             }
             HStack(spacing: 0) {
@@ -159,22 +130,7 @@ struct ActivityThroughputChart: View, Equatable {
                     .lineLimit(1)
                     .minimumScaleFactor(0.8)
             }
-            if estimate != nil {
-                Text(usesFallbackEstimate ? "基于近期活动估算" : "基于近 24 小时的生成速度估算")
-                    .font(.caption2)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .minimumScaleFactor(0.8)
-            }
         }
-    }
-
-    private func legend(_ label: String, color: Color) -> some View {
-        HStack(spacing: 4) {
-            Circle().fill(color).frame(width: 6, height: 6)
-            Text(label).font(.caption2).foregroundStyle(.secondary)
-        }
-        .accessibilityElement(children: .combine)
     }
 
     private func metric(_ title: String, _ value: String, tint: Color, help: String) -> some View {
@@ -198,7 +154,7 @@ struct ActivityThroughputChart: View, Equatable {
         let active = (value ?? 0) > 0
         return HStack(spacing: 4) {
             Circle()
-                .fill(active ? color : Color.secondary.opacity(0.35))
+                .fill(color)
                 .frame(width: 5, height: 5)
             Text(label).foregroundStyle(.secondary)
             Text(count)
@@ -212,16 +168,5 @@ struct ActivityThroughputChart: View, Equatable {
         .frame(maxWidth: .infinity, alignment: .leading)
         .help(help)
         .accessibilityElement(children: .combine)
-    }
-
-    /// 向下渐隐的面填充：顶部为曲线色的 `top` 透明度，底部完全透明。
-    private func fade(_ color: Color, top: Double) -> LinearGradient {
-        LinearGradient(colors: [color.opacity(top), color.opacity(0)], startPoint: .top, endPoint: .bottom)
-    }
-
-    private func tick(_ value: Double) -> String { TPSFormat.compact(value) }
-
-    private func minuteTokens(_ value: Double) -> String {
-        TPSFormat.tokens(value) + "/分钟"
     }
 }
