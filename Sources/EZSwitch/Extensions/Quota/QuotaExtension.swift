@@ -32,14 +32,17 @@ final class QuotaExtension: NSObject, NSPopoverDelegate {
             entry.isVisible = true
             entry.button?.target = self
             entry.button?.action = #selector(toggle(_:))
-            entry.button?.image = NSImage(systemSymbolName: "gauge.with.dots.needle.50percent", accessibilityDescription: "套餐监控") ?? NSImage(systemSymbolName: "gauge", accessibilityDescription: "套餐监控")
+            entry.button?.image = NSImage(systemSymbolName: "gauge", accessibilityDescription: "额度监控")
             entry.button?.imagePosition = .imageLeading
             entry.button?.font = .monospacedDigitSystemFont(ofSize: 11, weight: .medium)
             item = entry
         }
-        let text = model.peak.map { "\($0)%" } ?? "—"
+        let wallets = model.results.values.flatMap { $0.summary?.wallets ?? [] }
+        let low = wallets.filter(model.isLow).count
+        let text = model.peak.map { "\($0)%" } ?? (wallets.isEmpty ? "—" : "")
         item?.button?.title = text
-        item?.button?.toolTip = model.message ?? "套餐监控 · 最高已用 \(text)"
+        let usage = text.isEmpty ? "" : " · 最高已用 \(text)"
+        item?.button?.toolTip = model.message ?? "额度监控" + usage + (low > 0 ? " · \(low) 笔余额偏低" : "")
     }
 
     @objc private func toggle(_ button: NSStatusBarButton) {

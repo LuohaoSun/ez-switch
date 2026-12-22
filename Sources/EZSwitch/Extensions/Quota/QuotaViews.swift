@@ -5,14 +5,21 @@ struct QuotaPane: View {
     @ObservedObject var model: QuotaMonitor
 
     var body: some View {
-        ExtensionCard(title: "套餐监控", systemImage: "gauge",
-                      summary: "查看 OpenCode Go 和 Command Code 的套餐用量与重置时间。",
+        ExtensionCard(title: "额度监控", systemImage: "gauge",
+                      summary: "按供应商查看套餐用量、重置时间、账户余额和 Key 限额。",
                       isEnabled: $model.enabled) {
             VStack(alignment: .leading, spacing: 12) {
                 if let message = model.message { PaneNote(text: message, tone: .warning) }
                 VStack(alignment: .leading, spacing: 10) {
-                    Toggle("在菜单栏显示最高已用百分比", isOn: $model.showMenu)
-                    Toggle("用量达到 80% 和 95% 时通知我", isOn: $model.notify)
+                    Toggle("显示菜单栏图标及最高已用百分比", isOn: $model.showMenu)
+                    Toggle("套餐或 Key 用量达到 80% 和 95% 时通知我", isOn: $model.notify)
+                    Toggle("可用余额低于指定金额时通知我", isOn: $model.balanceNotify)
+                    if model.balanceNotify {
+                        HStack(spacing: 16) {
+                            threshold("人民币 ¥", value: $model.cnyThreshold)
+                            threshold("美元 US$", value: $model.usdThreshold)
+                        }
+                    }
                     Picker("自动刷新", selection: $model.interval) {
                         ForEach([5,15,30,60], id: \.self) { Text("每 \($0) 分钟").tag($0) }
                     }.fixedSize()
@@ -26,17 +33,23 @@ struct QuotaPane: View {
                     QuotaRefresh(model: model)
                 }
                 if model.accounts.isEmpty {
-                    Text("请先添加使用官方接口的 OpenCode Go 或 Command Code 供应商。")
+                    Text("请添加使用官方接口的供应商，例如 DeepSeek、Kimi 或 OpenCode Go。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
-                ForEach(model.accounts) { account in
-                    QuotaAccountView(model: model, account: account, editable: true)
-                        .padding(12)
-                        .background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
-                }
-                Text("需要 Core 2.0.13 或更高版本。Command Code 使用未公开的计费接口，接口调整可能影响查询。")
+                QuotaGroups(model: model, accounts: model.accounts, editable: true)
+                Text("完整支持需要 Core 2.0.14。MiniMax 需要 M Plan 订阅密钥。Command Code 和 Kimi Coding 的查询接口可能变动。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
+        }
+    }
+
+    private func threshold(_ label: String, value: Binding<Double>) -> some View {
+        HStack(spacing: 5) {
+            Text(label)
+            TextField(label, value: Binding(get: { value.wrappedValue }, set: {
+                if $0.isFinite && $0 >= 0 { value.wrappedValue = $0 }
+            }), format: .number.precision(.fractionLength(0...2)))
+            .frame(width: 84).textFieldStyle(.roundedBorder)
         }
     }
 }
@@ -51,7 +64,7 @@ struct QuotaPopover: View {
         VStack(spacing: 10) {
             HStack(spacing: 6) {
                 Image(systemName: "gauge").foregroundStyle(.secondary)
-                Text("套餐监控").font(.headline)
+                Text("额度监控").font(.headline)
                 Spacer()
                 QuotaRefresh(model: model)
             }
@@ -66,7 +79,7 @@ struct QuotaPopover: View {
                 }.frame(maxHeight: 420)
             }
             Button(action: openSettings) {
-                Label("套餐监控设置", systemImage: "gearshape").frame(maxWidth: .infinity).padding(.vertical, 3)
+                Label("额度监控设置", systemImage: "gearshape").frame(maxWidth: .infinity).padding(.vertical, 3)
             }
             .buttonStyle(.bordered)
         }
@@ -74,10 +87,33 @@ struct QuotaPopover: View {
     }
 
     private func cards(_ accounts: [QuotaAccount]) -> some View {
-        VStack(spacing: 8) {
-            ForEach(accounts) { account in
-                QuotaAccountView(model: model, account: account, editable: false)
-                    .padding(12).ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+        QuotaGroups(model: model, accounts: accounts, editable: false)
+    }
+}
+
+@MainActor
+private struct QuotaGroups: View {
+    @ObservedObject var model: QuotaMonitor
+    let accounts: [QuotaAccount]
+    let editable: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            group("订阅套餐", accounts.filter { !$0.provider.walletProvider })
+            group("账户余额", accounts.filter { $0.provider.walletProvider })
+        }
+    }
+
+    @ViewBuilder private func group(_ title: String, _ items: [QuotaAccount]) -> some View {
+        if !items.isEmpty {
+            Text(title).font(.caption.weight(.semibold)).foregroundStyle(.secondary).padding(.top, 3)
+            ForEach(items) { account in
+                let row = QuotaAccountView(model: model, account: account, editable: editable).padding(12)
+                if editable {
+                    row.background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
+                } else {
+                    row.ezsCardSurface(cornerRadius: AppDesign.Radius.inset)
+                }
             }
         }
     }
@@ -95,7 +131,7 @@ private struct QuotaRefresh: View {
         Button { model.refresh() } label: {
             Image(systemName: "arrow.clockwise").frame(width: 18, height: 18)
         }
-        .controlSize(.small).accessibilityLabel("刷新套餐用量").help("刷新已选供应商")
+        .controlSize(.small).accessibilityLabel("刷新额度").help("刷新已选供应商")
         .disabled(!model.enabled || model.refreshing || !model.accounts.contains(where: model.isSelected))
     }
 }
@@ -123,10 +159,41 @@ private struct QuotaAccountView: View {
             }
             if selected && model.enabled {
                 if let summary = result?.summary {
-                    TimelineView(.everyMinute) { tick in
-                        VStack(spacing: 7) {
-                            ForEach(summary.meters, id: \.period) { meter in
-                                QuotaBar(meter: meter, now: tick.date, detailed: editable)
+                    ForEach(summary.wallets ?? [], id: \.currency) { wallet in
+                        VStack(alignment: .leading, spacing: 4) {
+                            HStack {
+                                Text("可用余额").font(.caption).foregroundStyle(.secondary)
+                                Spacer()
+                                Text(wallet.amount(wallet.available)).font(.headline)
+                                    .foregroundStyle(model.isLow(wallet) ? AppDesign.warning : Color.primary)
+                            }
+                            if wallet.cash != nil || wallet.bonus != nil {
+                                HStack {
+                                    if let cash = wallet.cash {
+                                        Text((account.provider == .deepSeek ? "充值 " : "现金 ") + wallet.amount(cash))
+                                    }
+                                    Spacer(minLength: 0)
+                                    if let bonus = wallet.bonus {
+                                        Text((account.provider == .moonshot ? "代金券 " : "赠金 ") + wallet.amount(bonus))
+                                    }
+                                }.font(.caption).foregroundStyle(.secondary)
+                            }
+                        }.monospacedDigit()
+                    }
+                    if account.provider == .openRouter {
+                        if summary.wallets?.isEmpty != false {
+                            Text("账户余额不可用，请检查密钥权限").font(.caption).foregroundStyle(.secondary)
+                        }
+                        if summary.meters.isEmpty {
+                            Text(summary.unlimitedKey == true ? "Key 未设消费上限" : "未返回 Key 限额").font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                    if !summary.meters.isEmpty {
+                        TimelineView(.everyMinute) { tick in
+                            VStack(spacing: 7) {
+                                ForEach(summary.meters, id: \.identity) { meter in
+                                    QuotaBar(meter: meter, now: tick.date, detailed: editable)
+                                }
                             }
                         }
                     }
@@ -136,7 +203,7 @@ private struct QuotaAccountView: View {
                             Spacer(minLength: 2)
                             if let end = summary.renewsAt { Text("账期截止 \(end, format: .dateTime.month().day())") }
                         }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    } else if summary.meters.isEmpty {
+                    } else if summary.meters.isEmpty && !account.provider.walletProvider {
                         Text("暂无周期用量").font(.caption).foregroundStyle(.secondary)
                     }
                 } else if let error = result?.error {
@@ -168,7 +235,7 @@ private struct QuotaBar: View {
         let value = Int(meter.percent)
         let tint = value >= 95 ? AppDesign.danger : value >= 80 ? AppDesign.warning : AppDesign.brand
         HStack(spacing: 7) {
-            Text(meter.period.title).frame(width: 40, alignment: .leading)
+            Text(meter.title).frame(width: meter.label == nil ? 48 : 84, alignment: .leading).help(meter.title)
             GeometryReader { geo in
                 Capsule().fill(AppDesign.hover).overlay(alignment: .leading) {
                     Capsule().fill(tint).frame(width: expired ? 0 : geo.size.width * meter.percent / 100)
@@ -180,7 +247,9 @@ private struct QuotaBar: View {
                 Text("\(Self.amount(used)) / \(Self.amount(limit))").foregroundStyle(.secondary).frame(minWidth: 80, alignment: .trailing)
             }
             Group {
-                if let date = meter.resetsAt {
+                if meter.period == .key, let used = meter.used, let limit = meter.limit {
+                    Text("剩余 $" + Self.amount(max(0, limit - used)))
+                } else if let date = meter.resetsAt {
                     Text(expired ? "待刷新" : Self.countdown(to: date, now: now) + "后重置")
                         .help("重置时间 \(date.formatted())")
                 } else { Text("—") }

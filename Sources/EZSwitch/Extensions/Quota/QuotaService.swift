@@ -64,7 +64,7 @@ struct QuotaAPI {
         let standard = ISO8601DateFormatter()
         let precise = ISO8601DateFormatter()
         precise.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        let meters = try QuotaPeriod.allCases.map { period -> QuotaMeter in
+        let meters = try [QuotaPeriod.rolling, .weekly, .monthly].map { period -> QuotaMeter in
             guard let m = body.usage[period.rawValue], (0...100).contains(m.percent),
                   ["ok", "rate-limited"].contains(m.status),
                   let date = precise.date(from: m.resetsAt) ?? standard.date(from: m.resetsAt) else {
@@ -80,7 +80,7 @@ struct QuotaAPI {
         return try await load(provider) { url in
             try OutboundTransport.validateDestination(url, policy: policy)
             var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 9)
-            req.setValue("Bearer \(key)", forHTTPHeaderField: "Authorization")
+            req.setValue(authorization(provider, key: key), forHTTPHeaderField: "Authorization")
             req.setValue("application/json", forHTTPHeaderField: "Accept")
             req.httpShouldHandleCookies = false
             let (data, response) = try await session.data(for: req, delegate: NoRedirect())
@@ -91,8 +91,28 @@ struct QuotaAPI {
         }
     }
 
+    static func authorization(_ provider: QuotaProvider, key: String) -> String {
+        provider == .bigModel || provider == .zai ? key : "Bearer \(key)"
+    }
+
     static func load(_ provider: QuotaProvider, get: @Sendable (URL) async throws -> Data) async throws -> QuotaSummary {
         switch provider {
+        case .bigModel, .zai:
+            let host = provider == .bigModel ? "open.bigmodel.cn" : "api.z.ai"
+            return try QuotaCoding.glm(await get(URL(string: "https://\(host)/api/monitor/usage/quota/limit")!))
+        case .kimiCoding:
+            return try QuotaCoding.kimi(await get(URL(string: "https://api.kimi.com/coding/v1/usages")!))
+        case .miniMaxCN, .miniMaxGlobal:
+            let host = provider == .miniMaxCN ? "api.minimax.cn" : "api.minimax.io"
+            return try QuotaMiniMax.parse(await get(URL(string: "https://\(host)/backend/account/token_plan/remains_percent")!))
+        case .deepSeek:
+            return try QuotaWalletAPI.deepSeek(await get(URL(string: "https://api.deepseek.com/user/balance")!))
+        case .moonshot:
+            return try QuotaWalletAPI.moonshot(await get(URL(string: "https://api.moonshot.cn/v1/users/me/balance")!))
+        case .openRouter:
+            async let credits = try? get(URL(string: "https://openrouter.ai/api/v1/credits")!)
+            let key = try await get(URL(string: "https://openrouter.ai/api/v1/key")!)
+            return try await QuotaWalletAPI.openRouter(key: key, credits: credits)
         case .openCode:
             return try openCode(await get(URL(string: "https://opencode.ai/inference/go/v1/usage")!))
         case .command:

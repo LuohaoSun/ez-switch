@@ -29,6 +29,54 @@ struct QuotaTests {
         #expect(BuiltinExtensions.panes.contains { $0.id == "quota" })
     }
 
+    @Test func presetRoutingAndAuthorization() async throws {
+        let expected: [String: QuotaProvider] = ["opencode-go": .openCode, "commandcode": .command,
+            "zhipu-coding": .bigModel, "zai-coding": .zai, "kimi-coding": .kimiCoding, "kimi": .moonshot,
+            "deepseek": .deepSeek, "minimax": .miniMaxCN, "minimax-overseas": .miniMaxGlobal, "openrouter": .openRouter]
+        for preset in ProviderPreset.all {
+            var model = remote("", name: preset.name)
+            model.apiEndpoints = preset.endpoints
+            #expect(QuotaProvider.identify(model) == expected[preset.id])
+            guard let provider = expected[preset.id] else { continue }
+            let hosts = Set(preset.endpoints.enabledKinds.compactMap { URL(string: preset.endpoints[$0].baseURL)?.host })
+            let header = QuotaAPI.authorization(provider, key: "test")
+            #expect(header == (["zhipu-coding", "zai-coding"].contains(preset.id) ? "test" : "Bearer test"))
+            do {
+                _ = try await QuotaAPI.load(provider) { url in
+                    #expect(url.scheme == "https" && hosts.contains(url.host ?? ""))
+                    #expect(url.query == nil)
+                    throw QuotaError.http(401)
+                }
+                Issue.record("Unexpected successful response")
+            } catch QuotaError.http(401) { }
+        }
+    }
+
+    @Test func separateAlertThresholdsAndRearmAfterTopUp() throws {
+        let suite = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(true, forKey: "EZSwitch.Quota.balanceNotify")
+        prefs.set(true, forKey: "EZSwitch.Quota.notify")
+        let monitor = QuotaMonitor(defaults: prefs)
+        let account = QuotaAccount(id: UUID(), name: "fixture", provider: .deepSeek)
+        #expect(monitor.cnyThreshold == 10 && monitor.usdThreshold == 5)
+        let wallets = [QuotaWallet(currency: "USD", available: 5), QuotaWallet(currency: "CNY", available: 6)]
+        let summary = QuotaSummary(meters: [], wallets: wallets)
+        #expect(monitor.alertLines(account, summary).count == 1)
+        #expect(monitor.alertLines(account, summary).isEmpty)
+        monitor.cnyThreshold = 3
+        monitor.usdThreshold = 10
+        #expect(monitor.alertLines(account, summary).count == 1)
+        let funded = QuotaSummary(meters: [], wallets: [.init(currency: "USD", available: 25)])
+        #expect(monitor.alertLines(account, funded).isEmpty)
+        #expect(monitor.alertLines(account, summary).count == 1)
+        let meters = [QuotaMeter(period: .monthly, percent: 96, label: "A"), QuotaMeter(period: .monthly, percent: 81, label: "B")]
+        #expect(monitor.alertLines(account, QuotaSummary(meters: meters)).count == 2)
+        #expect(monitor.alertLines(account, QuotaSummary(meters: meters)).isEmpty)
+        #expect(QuotaMonitor(defaults: prefs).usdThreshold == 10)
+    }
+
     @Test func openCodeDocumentedContract() async throws {
         let json = #"{"usage":{"rolling":{"status":"ok","percent":30,"resetsAt":"2026-11-21T15:00:00.000Z"},"weekly":{"status":"rate-limited","percent":100,"resetsAt":"2026-11-23T00:00:00Z"},"monthly":{"status":"ok","percent":50,"resetsAt":"2026-12-01T00:00:00.000Z"}}}"#
         let summary = try await QuotaAPI.load(.openCode) { url in
@@ -145,7 +193,7 @@ struct QuotaTests {
         monitor.setAccounts([QuotaAccount(id: UUID(), name: "demo", provider: .openCode)], connected: true)
         monitor.enabled = true
         while monitor.refreshing { await Task.yield() }
-        #expect(monitor.message?.contains("2.0.13") == true)
+        #expect(monitor.message?.contains("2.0.14") == true)
         #expect(monitor.peak == nil)
         monitor.enabled = false
     }

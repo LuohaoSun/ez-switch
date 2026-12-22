@@ -1,12 +1,14 @@
 import Foundation
 
 enum QuotaPeriod: String, Codable, CaseIterable, Sendable {
-    case rolling, weekly, monthly
+    case rolling, weekly, monthly, key, other
     var title: String {
         switch self {
         case .rolling: return "5 小时"
         case .weekly: return "本周"
         case .monthly: return "本月"
+        case .key: return "Key 限额"
+        case .other: return "其他额度"
         }
     }
 }
@@ -17,6 +19,20 @@ struct QuotaMeter: Codable, Equatable, Sendable {
     var resetsAt: Date? = nil
     var used: Double? = nil
     var limit: Double? = nil
+    var label: String? = nil
+    var title: String { label ?? period.title }
+    var identity: String { period.rawValue + "/" + (label ?? "") }
+}
+
+struct QuotaWallet: Codable, Equatable, Sendable {
+    var currency: String
+    var available: Double
+    var cash: Double? = nil
+    var bonus: Double? = nil
+
+    func amount(_ value: Double) -> String {
+        value.formatted(.currency(code: currency).locale(Locale(identifier: "zh_CN")).precision(.fractionLength(2...4)))
+    }
 }
 
 struct QuotaSummary: Codable, Equatable, Sendable {
@@ -24,6 +40,8 @@ struct QuotaSummary: Codable, Equatable, Sendable {
     var meters: [QuotaMeter]
     var balance: Double? = nil
     var renewsAt: Date? = nil
+    var wallets: [QuotaWallet]? = nil
+    var unlimitedKey: Bool? = nil
 }
 
 struct QuotaResult: Codable, Equatable, Sendable {
@@ -37,19 +55,36 @@ enum QuotaError: Error {
     var message: String {
         switch self {
         case .missingKey: return "请检查供应商 API Key"
-        case .invalidResponse: return "未识别到套餐数据"
+        case .invalidResponse: return "未识别到额度数据，请检查密钥类型"
         case .unavailable: return "账户已变更，请刷新"
         case .http(401): return "API Key 无效或已过期"
-        case .http(403): return "当前密钥没有套餐查询权限"
+        case .http(403): return "当前密钥没有额度查询权限"
         case .http(429): return "查询过于频繁，请稍后重试"
-        case .http(let code): return "套餐查询失败（HTTP \(code)）"
+        case .http(let code): return "额度查询失败（HTTP \(code)）"
         }
     }
 }
 
 enum QuotaProvider: String, Sendable {
     case openCode, command
-    var title: String { self == .openCode ? "OpenCode Go" : "Command Code" }
+    case deepSeek, moonshot, kimiCoding, bigModel, zai, miniMaxCN, miniMaxGlobal, openRouter
+
+    var title: String {
+        switch self {
+        case .openCode: return "OpenCode Go"
+        case .command: return "Command Code"
+        case .deepSeek: return "DeepSeek"
+        case .moonshot: return "Kimi"
+        case .kimiCoding: return "Kimi Coding"
+        case .bigModel: return "智谱 Coding"
+        case .zai: return "Z.AI Coding"
+        case .miniMaxCN: return "MiniMax 国内"
+        case .miniMaxGlobal: return "MiniMax 海外"
+        case .openRouter: return "OpenRouter"
+        }
+    }
+
+    var walletProvider: Bool { self == .moonshot || self == .deepSeek || self == .openRouter }
 
     static func identify(_ remote: RemoteModel) -> Self? {
         guard remote.source == .api else { return nil }
@@ -64,6 +99,14 @@ enum QuotaProvider: String, Sendable {
             switch url.host?.lowercased() {
             case "opencode.ai" where ["zen/go", "zen/go/v1", "inference/go", "inference/go/v1"].contains(path): match = .openCode
             case "api.commandcode.ai" where ["provider", "provider/v1"].contains(path): match = .command
+            case "api.deepseek.com" where ["", "v1", "anthropic"].contains(path): match = .deepSeek
+            case "api.moonshot.cn" where path == "v1": match = .moonshot
+            case "api.kimi.com" where ["coding", "coding/v1"].contains(path): match = .kimiCoding
+            case "open.bigmodel.cn" where ["api/coding/paas/v4", "api/anthropic"].contains(path): match = .bigModel
+            case "api.z.ai" where ["api/coding/paas/v4", "api/anthropic"].contains(path): match = .zai
+            case "api.minimax.cn" where ["v1", "anthropic"].contains(path): match = .miniMaxCN
+            case "api.minimax.io" where ["v1", "anthropic"].contains(path): match = .miniMaxGlobal
+            case "openrouter.ai" where ["api", "api/v1"].contains(path): match = .openRouter
             default: return nil
             }
             if let provider, provider != match { return nil }

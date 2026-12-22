@@ -13,7 +13,8 @@ final class QuotaMonitor: ObservableObject {
     private var job: Task<Void, Never>?
     private var connected = false
     private var revision = 0
-    private var warned: [UUID: [QuotaPeriod: (level: Int, reset: Date?)]] = [:]
+    private var warned: [UUID: [String: (level: Int, reset: Date?)]] = [:]
+    private var lowBalances: [UUID: Set<String>] = [:]
     private static let prefix = "EZSwitch.Quota."
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: Self.prefix + key) }
 
@@ -24,6 +25,12 @@ final class QuotaMonitor: ObservableObject {
         save(notify, "notify")
         if notify { authorize() } else { warned.removeAll() }
     } }
+    @Published var balanceNotify: Bool { didSet {
+        save(balanceNotify, "balanceNotify")
+        if balanceNotify { authorize() } else { lowBalances.removeAll() }
+    } }
+    @Published var cnyThreshold: Double { didSet { save(cnyThreshold, "cnyThreshold") } }
+    @Published var usdThreshold: Double { didSet { save(usdThreshold, "usdThreshold") } }
     @Published private(set) var accounts: [QuotaAccount] = []
     @Published private(set) var results: [UUID: QuotaResult] = [:]
     @Published private(set) var refreshing = false
@@ -41,6 +48,9 @@ final class QuotaMonitor: ObservableObject {
         enabled = defaults.bool(forKey: key + "enabled")
         showMenu = defaults.object(forKey: key + "showMenu") as? Bool ?? true
         notify = defaults.bool(forKey: key + "notify")
+        balanceNotify = defaults.bool(forKey: key + "balanceNotify")
+        cnyThreshold = defaults.object(forKey: key + "cnyThreshold") as? Double ?? 10
+        usdThreshold = defaults.object(forKey: key + "usdThreshold") as? Double ?? 5
         let minutes = defaults.integer(forKey: key + "interval")
         interval = [5, 15, 30, 60].contains(minutes) ? minutes : 5
         // 旧版偏好存的是「供应商 · 模型」。曾取消勾选的供应商保持关闭，避免意外查询。
@@ -63,6 +73,7 @@ final class QuotaMonitor: ObservableObject {
         if connected {
             let ids = Set(list.map(\.id))
             warned = warned.filter { ids.contains($0.key) }
+            lowBalances = lowBalances.filter { ids.contains($0.key) }
         }
         restart()
     }
@@ -73,6 +84,7 @@ final class QuotaMonitor: ObservableObject {
         save(Array(excluded).sorted(), "excluded")
         results[account.id] = nil
         warned[account.id] = nil
+        lowBalances[account.id] = nil
         restart()
     }
 
@@ -97,7 +109,7 @@ final class QuotaMonitor: ObservableObject {
         refreshing = false
         message = nil
         schedule()
-        guard enabled else { results = [:]; warned = [:]; return }
+        guard enabled else { results = [:]; warned = [:]; lowBalances = [:]; return }
         refresh()
     }
 
@@ -113,18 +125,23 @@ final class QuotaMonitor: ObservableObject {
             defer { if self?.revision == token { self?.refreshing = false } }
             for account in selected {
                 guard !Task.isCancelled, self?.revision == token else { return }
+                let version = CoreSession.shared.version
+                if version == "2.0.13", account.provider != .command, account.provider != .openCode {
+                    self?.results[account.id] = QuotaResult(error: "需要 Core 2.0.14 或更高版本")
+                    continue
+                }
                 let value: QuotaResult
                 do { value = try await query(account.id) }
                 catch let error as CoreTransportError where error.statusCode == 404 {
                     guard self?.revision == token else { return }
                     self?.results = [:]
-                    self?.message = "套餐查询需要支持此扩展的 Core 2.0.13 或更高版本。请在通用中更新核心。"
+                    self?.message = "完整额度查询需要 Core 2.0.14 或更高版本。请在通用中更新核心。"
                     self?.timer?.invalidate()
                     return
                 } catch { value = QuotaResult(error: "核心查询失败，请稍后重试") }
                 guard !Task.isCancelled, let self, self.revision == token else { return }
                 self.results[account.id] = value
-                if self.notify, let summary = value.summary { self.alert(account, summary) }
+                if (self.notify || self.balanceNotify), let summary = value.summary { self.alert(account, summary) }
             }
         }
     }
@@ -132,9 +149,10 @@ final class QuotaMonitor: ObservableObject {
     private func authorize() {
         Task {
             let granted = (try? await UNUserNotificationCenter.current().requestAuthorization(options: [.alert])) == true
-            guard notify else { return }
+            guard notify || balanceNotify else { return }
             if !granted {
                 notify = false
+                balanceNotify = false
                 message = "请在系统设置中允许 EZ Switch 发送通知"
             } else { refresh() }
         }
@@ -142,19 +160,37 @@ final class QuotaMonitor: ObservableObject {
 
     static func threshold(_ percent: Double) -> Int { percent >= 95 ? 95 : percent >= 80 ? 80 : 0 }
 
-    private func alert(_ account: QuotaAccount, _ summary: QuotaSummary) {
-        var lines: [String] = []
-        let now = Date()
-        for meter in summary.meters where (meter.resetsAt ?? .distantFuture) > now {
-            let level = Self.threshold(meter.percent)
-            let prior = warned[account.id]?[meter.period]
-            let last = (prior?.reset ?? .distantFuture) <= now ? 0 : prior?.level ?? 0
-            warned[account.id, default: [:]][meter.period] = (level, meter.resetsAt)
-            if level > last { lines.append("\(meter.period.title)已用 \(Int(meter.percent))%") }
+    func isLow(_ wallet: QuotaWallet) -> Bool {
+        switch wallet.currency {
+        case "CNY": return wallet.available < cnyThreshold
+        case "USD": return wallet.available < usdThreshold
+        default: return false
         }
+    }
+
+    func alertLines(_ account: QuotaAccount, _ summary: QuotaSummary, now: Date = Date()) -> [String] {
+        var lines: [String] = []
+        for meter in summary.meters where notify && (meter.resetsAt ?? .distantFuture) > now {
+            let level = Self.threshold(meter.percent)
+            let prior = warned[account.id]?[meter.identity]
+            let last = (prior?.reset ?? .distantFuture) <= now ? 0 : prior?.level ?? 0
+            warned[account.id, default: [:]][meter.identity] = (level, meter.resetsAt)
+            if level > last { lines.append("\(meter.title)已用 \(Int(meter.percent))%") }
+        }
+        for wallet in summary.wallets ?? [] where balanceNotify {
+            if !isLow(wallet) { lowBalances[account.id]?.remove(wallet.currency); continue }
+            if lowBalances[account.id, default: []].insert(wallet.currency).inserted {
+                lines.append("可用余额仅剩 \(wallet.amount(wallet.available))")
+            }
+        }
+        return lines
+    }
+
+    private func alert(_ account: QuotaAccount, _ summary: QuotaSummary) {
+        let lines = alertLines(account, summary)
         guard !lines.isEmpty else { return }
         let content = UNMutableNotificationContent()
-        content.title = "套餐用量提醒 · \(account.name.prefix(60))"
+        content.title = "额度提醒 · \(account.name.prefix(60))"
         content.body = lines.joined(separator: "，")
         UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "quota-\(account.id)", content: content, trigger: nil), withCompletionHandler: nil)
     }
