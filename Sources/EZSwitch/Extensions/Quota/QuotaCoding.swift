@@ -1,7 +1,7 @@
 import Foundation // Coding Plan parser: percentage is used; CREDIT_LIMIT replaces TOKENS_LIMIT.
 enum QuotaCoding {
-    private enum Window: Hashable { case rolling, weekly, tool, monthlyTotal, monthlyCode }
-    private static let labels: [Window: String] = [.tool: "工具月额度", .monthlyTotal: "月总额度", .monthlyCode: "编码月额度"]
+    private enum Window: Hashable { case rolling, weekly, monthlyTotal, monthlyCode }
+    private static let labels: [Window: String] = [.monthlyTotal: "月总额度", .monthlyCode: "编码月额度"]
     static func glm(_ data: Data) throws -> QuotaSummary {
         let root = try object(data)
         guard root["success"] as? Bool == true, try integer(root["code"]) == 200,
@@ -10,8 +10,8 @@ enum QuotaCoding {
         var found: [Window: (priority: Int, meter: QuotaMeter)] = [:]
         for raw in rawLimits {
             guard let item = raw as? [String: Any], let type = item["type"] as? String,
-                  ["TOKENS_LIMIT", "CREDIT_LIMIT", "TIME_LIMIT"].contains(type),
-                  let window = try glmWindow(type: type, item: item) else { continue }
+                  ["TOKENS_LIMIT", "CREDIT_LIMIT"].contains(type),
+                  let window = try glmWindow(item: item) else { continue }
             let priority = type == "CREDIT_LIMIT" ? 2 : 1
             guard (found[window]?.priority ?? 0) < priority else { continue }
             guard let percentage = try number(item["percentage"]), (0...100).contains(percentage) else {
@@ -22,7 +22,7 @@ enum QuotaCoding {
                 limit: try nonNegative(item["usage"]))
             found[window] = (priority, meter)
         }
-        let meters = [Window.rolling, .weekly, .tool].compactMap { found[$0]?.meter }
+        let meters = [Window.rolling, .weekly].compactMap { found[$0]?.meter }
         let plan = planName(info["level"])
         guard plan != nil || !meters.isEmpty else { throw QuotaError.invalidResponse }
         return QuotaSummary(plan: plan, meters: meters)
@@ -57,18 +57,12 @@ enum QuotaCoding {
         guard !meters.isEmpty else { throw QuotaError.invalidResponse }
         return QuotaSummary(meters: meters)
     }
-    private static func glmWindow(type: String, item: [String: Any]) throws -> Window? {
+    private static func glmWindow(item: [String: Any]) throws -> Window? {
         let unit = try integer(item["unit"])
         let count = try integer(item["number"])
-        switch type {
-        case "TIME_LIMIT":
-            return unit == 5 && (count == nil || count == 1) ? .tool : nil
-        case "TOKENS_LIMIT", "CREDIT_LIMIT":
-            if unit == 3 && (count == nil || count == 5) { return .rolling }
-            if unit == 6 && (count == nil || count == 1) { return .weekly }
-            return nil
-        default: return nil
-        }
+        if unit == 3 && (count == nil || count == 5) { return .rolling }
+        if unit == 6 && (count == nil || count == 1) { return .weekly }
+        return nil
     }
     private static func legacyFiveHour(_ raw: Any?) throws -> QuotaMeter? {
         guard let raw, !(raw is NSNull) else { return nil }

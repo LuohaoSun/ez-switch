@@ -33,7 +33,7 @@ Core 2.0.14 新增以下 8 个预设，2.0.13 仅支持 OpenCode Go、Command Co
 
 | 供应商 | 可查看的数据 | 注意事项 |
 |---|---|---|
-| [智谱 Coding、Z.AI Coding](https://github.com/zai-org/zcode/blob/aac4755666d09fdcd70272fcf063c077a639015f/docs/bigmodel-coding-plan-usage-quota.md) | 5 小时、周和工具月额度 | 国内和海外分别查询对应站点 |
+| [智谱 Coding、Z.AI Coding](https://github.com/zai-org/zcode/blob/aac4755666d09fdcd70272fcf063c077a639015f/docs/bigmodel-coding-plan-usage-quota.md) | 模型的 5 小时和 1 周额度 | 不计工具调用。Core 2.0.16 起兼容智谱 Coding 同时启用同域 Responses 的配置 |
 | [Kimi Coding](https://github.com/can1357/oh-my-pi/pull/8616) | 订阅周期的额度 | 采用公开客户端使用的接口，格式可能改变 |
 | MiniMax [国内](https://platform.minimax.cn/docs/m-plan/usage-rules.md)、[海外](https://platform.minimax.io/docs/m-plan/usage-rules) | 5 小时及周额度 | 需要 M Plan 订阅密钥，不查询按量付费钱包 |
 | [DeepSeek](https://api-docs.deepseek.com/zh-cn/api/get-user-balance/) | 各币种可用总余额、充值余额、赠金 | 按币种单列，不换汇 |

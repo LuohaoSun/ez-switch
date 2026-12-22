@@ -135,12 +135,20 @@ final class QuotaMonitor: ObservableObject {
                 catch let error as CoreTransportError where error.statusCode == 404 {
                     guard self?.revision == token else { return }
                     self?.results = [:]
-                    self?.message = "完整额度查询需要 Core 2.0.15 或更高版本。请在通用中更新核心。"
+                    self?.message = "完整额度查询需要 Core 2.0.16 或更高版本。请在通用中更新核心。"
                     self?.timer?.invalidate()
                     return
                 } catch { value = QuotaResult(error: "核心查询失败，请稍后重试") }
                 guard !Task.isCancelled, let self, self.revision == token else { return }
                 if account.provider == .command { value.summary?.normalizeCommandMonth() }
+                // 旧核心仍会返回工具调用月额度，在统计和通知之前排除。
+                if account.provider == .bigModel || account.provider == .zai {
+                    value.summary?.meters.removeAll { $0.period == .other && $0.label == "工具月额度" }
+                }
+                if account.provider == .bigModel, value.error == QuotaError.unavailable.message,
+                   ["2.0.14", "2.0.15"].contains(version) {
+                    value.error = "请更新至 Core 2.0.16 以查询此配置"
+                }
                 self.results[account.id] = value
                 if (self.notify || self.balanceNotify), let summary = value.summary { self.alert(account, summary) }
             }

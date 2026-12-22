@@ -49,7 +49,7 @@ struct QuotaCodingTests {
 
     // MARK: - GLM / Z.AI
 
-    @Test func glmCurrentCreditWindowsAndToolPoolUseReportedUsedShares() throws {
+    @Test func glmKeepsModelWindowsAndIgnoresToolPool() throws {
         let summary = try QuotaCoding.glm(payload("""
         {
           "code": 200, "msg": "account-message-must-not-leak", "success": true,
@@ -68,9 +68,9 @@ struct QuotaCodingTests {
         """))
 
         #expect(summary.plan == "Pro")
-        #expect(summary.meters.count == 3)
-        #expect(summary.meters.map(\.period) == [.rolling, .weekly, .other])
-        #expect(summary.meters.map(\.title) == ["5 小时", "本周", "工具月额度"])
+        #expect(summary.meters.count == 2)
+        #expect(summary.meters.map(\.period) == [.rolling, .weekly])
+        #expect(summary.meters.map(\.title) == ["5 小时", "1 周"])
         #expect(summary.meters[0].label == nil && summary.meters[1].label == nil)
         expectClose(summary.meters[0].percent, 73) // used, not the 27% remaining
         expectClose(summary.meters[0].used, 8789)
@@ -78,11 +78,6 @@ struct QuotaCodingTests {
         expectDate(summary.meters[0].resetsAt, 1_792_150_266.904)
         expectClose(summary.meters[1].percent, 14)
         expectDate(summary.meters[1].resetsAt, 1_792_637_746.983)
-        #expect(summary.meters[2].label == "工具月额度")
-        expectClose(summary.meters[2].percent, 12)
-        expectClose(summary.meters[2].used, 12)
-        expectClose(summary.meters[2].limit, 100)
-        expectDate(summary.meters[2].resetsAt, 1_781_345_721.976)
     }
 
     @Test func glmLegacyTokensAndOptionalFieldsAreHandledWithoutInventingWindows() throws {
@@ -107,15 +102,11 @@ struct QuotaCodingTests {
         """))
 
         #expect(summary.plan == "Lite")
-        #expect(summary.meters.count == 3)
+        #expect(summary.meters.count == 2)
         expectClose(summary.meters[0].percent, 1)
         expectDate(summary.meters[0].resetsAt, 1_778_753_640.304)
         #expect(summary.meters[0].used == nil && summary.meters[0].limit == nil)
         expectClose(summary.meters[1].percent, 14)
-        expectClose(summary.meters[2].percent, 0)
-        #expect(summary.meters[2].label == "工具月额度")
-        expectClose(summary.meters[2].used, 0)
-        expectClose(summary.meters[2].limit, 100)
 
         let sparse = try QuotaCoding.glm(payload("""
         {"code": 200, "success": true, "data": {"level": "max", "limits": [
@@ -202,7 +193,7 @@ struct QuotaCodingTests {
         #expect(summary.plan == nil)
         #expect(summary.meters.count == 3)
         #expect(summary.meters.map(\.period) == [.rolling, .other, .other])
-        #expect(summary.meters.map(\.title) == ["5 小时", "月总额度", "编码月额度"])
+        #expect(summary.meters.map(\.title) == ["5 小时", "1 个月 · 总计", "1 个月 · 编码"])
         let labels: [String?] = summary.meters.map(\.label)
         #expect(labels == [nil, "月总额度", "编码月额度"])
         expectClose(summary.meters[0].percent, 40.5) // ratio, not the legacy 57 count
@@ -283,7 +274,7 @@ struct QuotaCodingTests {
         """))
 
         #expect(summary.meters.count == 3)
-        #expect(summary.meters.map(\.title) == ["5 小时", "月总额度", "编码月额度"])
+        #expect(summary.meters.map(\.title) == ["5 小时", "1 个月 · 总计", "1 个月 · 编码"])
         expectClose(summary.meters[1].percent, 65.64, accuracy: 1e-8)
         expectClose(summary.meters[2].percent, 62.52, accuracy: 1e-8)
         expectDate(summary.meters[1].resetsAt, 1_795_651_200)

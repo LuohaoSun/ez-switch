@@ -29,6 +29,47 @@ struct QuotaTests {
         #expect(BuiltinExtensions.panes.contains { $0.id == "quota" })
     }
 
+    @Test func bigModelCodingWithOptionalResponses() throws {
+        let preset = try #require(ProviderPreset.all.first { $0.id == "zhipu-coding" })
+        let extra = remote("https://open.bigmodel.cn/api/v1/").apiEndpoints.responses
+        var models: [RemoteModel] = []
+        for index in 1...5 {
+            for model in ["A", "B"] {
+                var item = remote("", name: "Coding \(index) · \(model)")
+                item.apiEndpoints = preset.endpoints
+                if index <= 3 { item.apiEndpoints.responses = extra }
+                models.append(item)
+            }
+        }
+        #expect(extra.enabled)
+        let accounts = QuotaAccount.accounts(in: AppConfig(remotes: models))
+        #expect(accounts.map(\.name) == (1...5).map { "Coding \($0)" })
+        var invalid = models[0]
+        invalid.apiEndpoints.responses.baseURL = "https://other.example/api/v1"
+        #expect(QuotaProvider.identify(invalid) == nil)
+        invalid.apiEndpoints.responses = extra
+        invalid.apiEndpoints.chat.enabled = false
+        invalid.apiEndpoints.messages.enabled = false
+        #expect(QuotaProvider.identify(invalid) == nil)
+    }
+
+    @Test func legacyGLMToolQuotaDoesNotAffectPeakOrDisplay() async throws {
+        let suite = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let monitor = QuotaMonitor(defaults: prefs) { _ in
+            QuotaResult(summary: QuotaSummary(meters: [QuotaMeter(period: .weekly, percent: 22),
+                QuotaMeter(period: .other, percent: 99, label: "工具月额度")]))
+        }
+        let account = QuotaAccount(id: UUID(), name: "Coding", provider: .bigModel)
+        monitor.setAccounts([account], connected: true)
+        monitor.enabled = true
+        while monitor.refreshing { await Task.yield() }
+        #expect(monitor.peak == 22)
+        #expect(monitor.results[account.id]?.summary?.meters.map(\.title) == ["1 周"])
+        monitor.enabled = false
+    }
+
     @Test func presetRoutingAndAuthorization() async throws {
         let expected: [String: QuotaProvider] = ["opencode-go": .openCode, "commandcode": .command,
             "zhipu-coding": .bigModel, "zai-coding": .zai, "kimi-coding": .kimiCoding, "kimi": .moonshot,
@@ -193,7 +234,7 @@ struct QuotaTests {
         monitor.setAccounts([QuotaAccount(id: UUID(), name: "demo", provider: .openCode)], connected: true)
         monitor.enabled = true
         while monitor.refreshing { await Task.yield() }
-        #expect(monitor.message?.contains("2.0.15") == true)
+        #expect(monitor.message?.contains("2.0.16") == true)
         #expect(monitor.peak == nil)
         monitor.enabled = false
     }

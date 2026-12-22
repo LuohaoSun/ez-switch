@@ -36,7 +36,7 @@ struct QuotaMiniMaxTests {
         #expect(summary.plan == nil && summary.balance == nil && summary.renewsAt == nil)
         #expect(summary.meters.map(\.period) == [.rolling, .weekly])
         #expect(summary.meters.map(\.percent) == [8, 19])
-        #expect(summary.meters.map(\.label) == ["通用 · 5 小时", "通用 · 本周"])
+        #expect(summary.meters.map(\.title) == ["5 小时 · 通用", "1 周 · 通用"])
         #expect(summary.meters.map(\.resetsAt) == [
             Date(timeIntervalSince1970: 1_796_731_215.319),
             Date(timeIntervalSince1970: 1_797_274_352.477),
@@ -52,8 +52,8 @@ struct QuotaMiniMaxTests {
         ))
         #expect(summary.meters.map(\.period) == [.rolling, .weekly, .rolling])
         #expect(summary.meters.map(\.percent) == [50, 100, 8])
-        #expect(summary.meters.map(\.label) == [
-            "通用 · 5 小时", "通用 · 本周", "分组 3 · 5 小时",
+        #expect(summary.meters.map(\.title) == [
+            "5 小时 · 通用", "1 周 · 通用", "5 小时 · 分组 3",
         ])
         #expect(summary.meters.allSatisfy { !($0.label ?? "").contains("private-account-name") })
     }
@@ -63,7 +63,7 @@ struct QuotaMiniMaxTests {
             row(intervalStatus: 3, intervalUsed: "bad", intervalEnd: 0)
         ))
         #expect(summary.meters.count == 1)
-        #expect(summary.meters[0].label == "通用 · 本周")
+        #expect(summary.meters[0].title == "1 周 · 通用")
     }
 
     @Test func invalidRepliesAreRejected() {

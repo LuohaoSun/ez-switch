@@ -5,8 +5,8 @@ enum QuotaPeriod: String, Codable, CaseIterable, Sendable {
     var title: String {
         switch self {
         case .rolling: return "5 小时"
-        case .weekly: return "本周"
-        case .monthly: return "本月"
+        case .weekly: return "1 周"
+        case .monthly: return "1 个月"
         case .key: return "Key 限额"
         case .other: return "其他额度"
         }
@@ -20,7 +20,17 @@ struct QuotaMeter: Codable, Equatable, Sendable {
     var used: Double? = nil
     var limit: Double? = nil
     var label: String? = nil
-    var title: String { label ?? period.title }
+    // 保持旧核心的额度池标识不变，只统一面板和通知里的周期文案。
+    var title: String {
+        switch label {
+        case "月总额度": return "1 个月 · 总计"
+        case "编码月额度": return "1 个月 · 编码"
+        case let label? where period == .rolling || period == .weekly:
+            guard let split = label.range(of: " · ") else { return label }
+            return "\(period.title) · \(label[..<split.lowerBound])"
+        default: return label ?? period.title
+        }
+    }
     var identity: String { period.rawValue + "/" + (label ?? "") }
 }
 
@@ -113,6 +123,9 @@ enum QuotaProvider: String, Sendable {
             case "api.moonshot.cn" where path == "v1": match = .moonshot
             case "api.kimi.com" where ["coding", "coding/v1"].contains(path): match = .kimiCoding
             case "open.bigmodel.cn" where ["api/coding/paas/v4", "api/anthropic"].contains(path): match = .bigModel
+            // Responses 是附加协议。只在前面的 Chat 或 Messages 已确认智谱套餐时接受。
+            case "open.bigmodel.cn" where kind == .responses && path == "api/v1" && provider == .bigModel:
+                match = .bigModel
             case "api.z.ai" where ["api/coding/paas/v4", "api/anthropic"].contains(path): match = .zai
             case "api.minimax.cn" where ["v1", "anthropic"].contains(path): match = .miniMaxCN
             case "api.minimax.io" where ["v1", "anthropic"].contains(path): match = .miniMaxGlobal
