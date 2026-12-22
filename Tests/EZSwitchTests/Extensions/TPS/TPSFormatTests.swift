@@ -55,11 +55,25 @@ struct TPSFormatTests {
 
     @Test func indicatorLabelUsesClearTermsAndCarriesUnit() {
         #expect(TPSExtension.indicatorLabel(concurrency: "—", output: TPSFormat.approximateTPS(nil))
-                == "并发请求 — 个\n预估 TPS —")
-        let label = TPSExtension.indicatorLabel(concurrency: "3", output: TPSFormat.integerRate(12.34))
-        #expect(label == "并发请求 3 个\n预估 TPS 12")
+                == "生成中/总并发 —\n预估 TPS —")
+        let label = TPSExtension.indicatorLabel(concurrency: "1/3", output: TPSFormat.integerRate(12.34))
+        #expect(label == "生成中/总并发 1/3\n预估 TPS 12")
         #expect(!label.contains("TPM"))
         #expect(!label.contains("上行"))
         #expect(!label.contains("下行"))
+    }
+
+    @Test func countsOnlyGenerationInNumerator() {
+        let mirror = TPSMirror(source: CoreLiveMirror())
+        var frame = CoreLiveThroughput(concurrent: 0, rolling: nil, samples: [], historyError: false)
+        mirror.apply(frame)
+        #expect(mirror.concurrencyText == "0/0")
+        frame.concurrent = 5
+        mirror.apply(frame)
+        #expect(mirror.concurrencyText == "—/5")
+        frame.estimate = .init(outputTPS: nil, generating: 2, waiting: 2, stalled: 1, unrated: 1)
+        mirror.apply(frame)
+        #expect(mirror.concurrencyText == "2/5")
+        #expect(mirror.estimatedTPSIndicator == "—")
     }
 }

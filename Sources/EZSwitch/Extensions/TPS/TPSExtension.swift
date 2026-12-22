@@ -189,9 +189,11 @@ final class TPSMirror: ObservableObject {
         if changed { changes.send() }
     }
 
-    /// 菜单栏与面板共用的并发显示：未连接核心时是缺失值，不是空闲的 0。
+    /// 分子只计算正在生成的请求。旧核心快照缺少分类时仍保留已知的并发总数。
     var concurrencyText: String {
-        isConnected ? String(max(concurrent, 0)) : "—"
+        guard isConnected else { return "—" }
+        let generating = estimate?.generating ?? (concurrent == 0 ? 0 : nil)
+        return "\(TPSFormat.count(generating))/\(concurrent)"
     }
 
     var estimatedTPSIndicator: String {
@@ -315,10 +317,10 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     }
 
     static func indicatorLabel(concurrency: String, output: String) -> String {
-        "并发请求 \(concurrency) 个\n预估 TPS \(output)"
+        "生成中/总并发 \(concurrency)\n预估 TPS \(output)"
     }
 
-    /// 能放进数字列的最大字号。常见读数（含 ≈ 与 TPS 单位、到 8.3k 量级）恒为 9pt。
+    /// 常见读数使用 9pt 等宽数字。
     static func indicatorFontSize(concurrent: Int, output: String) -> CGFloat {
         TPSIndicatorLayout.fontSize(for: TPSIndicatorLayout.rows(concurrent: concurrent, output: output))
     }
@@ -330,7 +332,12 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
 
     static func indicator(concurrency: String, output: String) -> NSImage {
         let rows = TPSIndicatorLayout.rows(concurrency: concurrency, output: output)
-        let fontSize = TPSIndicatorLayout.fontSize(for: rows)
+        let fontSize = TPSIndicatorLayout.fontSize(for: [output])
+        let topSize = TPSIndicatorLayout.fontSize(for: [concurrency])
+        let topFont = TPSIndicatorLayout.font(size: topSize)
+        let topWidth = (concurrency as NSString).size(withAttributes: [.font: topFont]).width
+        let column = TPSIndicatorLayout.size.width - 2 * TPSIndicatorLayout.inset - TPSIndicatorLayout.glyphWidth
+        let showArrows = topWidth <= column
         let image = NSImage(size: TPSIndicatorLayout.size, flipped: false) { bounds in
             let font = TPSIndicatorLayout.font(size: fontSize)
             let attrs: [NSAttributedString.Key: Any] = [.font: font, .foregroundColor: NSColor.black]
@@ -349,7 +356,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
                 arrows.line(to: NSPoint(x: left + 8.5, y: y))
                 arrows.line(to: NSPoint(x: left + 6.5, y: y - 1.8))
             }
-            arrows.stroke()
+            if showArrows { arrows.stroke() }
 
             // 在模板图中镂空 T，深浅色和菜单选中态均透出系统背景。
             let token = NSBezierPath()
@@ -367,11 +374,22 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
             token.fill()
 
             // 按字体度量把数字的视觉中线落在固定位置，字号变化也不上下跳。
-            for (text, center) in zip(rows, TPSIndicatorLayout.rowCenters) {
+            for (index, row) in zip(rows, TPSIndicatorLayout.rowCenters).enumerated() {
+                let (text, center) = row
+                let rowFont = index == 0 ? topFont : font
+                var attributes = attrs
+                attributes[.font] = rowFont
                 let string = text as NSString
-                let x = right - string.size(withAttributes: attrs).width
-                let y = center - font.capHeight / 2 + font.descender
-                string.draw(at: NSPoint(x: x, y: y), withAttributes: attrs)
+                let width = string.size(withAttributes: attributes).width
+                let y = center - rowFont.capHeight / 2 + rowFont.descender
+                // 极高并发优先完整保留分子、分母，不挤占下排速度的空间。
+                NSGraphicsContext.saveGraphicsState()
+                let transform = NSAffineTransform()
+                transform.translateX(by: right, yBy: y)
+                transform.scaleX(by: min(1, (right - left) / max(1, width)), yBy: 1)
+                transform.concat()
+                string.draw(at: NSPoint(x: -width, y: 0), withAttributes: attributes)
+                NSGraphicsContext.restoreGraphicsState()
             }
             return true
         }
@@ -417,10 +435,10 @@ private struct TPSPane: View {
                       summary: "菜单栏显示并发请求数与预估 TPS，点击查看最近 60 秒的并发变化。",
                       isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
-                Image(nsImage: TPSExtension.indicator(concurrency: "3", output: "128"))
+                Image(nsImage: TPSExtension.indicator(concurrency: "2/3", output: "128"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                Text("第一行为并发请求数，第二行为预估 TPS。\n缺少样本时显示 —，空闲为 0。点击可打开活动、用量或性能页。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
+                Text("第一行为生成中/总并发，第二行为预估 TPS。\n等待首字和输出停顿只计入总并发。点击可打开活动、用量或性能页。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }

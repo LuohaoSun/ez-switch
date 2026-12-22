@@ -185,10 +185,10 @@ struct ActivityThroughputTests {
         button.frame.size = NSSize(width: 78, height: 24)
         TPSExtension.applyIndicator(concurrent: 0, output: "—", to: button)
         #expect(button.image === initial)
-        TPSExtension.applyIndicator(concurrent: 2, output: TPSFormat.integerRate(8_300), to: button)
+        TPSExtension.applyIndicator(concurrency: "1/2", output: TPSFormat.integerRate(8_300), to: button)
         #expect(button.image !== initial)
         #expect(button.image?.size == initial.size)
-        #expect(button.toolTip?.contains("并发请求 2 个") == true)
+        #expect(button.toolTip?.contains("生成中/总并发 1/2") == true)
         #expect(button.toolTip?.contains("预估 TPS 8300") == true)
         #expect(button.toolTip?.contains("TPM") == false)
     }
