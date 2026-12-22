@@ -115,14 +115,14 @@ struct EstimatedTPSTests {
         let source = CoreLiveMirror()
         source.accept(snapshot)
         let mirror = TPSMirror(source: source)
-        #expect(mirror.usesFallbackEstimate && mirror.estimatedTPSIndicator == "≈60 TPS")
+        #expect(mirror.usesFallbackEstimate && mirror.estimatedTPSIndicator == "60")
         snapshot.throughput?.estimate = estimate
         #expect(try decode(snapshot).throughput?.estimate == estimate)
         #expect(TPSFallback.estimate(from: snapshot) == nil)
         snapshot.sequence += 1
         snapshot.throughput?.estimate?.outputTPS = 75
         CoreLive.accept(snapshot, into: source)
-        #expect(!mirror.usesFallbackEstimate && mirror.estimatedTPSIndicator == "≈75 TPS")
+        #expect(!mirror.usesFallbackEstimate && mirror.estimatedTPSIndicator == "75")
         mirror.apply(nil)
         #expect(mirror.estimatedTPSIndicator == "—" && mirror.concurrencyText == "—")
         snapshot.throughput?.estimate = nil

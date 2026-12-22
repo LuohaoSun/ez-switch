@@ -46,9 +46,9 @@ struct TPSFormatTests {
 
     @Test func indicatorLabelUsesClearTermsAndCarriesUnit() {
         #expect(TPSExtension.indicatorLabel(concurrency: "—", output: TPSFormat.approximateTPS(nil))
-                == "并发请求 — 个\n预估输出速度 —")
-        let label = TPSExtension.indicatorLabel(concurrency: "3", output: TPSFormat.approximateTPS(12.34))
-        #expect(label == "并发请求 3 个\n预估输出速度 ≈12.3 TPS")
+                == "并发请求 — 个\n预估 TPS —")
+        let label = TPSExtension.indicatorLabel(concurrency: "3", output: TPSFormat.compact(12.34))
+        #expect(label == "并发请求 3 个\n预估 TPS 12.3")
         #expect(!label.contains("TPM"))
         #expect(!label.contains("上行"))
         #expect(!label.contains("下行"))

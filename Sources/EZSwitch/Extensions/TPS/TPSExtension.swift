@@ -84,7 +84,7 @@ enum TPSFormat {
         return compact(value) + " TPS"
     }
 
-    /// 实时预估值带近似符号；菜单栏和面板直接使用这个完整显示串。
+    /// 展开面板显示近似符号和单位，菜单栏只保留数字。
     static func approximateTPS(_ value: Double?) -> String {
         let text = tps(value)
         guard text != "—", value != 0, !text.hasPrefix("<"), !text.hasPrefix(">") else { return text }
@@ -174,16 +174,16 @@ final class TPSMirror: ObservableObject {
     }
 
     var estimatedTPSIndicator: String {
-        TPSFormat.approximateTPS(estimate?.outputTPS)
+        estimate?.outputTPS.map(TPSFormat.compact) ?? "—"
     }
 }
 
 /// 菜单栏图标的固定版式。图形固定在左，两行文字右对齐在固定列内：第一行是并发请求数，
-/// 第二行是带 ≈ 与 TPS 单位的预估值。读数位数变化时图形与右缘都不移动，字号也固定，
-/// 只有超出列宽的极端读数（如 ≈>999G TPS）才逐级缩小。
+/// 第二行只显示预估速度数值。读数位数变化时图形与右缘都不移动，字号也固定，
+/// 只有超出列宽的极端读数（如 >999G）才逐级缩小。
 /// 独立于 `@MainActor` 的 `TPSExtension`，绘制回调可直接取用。
 private enum TPSIndicatorLayout {
-    static let size = NSSize(width: 64, height: 22)
+    static let size = NSSize(width: 42, height: 22)
     static let inset: CGFloat = 1
     static let glyphWidth: CGFloat = 11.5
     static let fontSizes: [CGFloat] = [9, 8.5, 8, 7.5]
@@ -293,7 +293,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     }
 
     static func indicatorLabel(concurrency: String, output: String) -> String {
-        "并发请求 \(concurrency) 个\n预估输出速度 \(output)"
+        "并发请求 \(concurrency) 个\n预估 TPS \(output)"
     }
 
     /// 能放进数字列的最大字号。常见读数（含 ≈ 与 TPS 单位、到 8.3k 量级）恒为 9pt。
@@ -395,10 +395,10 @@ private struct TPSPane: View {
                       summary: "菜单栏显示并发请求与预估 TPS，点击查看实时估算、历史每分钟 Token、活动和今日用量。",
                       isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
-                Image(nsImage: TPSExtension.indicator(concurrency: "3", output: "≈12.3 TPS"))
+                Image(nsImage: TPSExtension.indicator(concurrency: "3", output: "12.3"))
                     .padding(8).background(AppDesign.inset, in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset))
                     .accessibilityLabel("菜单栏示例")
-                Text("第一行为并发请求数，第二行为预估 TPS（≈ 近似值）。\n预估缺失时显示 —，空闲为 0；历史曲线按已结束自然分钟汇总 Token。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
+                Text("第一行为并发请求数，第二行为预估 TPS。\n预估缺失时显示 —，空闲为 0；历史曲线按已结束自然分钟汇总 Token。\n仅影响当前 macOS 账户的菜单栏显示，关闭后仍在后台采集。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
