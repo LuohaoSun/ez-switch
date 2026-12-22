@@ -130,16 +130,17 @@ final class QuotaMonitor: ObservableObject {
                     self?.results[account.id] = QuotaResult(error: "需要 Core 2.0.14 或更高版本")
                     continue
                 }
-                let value: QuotaResult
+                var value: QuotaResult
                 do { value = try await query(account.id) }
                 catch let error as CoreTransportError where error.statusCode == 404 {
                     guard self?.revision == token else { return }
                     self?.results = [:]
-                    self?.message = "完整额度查询需要 Core 2.0.14 或更高版本。请在通用中更新核心。"
+                    self?.message = "完整额度查询需要 Core 2.0.15 或更高版本。请在通用中更新核心。"
                     self?.timer?.invalidate()
                     return
                 } catch { value = QuotaResult(error: "核心查询失败，请稍后重试") }
                 guard !Task.isCancelled, let self, self.revision == token else { return }
+                if account.provider == .command { value.summary?.normalizeCommandMonth() }
                 self.results[account.id] = value
                 if (self.notify || self.balanceNotify), let summary = value.summary { self.alert(account, summary) }
             }

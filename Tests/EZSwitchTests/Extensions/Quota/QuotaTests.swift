@@ -193,7 +193,7 @@ struct QuotaTests {
         monitor.setAccounts([QuotaAccount(id: UUID(), name: "demo", provider: .openCode)], connected: true)
         monitor.enabled = true
         while monitor.refreshing { await Task.yield() }
-        #expect(monitor.message?.contains("2.0.14") == true)
+        #expect(monitor.message?.contains("2.0.15") == true)
         #expect(monitor.peak == nil)
         monitor.enabled = false
     }

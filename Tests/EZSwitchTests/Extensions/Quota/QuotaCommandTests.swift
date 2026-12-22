@@ -90,7 +90,7 @@ struct QuotaCommandTests {
         // monthly credits and free credits are not added to it.
         expectClose(summary.balance, 5)
         expectDate(summary.renewsAt, 1_794_917_006)
-        #expect(summary.meters.count == 3)
+        #expect(summary.meters.count == 2)
 
         let rolling = summary.meters[0]
         #expect(rolling.period == .rolling)
@@ -106,16 +106,11 @@ struct QuotaCommandTests {
         expectClose(weekly.limit, 35)
         expectDate(weekly.resetsAt, 1_792_844_516.740)
 
-        let monthly = summary.meters[2]
-        #expect(monthly.period == .monthly)
-        expectClose(monthly.percent, (70 - 68.9) / 70 * 100)
-        expectClose(monthly.used, 70 - 68.9, accuracy: 1e-8)
-        expectClose(monthly.limit, 70)
-        expectDate(monthly.resetsAt, 1_794_917_006)
+        expectClose(summary.monthlyRemaining, 68.9)
     }
 
     @Test
-    func withoutSubscriptionUsesValidatedCreditPlanAndKeepsMonthlyWindow() throws {
+    func withoutSubscriptionUsesValidatedCreditPlanAndKeepsMonthlyRemaining() throws {
         let credits = payload("""
         {
           "credits": {
@@ -134,20 +129,13 @@ struct QuotaCommandTests {
         #expect(summary.plan == "Max")
         #expect(summary.balance == 0)
         #expect(summary.renewsAt == nil)
-        #expect(summary.meters.count == 1)
-        let monthly = summary.meters[0]
-        #expect(monthly.period == .monthly)
-        expectClose(monthly.percent, (150 - 46.2) / 150 * 100)
-        expectClose(monthly.used, 150 - 46.2)
-        expectClose(monthly.limit, 150)
-        #expect(monthly.resetsAt == nil)
+        #expect(summary.meters.isEmpty)
+        expectClose(summary.monthlyRemaining, 46.2)
     }
 
     @Test
     func doesNotInferMonthlyGrantFromKnownPlan() throws {
-        // `individual-goat` has a known monthly allocation, but this reply
-        // reports only the remainder. Without monthlyCreditsGranted there is
-        // no truthful percentage or limit to emit.
+        // No grant is required to display the remaining credits.
         let credits = payload("""
         {
           "credits": {
@@ -164,6 +152,7 @@ struct QuotaCommandTests {
 
         #expect(summary.plan == "GOAT")
         #expect(summary.meters.isEmpty)
+        expectClose(summary.monthlyRemaining, 41.2)
         expectClose(summary.balance, 5)
         #expect(summary.renewsAt == nil)
     }
@@ -191,12 +180,8 @@ struct QuotaCommandTests {
         let partialSummary = try QuotaCommand.parse(credits: partial, subscriptions: nil)
         // purchasedCredits was not returned: balance is unknown, not 0 or 0.5.
         #expect(partialSummary.balance == nil)
-        #expect(partialSummary.meters.count == 1)
-        let monthly = partialSummary.meters[0]
-        #expect(monthly.period == .monthly)
-        expectClose(monthly.used, 0.5)
-        expectClose(monthly.percent, 0.5 / 70 * 100)
-        expectClose(monthly.limit, 70)
+        #expect(partialSummary.meters.isEmpty)
+        expectClose(partialSummary.monthlyRemaining, 69.5)
     }
 
     @Test
@@ -233,16 +218,13 @@ struct QuotaCommandTests {
         #expect(summary.plan == "Ultra")
         expectClose(summary.balance, 10.5)
         expectDate(summary.renewsAt, 1_794_917_006)
-        #expect(summary.meters.count == 3)
+        #expect(summary.meters.count == 2)
 
         expectDate(summary.meters[0].resetsAt, 1_792_296_463.098)
         expectClose(summary.meters[0].percent, 32.5)
         expectDate(summary.meters[1].resetsAt, 1_792_844_516)
         expectClose(summary.meters[1].percent, 62.5)
-        #expect(summary.meters[2].period == .monthly)
-        expectClose(summary.meters[2].used, 40)
-        expectClose(summary.meters[2].percent, 50)
-        expectDate(summary.meters[2].resetsAt, 1_794_917_006)
+        expectClose(summary.monthlyRemaining, 40)
     }
 
     @Test
@@ -367,8 +349,29 @@ struct QuotaCommandTests {
 
         #expect(summary.plan == "GOAT")
         #expect(summary.renewsAt == nil)
-        #expect(summary.meters.count == 3)
+        #expect(summary.meters.count == 2)
         #expect(summary.meters.allSatisfy { $0.resetsAt == nil })
+    }
+
+    @Test func remainderAloneIsEnoughEvenAtZero() throws {
+        for amount in [0.0, 3.1415] {
+            let data = payload("""
+            {"credits":{"monthlyCredits":\(amount)}}
+            """)
+            let summary = try QuotaCommand.parse(credits: data, subscriptions: nil)
+            #expect(summary.monthlyRemaining == amount)
+            #expect(summary.meters.isEmpty && summary.balance == nil)
+            let encoded = try JSONEncoder().encode(summary)
+            #expect(try JSONDecoder().decode(QuotaSummary.self, from: encoded) == summary)
+        }
+    }
+
+    @Test func oldCoreMonthlyBarBecomesRemainingOnly() {
+        let weekly = QuotaMeter(period: .weekly, percent: 10)
+        var summary = QuotaSummary(meters: [weekly, QuotaMeter(period: .monthly, percent: 95, used: 95, limit: 100)])
+        summary.normalizeCommandMonth()
+        #expect(summary.meters == [weekly])
+        #expect(summary.monthlyRemaining == 5)
     }
 
     // MARK: - Invalid responses
@@ -387,7 +390,7 @@ struct QuotaCommandTests {
             ("invalid credit number", payload(#"{"credits": {"purchasedCredits": "secret"}}"#)),
             ("boolean is not a number", payload(#"{"credits": {"purchasedCredits": true}}"#)),
             ("negative credit", payload(#"{"credits": {"purchasedCredits": -1}}"#)),
-            ("invalid monthly grant", payload(#"{"credits": {"monthlyCredits": 5, "monthlyCreditsGranted": "secret"}}"#)),
+            ("invalid monthly remainder", payload(#"{"credits": {"monthlyCredits": "secret"}}"#)),
             ("invalid window container", payload(#"{"credits": {"purchasedCredits": 1}, "windowLimits": []}"#)),
             ("invalid window entry", payload(#"{"credits": {"purchasedCredits": 1}, "windowLimits": {"fiveHour": []}}"#)),
             ("invalid used amount", payload(#"{"credits": {"purchasedCredits": 1}, "windowLimits": {"fiveHour": {"used": -1, "cap": 10}}}"#)),

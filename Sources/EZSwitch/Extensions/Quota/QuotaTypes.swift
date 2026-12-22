@@ -42,6 +42,16 @@ struct QuotaSummary: Codable, Equatable, Sendable {
     var renewsAt: Date? = nil
     var wallets: [QuotaWallet]? = nil
     var unlimitedKey: Bool? = nil
+    var monthlyRemaining: Double? = nil
+
+    // 2.0.13 / 2.0.14 只在同时得到总额与余额时才返回月用量条。
+    mutating func normalizeCommandMonth() {
+        if monthlyRemaining == nil, let monthly = meters.first(where: { $0.period == .monthly }),
+           let limit = monthly.limit, let used = monthly.used, limit >= used, used >= 0 {
+            monthlyRemaining = limit - used
+        }
+        meters.removeAll { $0.period == .monthly }
+    }
 }
 
 struct QuotaResult: Codable, Equatable, Sendable {

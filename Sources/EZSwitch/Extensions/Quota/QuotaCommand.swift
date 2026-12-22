@@ -6,9 +6,7 @@ import Foundation
 /// `GET https://api.commandcode.ai/alpha/billing/credits` and
 /// `GET https://api.commandcode.ai/alpha/billing/subscriptions`.
 ///
-/// Only fields that are actually present are used. In particular, the monthly
-/// meter requires both the remaining monthly credits and the explicitly
-/// reported monthly grant; a plan name is never used to infer a missing grant.
+/// monthlyCredits 是上游返回的账期剩余额度，与额外充值余额独立。
 enum QuotaCommand {
     /// The usage endpoint reports the five-hour limit as a used amount and a
     /// cap. Only a positive cap yields the percentage required by `QuotaMeter`.
@@ -113,7 +111,6 @@ enum QuotaCommand {
         // Numeric strings occur in real replies, so both JSON numbers and
         // finite numeric strings are accepted. Missing values stay missing.
         let monthlyRemaining = try nonNegativeNumber(creditInfo["monthlyCredits"])
-        let monthlyGrant = try nonNegativeNumber(creditInfo["monthlyCreditsGranted"])
         let purchasedBalance = try nonNegativeNumber(creditInfo["purchasedCredits"])
 
         let subscription = subscriptionInfo(subscriptions)
@@ -126,30 +123,18 @@ enum QuotaCommand {
         if let weekly = try meter("weekly", in: windowLimits, period: .weekly) {
             meters.append(weekly)
         }
-        // `monthlyCredits` alone is only a remainder. A percentage is derived
-        // solely when the reply also gives its positive grant explicitly.
-        if let remaining = monthlyRemaining, let grant = monthlyGrant, grant > 0 {
-            let used = max(0, grant - remaining)
-            meters.append(QuotaMeter(
-                period: .monthly,
-                percent: min(100, max(0, used / grant * 100)),
-                resetsAt: subscription.currentPeriodEnd,
-                used: used,
-                limit: grant
-            ))
-        }
-
         let summary = QuotaSummary(
             plan: plan,
             meters: meters,
             balance: purchasedBalance,
-            renewsAt: subscription.currentPeriodEnd
+            renewsAt: subscription.currentPeriodEnd,
+            monthlyRemaining: monthlyRemaining
         )
 
         // A successfully decoded dictionary with no usable billing field is
         // still not a quota response (for example an error envelope that
         // happens to be valid JSON). Never surface its contents as a summary.
-        guard plan != nil || purchasedBalance != nil || !meters.isEmpty else {
+        guard monthlyRemaining != nil || plan != nil || purchasedBalance != nil || !meters.isEmpty else {
             throw QuotaError.invalidResponse
         }
         return summary

@@ -37,7 +37,7 @@ struct QuotaPane: View {
                         .font(.callout).foregroundStyle(.secondary)
                 }
                 QuotaGroups(model: model, accounts: model.accounts, editable: true)
-                Text("完整支持需要 Core 2.0.14。MiniMax 需要 M Plan 订阅密钥。Command Code 和 Kimi Coding 的查询接口可能变动。")
+                Text("完整支持需要 Core 2.0.15。MiniMax 需要 M Plan 订阅密钥。Command Code 和 Kimi Coding 的查询接口可能变动。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -197,13 +197,21 @@ private struct QuotaAccountView: View {
                             }
                         }
                     }
+                    if let remaining = summary.monthlyRemaining {
+                        HStack {
+                            Text("本月剩余").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(remaining.formatted(.number.precision(.fractionLength(0...4))) + " Credits")
+                                .fontWeight(.semibold).monospacedDigit()
+                        }.font(.callout)
+                    }
                     if summary.balance != nil || summary.renewsAt != nil {
                         HStack {
                             if let balance = summary.balance { Text("额外充值余额 \(QuotaBar.amount(balance))") }
                             Spacer(minLength: 2)
                             if let end = summary.renewsAt { Text("账期截止 \(end, format: .dateTime.month().day())") }
                         }.font(.caption).foregroundStyle(.secondary).monospacedDigit()
-                    } else if summary.meters.isEmpty && !account.provider.walletProvider {
+                    } else if summary.monthlyRemaining == nil && summary.meters.isEmpty && !account.provider.walletProvider {
                         Text("暂无周期用量").font(.caption).foregroundStyle(.secondary)
                     }
                 } else if let error = result?.error {
