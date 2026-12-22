@@ -1,109 +1,38 @@
 import SwiftUI
+import Combine
 
-/// 仅保留最近一分钟的前端快照，不从用量记录推算过去的并发状态。
-struct TPSConcurrencyTrend: Equatable {
-    struct Point: Equatable {
-        let second: Int
-        let generating: Int
-        let waiting: Int
-        let stalled: Int
-        var total: Int { generating + waiting + stalled }
+/// 仅由展开的面板持有，直接使用推送的活动帧，独立于设置页的暂停和筛选。
+@MainActor
+final class TPSActivitySession {
+    let model: ActivityViewModel
+    private var subscription: AnyCancellable?
+
+    init(source: CoreLiveMirror = .shared) {
+        model = ActivityViewModel {
+            var snapshot = source.activity
+            let cutoff = snapshot.generatedAt.addingTimeInterval(-Double(ActivityWindow.minute.rawValue))
+            snapshot.requests.removeAll { ($0.endedAt ?? .distantFuture) <= cutoff }
+            // 面板只留一列，优先显示实际请求的路由 ID，避免同名路由混淆。
+            for i in snapshot.requests.indices {
+                let route = snapshot.requests[i].route
+                if !route.isEmpty { snapshot.requests[i].routeName = route }
+            }
+            return snapshot
+        }
+        model.timeWindow = .minute
+        model.refresh()
+        subscription = NotificationCenter.default.publisher(for: CoreLive.mirrorDidChangeNotification, object: source)
+            .sink { [weak model] _ in model?.refresh() }
     }
 
-    private var source: UUID?
-    private(set) var end = 0
-    private(set) var points: [Point] = []
-    var peak: Int? { points.map(\.total).max() }
-
-    mutating func record(second: Int, coreID: UUID, concurrent: Int, estimate: CoreLiveThroughput.Estimate?) {
-        if source != coreID || second < end { points.removeAll(keepingCapacity: true) }
-        source = coreID
-        end = second
-        points.removeAll { $0.second <= second - 60 || $0.second == second }
-        guard let e = estimate, e.generating >= 0, e.waiting >= 0, e.stalled >= 0,
-              concurrent >= e.generating, concurrent - e.generating >= e.waiting,
-              concurrent - e.generating - e.waiting == e.stalled else { return }
-        points.append(Point(second: second, generating: e.generating, waiting: e.waiting, stalled: e.stalled))
-    }
+    func stop() { subscription = nil }
 }
 
-struct ActivityThroughputChart: View, Equatable {
-    let trend: TPSConcurrencyTrend
+struct TPSLiveMetrics: View, Equatable {
     let estimate: CoreLiveThroughput.Estimate?
     let concurrency: Int?
 
     var body: some View {
-        VStack(spacing: 10) {
-            liveEstimate
-            Divider()
-            HStack {
-                Text("近 60 秒并发").fontWeight(.medium)
-                Spacer()
-                Text("峰值 \(TPSFormat.count(trend.peak))").monospacedDigit().foregroundStyle(.secondary)
-            }.font(.caption)
-            plot
-        }
-    }
-
-    private var plot: some View {
-        let peak = trend.peak ?? 0
-        let scale = max(2, peak + peak % 2)
-        return VStack(spacing: 4) {
-            HStack(spacing: 6) {
-                VStack(alignment: .trailing, spacing: 0) {
-                    Text(String(scale))
-                    Spacer()
-                    Text(String(scale / 2))
-                    Spacer()
-                    Text("0")
-                }.frame(minWidth: 16, alignment: .trailing)
-                Canvas { context, size in
-                    let step = size.width / 60
-                    let unit = size.height / CGFloat(scale)
-                    for i in 0...2 {
-                        let grid = CGRect(x: 0, y: CGFloat(i) * (size.height - 0.5) / 2, width: size.width, height: 0.5)
-                        context.fill(Path(grid), with: .color(ActivityTheme.hairline))
-                    }
-                    for point in trend.points {
-                        let x = CGFloat(59 - (trend.end - point.second)) * step + 0.5
-                        let width = max(1, step - 1)
-                        if point.total == 0 {
-                            let tick = CGRect(x: x, y: size.height - 2, width: width, height: 2)
-                            context.fill(Path(roundedRect: tick, cornerRadius: 1), with: .color(.secondary.opacity(0.35)))
-                            continue
-                        }
-                        let height = CGFloat(point.total) * unit
-                        let bar = CGRect(x: x, y: size.height - height, width: width, height: height)
-                        var column = context
-                        column.clip(to: Path(roundedRect: bar, cornerRadius: min(1.5, width / 2)))
-                        var bottom = size.height
-                        for (count, color) in [(point.generating, ActivityTheme.success),
-                                               (point.waiting, ActivityTheme.warning),
-                                               (point.stalled, ActivityTheme.stalled)] where count > 0 {
-                            let h = CGFloat(count) * unit
-                            bottom -= h
-                            column.fill(Path(CGRect(x: x, y: bottom, width: width, height: h)),
-                                        with: .color(color), style: FillStyle(antialiased: false))
-                        }
-                    }
-                }
-                .padding(.vertical, 5)
-            }.frame(height: 92)
-            HStack {
-                Text("60 秒前")
-                Spacer()
-                Text("30 秒前")
-                Spacer()
-                Text("现在")
-            }.padding(.leading, 22)
-        }
-        .font(.caption2).foregroundStyle(.secondary).monospacedDigit()
-        .accessibilityElement(children: .ignore)
-        .accessibilityLabel("近 60 秒并发，峰值 \(TPSFormat.count(trend.peak))，共 \(trend.points.count) 个采样点")
-        .help("每秒一柱，柱高为并发请求数。绿色为生成中，琥珀色为等待首字，紫色为输出停顿。灰点表示空闲，缺少记录时留空。")
-    }
-
-    private var liveEstimate: some View {
         VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 12) {
                 metric("并发请求",

@@ -2,14 +2,8 @@ import SwiftUI
 import AppKit
 import Foundation
 
-/// 有界展示上限：流向图不随并发无限增长，超出部分以「剩余数量」提示。
-enum ActivityLimits {
-    static let graphRequests = 6
-
-    /// 终态节点在图上驻留时长（自真实 `endedAt` 起算，不随刷新延长）：
-    /// 已完成请求不立刻消失，保留 5s 让用户看清去向与最终状态。
-    static let residentDuration: TimeInterval = 5
-}
+/// 活动页共享阈值；停顿与慢请求阈值由 `ActivityTimeline.swift` 的扩展补充。
+enum ActivityLimits {}
 
 /// 活动页展示用的入站协议，对应后端 `ActivityRequest.endpoint`（EndpointKind.rawValue）。
 enum ActivityProtocolKind: String, Identifiable, CaseIterable {
@@ -213,7 +207,7 @@ struct ActivityRowModel: Identifiable, Equatable {
     var statusCode: Int? = nil
     var outcome: String? = nil
     var elapsedMS: Int = 0
-    /// 逐次尝试行专用：所属请求与请求级起始时刻；为 nil 时本行就是请求级行（流向图用）。
+    /// 逐次尝试行专用：所属请求与请求级起始时刻；为 nil 时本行就是请求级行。
     var requestID: UUID? = nil
     var requestStartedAt: Date? = nil
     /// 1-based 尝试序号与当前已观测到的尝试总数。
@@ -266,23 +260,12 @@ struct ActivityRowModel: Identifiable, Equatable {
         attemptCount > 1 ? "\(attemptIndex)/\(attemptCount)" : nil
     }
 
-    /// 是否仍在图上驻留的终态：已完成/失败/取消，且 `endedAt` 距参考时刻不足 `window`。
-    /// 参考时刻取快照 `generatedAt`，因此驻留时长依真实 `endedAt` 起算、不随刷新延长；
-    /// 暂停时快照时间冻结，节点也不会消失。
-    func isResidentTerminal(asOf now: Date, within window: TimeInterval) -> Bool {
-        guard !isActive, let endedAt else { return false }
-        return now.timeIntervalSince(endedAt) < window
-    }
-
-    /// 上游去重键（供应商 + 模型），流向图右列按它归并。
-    var upstreamKey: String? {
-        guard let provider = upstreamProvider, let model = upstreamModel,
-              !provider.isEmpty || !model.isEmpty else { return nil }
-        return "\(provider)\u{1F}\(model)"
-    }
-
     /// 是否解析到上游（供应商或模型至少一个非空）。
-    var hasUpstream: Bool { upstreamKey != nil }
+    var hasUpstream: Bool {
+        if let provider = upstreamProvider, let model = upstreamModel,
+           !provider.isEmpty || !model.isEmpty { return true }
+        return false
+    }
 
     var statusText: String {
         if let liveText { return liveText }
@@ -349,7 +332,7 @@ struct ActivityRowModel: Identifiable, Equatable {
         return performance.requestBreakdown
     }
 
-    /// 流向图请求节点状态短语：只是 `statusText` 去掉对勾 / 叹号的紧凑版，同样只陈述快照已观测的阶段。
+    /// 时间线与紧凑时间线的状态短语：只是 `statusText` 去掉对勾 / 叹号的紧凑版，同样只陈述快照已观测的阶段。
     /// 命中自动切换（有切换记录或多次尝试）时明确标注「切换后」；快照没有「正在切换上游」的实时证据，因此不这么写。
     var graphStatusText: String {
         if let liveText { return liveText }
@@ -362,10 +345,6 @@ struct ActivityRowModel: Identifiable, Equatable {
         case .fallenBack: return "已切换"
         }
     }
-
-    /// 流向图左侧请求节点第二行：`#短ID · 当前状态 · 耗时`。
-    /// 耗时沿用后端单调时钟 `elapsedMS`（`durationText`），进行中请求由快照按调用时刻重算。
-    var graphNodeSubtitle: String { "#\(shortID) · \(graphStatusText) · \(durationText)" }
 
     /// 自动切换链：多次尝试时把每段串起来。
     var attemptChainText: String? {
@@ -515,14 +494,8 @@ struct ActivityRowModel: Identifiable, Equatable {
     }
 }
 
-/// 图 → 表联动高亮：只影响图上强调与列表行底色，不改动列表内容（列表只由搜索词过滤）。
-enum ActivitySelection: Equatable {
-    case request(UUID)
-    case upstream(String)
-}
-
 /// 稳定 palette：颜色由请求身份（UUID）决定而非每帧数组下标；
-/// 同一请求左右两条连线同色，同时刻的进行中请求在容量内取不同颜色。
+/// 时间线与列表里的进行中请求共用同一识别色，同时刻在容量内取不同颜色。
 ///
 /// 这里只放「识别色」：用来区分并发请求，不表达状态，`AppDesign` 的少数语义令牌不够用，所以保留这一组。
 /// 成功 / 警告 / 失败 / 进行中等状态色一律走 `ActivityTheme`（即 `AppDesign` 令牌）。
@@ -563,9 +536,8 @@ private extension NSColor {
     }
 }
 
-/// 为图上可见请求分配 palette 槽位；同一请求跨刷新保持同色。
-/// 传入既包含在途、也包含驻留终态（active → terminal 过渡期间 ID 不变），
-/// 因此请求完成驻留时颜色不跳变；只有彻底离开图（驻留到期 / 被淘汰）后才释放槽位供新请求复用。
+/// 为时间线 / 列表里的进行中请求分配 palette 槽位；同一请求跨刷新保持同色。
+/// 请求结束后释放槽位，供新的进行中请求复用，避免历史请求占满调色板。
 struct ActivityColorAssigner {
     private(set) var slots: [UUID: Int] = [:]
 
@@ -587,7 +559,7 @@ struct ActivityColorAssigner {
 @MainActor
 final class ActivityViewModel: ObservableObject {
     @Published private(set) var rows: [ActivityRowModel] = []
-    /// 流向图与请求级统计用：每个请求一行（取最终尝试）；`rows` 则是逐次尝试展开后的表格行。
+    /// 时间线与请求级统计用：每个请求一行（取最终尝试）；`rows` 则是逐次尝试展开后的表格行。
     @Published private(set) var requestRows: [ActivityRowModel] = []
     @Published var query: String = "" {
         didSet { if query != oldValue { rebuildTableCache() } }
@@ -598,13 +570,13 @@ final class ActivityViewModel: ObservableObject {
     private(set) var timelineFreeze: TimeInterval?
     private(set) var timelineAnchor = ProcessInfo.processInfo.systemUptime
     private var hasTimelineSnapshot = false
-    @Published var visualization = ActivityVisualization.timeline
     @Published var chartExpanded = true
     @Published var timeWindow = ActivityWindow.twoMinutes
     @Published var filter = ActivityFilter.all {
         didSet { if filter != oldValue { rebuildTableCache() } }
     }
-    @Published private(set) var selection: ActivitySelection?
+    /// 当前高亮的请求 ID（时间线点击行设置）；只影响强调与列表行底色，不增删列表行。
+    @Published private(set) var highlightedRequestID: UUID?
     @Published private(set) var activeCount: Int = 0
     @Published private(set) var capacity: Int = 0
     @Published private(set) var evictedCount: Int = 0
@@ -684,7 +656,7 @@ final class ActivityViewModel: ObservableObject {
         // 重读同一帧不重置起点，避免断线时重复播放。保留相邻快照之间的时间差，
         // 消除前端轮询早晚几毫秒造成的左右抖动，不依赖核心与前端的绝对时钟同步。
         if !hasTimelineSnapshot || self.generatedAt != generatedAt {
-            // 没有新请求时，最近完成的时间条仍需左移，流向图也要按期移除驻留项。
+            // 没有新请求时，最近完成的时间条仍需左移，时间线才会按快照时刻推进。
             if !tableChanged, chartExpanded, let latest = self.requestRows.compactMap(\.endedAt).max(),
                self.generatedAt.timeIntervalSince(latest) < Double(timeWindow.rawValue) {
                 objectWillChange.send()
@@ -696,12 +668,11 @@ final class ActivityViewModel: ObservableObject {
             hasTimelineSnapshot = true
         }
         self.generatedAt = generatedAt
-        if case .request(let id) = selection, !self.requestRows.contains(where: { $0.id == id }) {
-            selection = nil
+        if let id = highlightedRequestID, !self.requestRows.contains(where: { $0.id == id }) {
+            highlightedRequestID = nil
         }
-        // 槽位覆盖 active + 驻留终态：请求完成驻留时 ID 不变，颜色不跳变。
         // 同一请求的多次尝试共用请求颜色，方便在列表里认出它们属于同一条链。
-        colorSlots = assigner.assign(ids: graphCandidateRows.map(\.groupID))
+        colorSlots = assigner.assign(ids: activeRows.map(\.id))
     }
 
     /// 列表排序：请求仍按开始时间最新在前；同一请求内按尝试倒序（最新一次在最上面）。
@@ -735,7 +706,7 @@ final class ActivityViewModel: ObservableObject {
         filterCounts[filter] ?? 0
     }
 
-    /// 流向图用：进行中请求按开始时间升序（旧 → 新），新请求追加在下方，位置稳定不抖动。
+    /// 进行中请求按开始时间升序（旧 → 新），供时间线与进行中概况使用。
     var activeRows: [ActivityRowModel] {
         requestRows.filter { $0.isActive }.sorted(by: Self.oldestFirst)
     }
@@ -745,50 +716,6 @@ final class ActivityViewModel: ObservableObject {
         if a.groupID != b.groupID { return a.groupID.uuidString < b.groupID.uuidString }
         if a.attemptIndex != b.attemptIndex { return a.attemptIndex < b.attemptIndex }
         return a.id.uuidString < b.id.uuidString
-    }
-
-    /// 图上候选：进行中请求 + 驻留中的终态（`endedAt` 距快照时刻不足 `residentDuration`）。
-    /// 统一按开始时间升序，因此请求 active → terminal 时位置不跳变（同一请求开始时间不变）。
-    /// 使用请求级行：一次请求在图上只占一个节点，自动切换不复制节点。
-    private var graphCandidateRows: [ActivityRowModel] {
-        let now = generatedAt
-        return requestRows
-            .filter { $0.isActive || $0.isResidentTerminal(asOf: now, within: ActivityLimits.residentDuration) }
-            .sorted(by: Self.oldestFirst)
-    }
-
-    /// 图上展示顺序：候选不超过上限时按开始时间升序（位置稳定）；
-    /// 超过上限时进行中请求优先展示（两段内部仍按开始时间升序），避免终态挤掉在途节点。
-    var graphRows: [ActivityRowModel] {
-        let candidates = filteredRequests.filter { $0.isActive || $0.isResidentTerminal(asOf: generatedAt, within: ActivityLimits.residentDuration) }.sorted(by: Self.oldestFirst)
-        guard candidates.count > ActivityLimits.graphRequests else { return candidates }
-        return candidates.filter { $0.isActive } + candidates.filter { !$0.isActive }
-    }
-
-    /// 图上前 `graphRequests` 个节点。
-    var graphShownRows: [ActivityRowModel] {
-        Array(graphRows.prefix(ActivityLimits.graphRequests))
-    }
-
-    /// 未在图中展示的候选（含在途与刚结束）。
-    var graphOverflowRows: [ActivityRowModel] {
-        Array(graphRows.dropFirst(ActivityLimits.graphRequests))
-    }
-
-    /// 图上未展示的数量。
-    var graphOverflowCount: Int { graphOverflowRows.count }
-
-    /// 图溢出提示：区分在途 / 刚结束，避免把驻留终态误报为仍在进行。
-    var graphOverflowText: String? {
-        let overflow = graphOverflowRows
-        guard !overflow.isEmpty else { return nil }
-        let active = overflow.filter { $0.isActive }.count
-        let resident = overflow.count - active
-        switch (active, resident) {
-        case (let a, 0): return "另有 \(a) 个请求正在进行，未在图中展示。"
-        case (0, let r): return "另有 \(r) 条刚结束的请求未在图中展示。"
-        default: return "另有 \(active + resident) 条请求未在图中展示（\(active) 个进行中，\(resident) 条刚结束）。"
-        }
     }
 
     var searchedRows: [ActivityRowModel] {
@@ -814,19 +741,11 @@ final class ActivityViewModel: ObservableObject {
 
     /// 当前高亮对象说明（仅提示，不改动列表内容）。
     var highlightLabel: String? {
-        switch selection {
-        case .none:
-            return nil
-        case .request(let id):
-            let short = requestRows.first(where: { $0.id == id })?.shortID
-                ?? rows.first(where: { $0.groupID == id })?.shortID
-                ?? ActivityRowModel.shortID(for: id)
-            return "· 已高亮 请求 #\(short)"
-        case .upstream(let key):
-            let row = rows.first(where: { $0.upstreamKey == key })
-            let text = row?.identityModelText ?? ""
-            return text.isEmpty ? "· 已高亮上游" : "· 已高亮 \(text)"
-        }
+        guard let id = highlightedRequestID else { return nil }
+        let short = requestRows.first(where: { $0.id == id })?.shortID
+            ?? rows.first(where: { $0.groupID == id })?.shortID
+            ?? ActivityRowModel.shortID(for: id)
+        return "· 已高亮 请求 #\(short)"
     }
 
     func color(for id: UUID) -> Color {
@@ -834,17 +753,11 @@ final class ActivityViewModel: ObservableObject {
         return ActivityPalette.color(forSlot: id.hashValue)
     }
 
-    func isUpstreamSelected(_ key: String) -> Bool { selection == .upstream(key) }
-
     func toggle(request id: UUID) {
-        selection = selection == .request(id) ? nil : .request(id)
+        highlightedRequestID = highlightedRequestID == id ? nil : id
     }
 
-    func toggle(upstream key: String) {
-        selection = selection == .upstream(key) ? nil : .upstream(key)
-    }
-
-    func clearSelection() { selection = nil }
+    func clearSelection() { highlightedRequestID = nil }
 
     func isExpanded(_ id: UUID) -> Bool { expandedIDs.contains(id) }
 
@@ -854,28 +767,14 @@ final class ActivityViewModel: ObservableObject {
 
     /// 某请求是否与当前选择相关（不被灰化）。逐次尝试行按所属请求匹配。
     func isRequestRelated(_ row: ActivityRowModel) -> Bool {
-        switch selection {
-        case .none: return true
-        case .request(let id): return row.groupID == id
-        case .upstream(let key): return row.upstreamKey == key
-        }
+        guard let id = highlightedRequestID else { return true }
+        return row.groupID == id
     }
 
-    /// 列表行是否应加高亮底色：无高亮对象时不加；上游高亮时其关联请求行同样高亮。
+    /// 列表行是否应加高亮底色：无高亮对象时不加；高亮某请求时，同请求的逐次尝试行同样高亮。
     func isRowHighlighted(_ row: ActivityRowModel) -> Bool {
-        guard selection != nil else { return false }
+        guard highlightedRequestID != nil else { return false }
         return isRequestRelated(row)
-    }
-
-    /// 某上游节点是否与当前选择相关。
-    func isUpstreamRelated(_ key: String) -> Bool {
-        switch selection {
-        case .none: return true
-        case .upstream(let selected): return selected == key
-        case .request(let id):
-            // 图上节点代表请求的最终上游，因此按请求级行比对。
-            return requestRows.first(where: { $0.id == id })?.upstreamKey == key
-        }
     }
 
     /// 复制当前可见列表为纯文本（不含正文 / 凭据）。

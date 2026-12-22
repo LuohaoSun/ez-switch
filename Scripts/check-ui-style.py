@@ -17,7 +17,7 @@ implementation:
 4. UI strings avoid retired names for metrics, routes and actions.
 
 It intentionally does not police literal corner radii, spacing values or every
-`shadow(` call: graph nodes, tiles and rows legitimately use their own shapes.
+`shadow(` call: tiles, lanes and rows legitimately use their own shapes.
 Style guidance lives in `Docs/ui-style.md`.
 """
 
@@ -41,7 +41,6 @@ PRIMARY_PAGES = (
     "UsageView.swift",
     "PerformanceView.swift",
     "ActivityRequestList.swift",
-    "ActivityRouteGraph.swift",
     "LogWindowView.swift",
     "ExtensionCard.swift",
     "ProviderPresetPicker.swift",

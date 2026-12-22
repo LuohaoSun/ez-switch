@@ -108,7 +108,7 @@ struct ActivityListHeader: View {
     }
 }
 
-/// 一行请求。点击展开详情（缓存 / TTFT / 回退链），点图节点只高亮本行。
+/// 一行请求。点击展开详情（缓存 / TTFT / 回退链），点时间线行只高亮本行。
 /// 展开状态由 `ActivityViewModel.expandedIDs` 持有，避免 `@State`（仅 CLT 环境不支持其宏）。
 struct ActivityRequestRow: View, Equatable {
     // 回调只捕获当前表持有的模型和行 ID，新快照生成的新闭包不应使历史行失效。
@@ -142,7 +142,7 @@ struct ActivityRequestRow: View, Equatable {
         }
     }
 
-    /// 图上高亮优先；其次悬停给一层极淡的底，最后是最终失败行的淡玫瑰底。都不改变行高。
+    /// 时间线高亮优先；其次悬停给一层极淡的底，最后是最终失败行的淡玫瑰底。都不改变行高。
     private var rowBackground: Color {
         if isHighlighted { return ActivityTheme.brand.opacity(0.07) }
         if hover.isHovered { return ActivityTheme.hover }
@@ -150,7 +150,7 @@ struct ActivityRequestRow: View, Equatable {
     }
 
     /// 左缘状态轨：高亮为钴蓝；异常（失败 / 回退 / 停顿 / 慢请求）取各自的语义色；
-    /// 正常进行中沿用该请求在流向图里的识别色；正常结束的行没有状态轨，成功不制造噪音。
+    /// 正常进行中沿用该请求在时间线里的识别色；正常结束的行没有状态轨，成功不制造噪音。
     private var stateRail: some View {
         Rectangle()
             .fill(railColor ?? Color.clear)
@@ -348,7 +348,7 @@ struct ActivityRequestRow: View, Equatable {
         return blocks
     }
 
-    /// 展开详情：收进一块下沉的冷灰面板，左缘引导线：异常取状态语义色，其余用该请求的识别色（与流向图连线同色）。
+    /// 展开详情：收进一块下沉的冷灰面板，左缘引导线：异常取状态语义色，其余用该请求的识别色（与时间线同色）。
     private var detail: some View {
         HStack(alignment: .top, spacing: 10) {
             Capsule()

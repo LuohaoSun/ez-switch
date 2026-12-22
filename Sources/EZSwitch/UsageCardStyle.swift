@@ -59,7 +59,7 @@ enum UsagePalette {
 
 extension View {
     /// 轻量卡片：统一表面色、细描边、统一内边距，右边缘留白。
-    /// `padding` 默认 16，活动页的流向图卡片可传更紧凑的 12。
+    /// `padding` 默认 16，活动页卡片可传更紧凑的 12。
     /// 生产实现只有 `CardSurfaceModifier` 一处；这里不裁剪内容，原生表格的绘制余量不受影响。
     func cardSurface(padding: CGFloat = AppDesign.Space.card) -> some View {
         modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.card,

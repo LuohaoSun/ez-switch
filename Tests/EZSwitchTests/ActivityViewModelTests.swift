@@ -4,7 +4,7 @@ import SwiftUI
 @testable import EZSwitch
 
 /// 活动页 UI 模型：状态文案 / 色调、token 不伪造、回退链与用量覆盖、
-/// palette 颜色稳定性、图 → 表高亮（不改动列表）、有界展示、搜索与排序。
+/// palette 颜色稳定性、时间线 ↔ 表高亮（不改动列表）、搜索与排序。
 ///
 /// 数据经 `ingest(rows:...)` 注入，不依赖后端 `ActivityStore`，因此可离线覆盖边界。
 @MainActor
@@ -169,10 +169,10 @@ struct ActivityViewModelTests {
         #expect(!row(phase: .fallenBack).isActive)
     }
 
-    // MARK: - 流向图请求节点：状态 + 耗时
+    // MARK: - 紧凑状态文案（时间线）
 
-    @Test("图上状态只陈述快照证据：回退加「回退后」前缀，不声称正在切换")
-    func graphStatusTextFollowsSnapshotEvidence() {
+    @Test("紧凑状态只陈述快照证据：切换后加前缀，不声称正在切换")
+    func compactStatusTextFollowsSnapshotEvidence() {
         #expect(row(phase: .inFlight).graphStatusText == "等待响应")
         #expect(row(phase: .receiving).graphStatusText == "接收响应")
         #expect(row(phase: .inFlight, didFallback: true).graphStatusText == "切换后等待")
@@ -181,17 +181,6 @@ struct ActivityViewModelTests {
         for phase in [ActivityPhase.inFlight, .receiving] {
             #expect(!row(phase: phase, didFallback: true).graphStatusText.contains("正在切换"))
         }
-    }
-
-    @Test("图节点第二行 = #短ID · 状态 · 耗时，耗时沿用 elapsedMS")
-    func graphNodeSubtitleUsesSnapshotDuration() {
-        #expect(row(shortID: "AB12", phase: .receiving, elapsedMS: 2_400)
-            .graphNodeSubtitle == "#AB12 · 接收响应 · 2.4 s")
-        #expect(row(shortID: "CD34", phase: .inFlight, didFallback: true, elapsedMS: 12_000)
-            .graphNodeSubtitle == "#CD34 · 切换后等待 · 12.0 s")
-        // 超过 1 分钟沿用现有 m:ss 格式。
-        #expect(row(shortID: "EF56", phase: .inFlight, elapsedMS: 65_000)
-            .graphNodeSubtitle == "#EF56 · 等待响应 · 1:05")
     }
 
     // MARK: - token 不伪造
@@ -300,7 +289,7 @@ struct ActivityViewModelTests {
         #expect(model.color(for: c) != colorB)
     }
 
-    // MARK: - 图 → 表高亮（只高亮，不过滤）
+    // MARK: - 时间线 ↔ 表高亮（只高亮，不过滤）
 
     @Test("选中请求只高亮，不改变列表数量，可取消")
     func requestSelectionHighlightsWithoutFilteringList() {
@@ -323,32 +312,6 @@ struct ActivityViewModelTests {
         #expect(!model.isRowHighlighted(first))
     }
 
-    @Test("选中上游高亮关联行，不改变列表数量，再次点选取消")
-    func upstreamSelectionHighlightsWithoutFilteringList() {
-        let model = ActivityViewModel()
-        let first = row(shortID: "AAAA", upstream: ("OpenAI", "gpt-5"))
-        let second = row(shortID: "BBBB", upstream: ("DeepSeek", "deepseek-chat"))
-        model.ingest(rows: [first, second], activeCount: 0)
-
-        model.toggle(upstream: second.upstreamKey!)
-        #expect(model.visibleRows.count == 2)
-        #expect(model.highlightLabel == "· 已高亮 DeepSeek · deepseek-chat")
-        #expect(model.isRowHighlighted(second))
-        #expect(!model.isRowHighlighted(first))
-
-        // 上游高亮时，该上游节点及其相关请求不被灰化。
-        #expect(model.isUpstreamRelated(second.upstreamKey!))
-        #expect(!model.isUpstreamRelated(first.upstreamKey!))
-        #expect(model.isRequestRelated(second))
-        #expect(!model.isRequestRelated(first))
-
-        // 再次点击同一节点取消高亮（不残留）。
-        model.toggle(upstream: second.upstreamKey!)
-        #expect(model.selection == nil)
-        #expect(model.highlightLabel == nil)
-        #expect(!model.isRowHighlighted(second))
-    }
-
     @Test("高亮期间搜索仍独立过滤列表")
     func searchFiltersIndependentlyOfHighlight() {
         let model = ActivityViewModel()
@@ -356,7 +319,7 @@ struct ActivityViewModelTests {
         let second = row(shortID: "CD34", upstream: ("DeepSeek", "deepseek-chat"))
         model.ingest(rows: [first, second], activeCount: 0)
 
-        model.toggle(upstream: second.upstreamKey!)
+        model.toggle(request: second.id)
         #expect(model.visibleRows.count == 2)
 
         model.query = "AB12"
@@ -566,27 +529,9 @@ struct ActivityViewModelTests {
         #expect(model(ttft: nil, requestTTFT: nil).tpsIncludingTTFTText == "—")
     }
 
-    // MARK: - 有界展示
-
-    @Test("进行中请求超出图上限时给出剩余数量，图高度有界")
-    func graphIsBounded() {
-        let model = ActivityViewModel()
-        let rows = (0..<10).map { index in
-            row(shortID: "R\(index)", startedAt: Date(timeIntervalSince1970: Double(index)),
-                phase: .receiving)
-        }
-        model.ingest(rows: rows, activeCount: 10)
-        #expect(model.graphOverflowCount == 10 - ActivityLimits.graphRequests)
-        #expect(model.activeRows.count == 10)
-
-        let capped = ActivityRouteGraph.height(forNodeCount: ActivityLimits.graphRequests)
-        #expect(ActivityRouteGraph.height(forNodeCount: 40) == capped)
-        #expect(ActivityRouteGraph.height(forNodeCount: 0) > 0)
-    }
-
     // MARK: - 排序 / 搜索 / 复制
 
-    @Test("列表最新在前，图按开始时间升序稳定")
+    @Test("列表最新在前，进行中按开始时间升序稳定")
     func ordering() {
         let model = ActivityViewModel()
         let older = row(shortID: "OLD", startedAt: Date(timeIntervalSince1970: 100), phase: .receiving)
@@ -646,184 +591,6 @@ struct ActivityViewModelTests {
         #expect(!model.isExpanded(entry.id))
     }
 
-    // MARK: - 终态驻留（完成节点保留 5s）
-
-    @Test("终态驻留按真实 endedAt 计时：不足 5s 保留，恰好 5s 起移出，列表不删历史")
-    func terminalResidencyUsesRealEndedAt() {
-        let model = ActivityViewModel()
-        let t0 = Date(timeIntervalSince1970: 10_000)
-        let done = row(shortID: "DONE", endedAt: t0, phase: .succeeded)
-
-        model.ingest(rows: [done], activeCount: 0, generatedAt: t0)
-        #expect(model.graphRows.map(\.id) == [done.id])
-
-        model.ingest(rows: [done], activeCount: 0, generatedAt: t0.addingTimeInterval(4.999))
-        #expect(model.graphRows.map(\.id) == [done.id])
-
-        // 边界：命中 5s 即移出图（`< residentDuration`）。
-        model.ingest(rows: [done], activeCount: 0, generatedAt: t0.addingTimeInterval(5))
-        #expect(model.graphRows.isEmpty)
-
-        model.ingest(rows: [done], activeCount: 0, generatedAt: t0.addingTimeInterval(5.001))
-        #expect(model.graphRows.isEmpty)
-
-        // 图外列表不改：历史行仍在。
-        #expect(model.rows.map(\.id) == [done.id])
-    }
-
-    @Test("反复刷新不延长驻留：同一 endedAt 随时间推进终会移出")
-    func residencyNotExtendedByRefresh() {
-        let model = ActivityViewModel()
-        let t0 = Date(timeIntervalSince1970: 20_000)
-        let done = row(shortID: "DONE", endedAt: t0, phase: .failed)
-
-        for offset in [0.5, 2.0, 4.0] {
-            model.ingest(rows: [done], activeCount: 0, generatedAt: t0.addingTimeInterval(offset))
-            #expect(model.graphRows.map(\.id) == [done.id])
-        }
-        model.ingest(rows: [done], activeCount: 0, generatedAt: t0.addingTimeInterval(5.5))
-        #expect(model.graphRows.isEmpty)
-    }
-
-    @Test("未终结（endedAt 为空）的终态不会被误判为驻留")
-    func terminalWithoutEndedAtIsNotResident() {
-        let model = ActivityViewModel()
-        let t0 = Date(timeIntervalSince1970: 25_000)
-        model.ingest(rows: [row(shortID: "DONE", endedAt: nil, phase: .succeeded)],
-                     activeCount: 0, generatedAt: t0)
-        #expect(model.graphRows.isEmpty)
-    }
-
-    @Test("请求 active → terminal 驻留期间颜色不变，新请求拿到不同颜色")
-    func colorStableAcrossResidency() {
-        let model = ActivityViewModel()
-        let t0 = Date(timeIntervalSince1970: 30_000)
-        let a = UUID()
-
-        model.ingest(rows: [row(id: a, shortID: "A", startedAt: t0, phase: .receiving)],
-                     activeCount: 1, generatedAt: t0)
-        let activeColor = model.color(for: a)
-
-        // 同一请求转为终态并驻留：ID 不变 → 颜色不跳变，仍在图上。
-        model.ingest(rows: [row(id: a, shortID: "A", startedAt: t0, endedAt: t0, phase: .succeeded)],
-                     activeCount: 0, generatedAt: t0.addingTimeInterval(1))
-        #expect(model.graphRows.map(\.id) == [a])
-        #expect(model.color(for: a) == activeColor)
-
-        // 新请求拿到不同颜色，驻留请求仍保持原色。
-        let b = UUID()
-        let rows = [row(id: a, shortID: "A", startedAt: t0, endedAt: t0, phase: .succeeded),
-                    row(id: b, shortID: "B", startedAt: t0.addingTimeInterval(1), phase: .receiving)]
-        model.ingest(rows: rows, activeCount: 1, generatedAt: t0.addingTimeInterval(1.5))
-        #expect(model.color(for: a) == activeColor)
-        #expect(model.color(for: b) != activeColor)
-
-        // 驻留到期后 a 移出图，但列表仍保留两条历史。
-        model.ingest(rows: rows, activeCount: 1, generatedAt: t0.addingTimeInterval(6))
-        #expect(model.graphRows.map(\.id) == [b])
-        #expect(model.rows.count == 2)
-    }
-
-    @Test("activeCount 只算在途：驻留终态出现在图上但不计入运行数")
-    func activeCountIgnoresResidents() {
-        let model = ActivityViewModel()
-        let t0 = Date(timeIntervalSince1970: 40_000)
-        let done = row(shortID: "DONE", endedAt: t0, phase: .succeeded)
-
-        model.ingest(rows: [done], activeCount: 0, generatedAt: t0)
-        #expect(model.graphRows.count == 1)
-        #expect(model.activeCount == 0)
-        #expect(model.activeRows.isEmpty)
-        #expect(model.statusSummary == "当前没有进行中的请求 · 最近 1 条")
-        // 图上只有驻留终态时没有溢出。
-        #expect(model.graphOverflowCount == 0)
-        #expect(model.graphOverflowText == nil)
-    }
-
-    @Test("上限内按开始时间升序位置稳定；超限时在途优先，溢出文案区分在途/刚结束")
-    func graphCapPrefersActiveAndDistinguishesOverflow() {
-        let model = ActivityViewModel()
-        let base = Date(timeIntervalSince1970: 50_000)
-
-        func active(_ i: Int) -> ActivityRowModel {
-            row(shortID: "A\(i)", startedAt: base.addingTimeInterval(Double(i)), phase: .receiving)
-        }
-        func resident(_ i: Int) -> ActivityRowModel {
-            row(shortID: "D\(i)", startedAt: base.addingTimeInterval(Double(i) + 10),
-                endedAt: base, phase: .succeeded)
-        }
-
-        // 恰好 6 个候选：全部展示，按开始时间升序（active→terminal 不改位置）。
-        var rows = (0..<3).map(active) + (0..<3).map(resident)
-        model.ingest(rows: rows, activeCount: 3, generatedAt: base.addingTimeInterval(1))
-        #expect(model.graphRows.map(\.shortID) == ["A0", "A1", "A2", "D0", "D1", "D2"])
-        #expect(model.graphOverflowCount == 0)
-
-        // 扩到 5 在途 + 5 刚结束：前 6 个展示节点全是优先的在途，溢出全为驻留终态。
-        rows = (0..<5).map(active) + (0..<5).map(resident)
-        model.ingest(rows: rows, activeCount: 5, generatedAt: base.addingTimeInterval(1))
-        #expect(model.graphRows.count == 10)
-        #expect(model.graphShownRows.count == ActivityLimits.graphRequests)
-        #expect(model.graphShownRows.filter { $0.isActive }.count == 5)
-        #expect(model.graphOverflowCount == 4)
-        #expect(model.graphOverflowText == "另有 4 条刚结束的请求未在图中展示。")
-    }
-
-    @Test("溢出只含在途 / 混合时文案分别措辞")
-    func overflowTextDistinguishesActiveAndResident() {
-        let model = ActivityViewModel()
-        let base = Date(timeIntervalSince1970: 60_000)
-
-        // 8 在途：溢出 2 条全在途。
-        let actives = (0..<8).map {
-            row(shortID: "R\($0)", startedAt: base.addingTimeInterval(Double($0)), phase: .receiving)
-        }
-        model.ingest(rows: actives, activeCount: 8, generatedAt: base)
-        #expect(model.graphOverflowText == "另有 2 个请求正在进行，未在图中展示。")
-
-        // 7 在途 + 2 刚结束：展示 6 在途，溢出 1 在途 + 2 刚结束 → 混合措辞。
-        let mixed = (0..<7).map {
-            row(shortID: "R\($0)", startedAt: base.addingTimeInterval(Double($0)), phase: .receiving)
-        } + (0..<2).map {
-            row(shortID: "D\($0)", startedAt: base.addingTimeInterval(Double($0) + 20),
-                endedAt: base, phase: .failed)
-        }
-        model.ingest(rows: mixed, activeCount: 7, generatedAt: base)
-        #expect(model.graphOverflowText == "另有 3 条请求未在图中展示（1 个进行中，2 条刚结束）。")
-    }
-
-    @Test("暂停期间驻留节点冻结，不因时间推进消失")
-    func residencyFrozenWhilePaused() {
-        let model = ActivityViewModel()
-        let t0 = Date(timeIntervalSince1970: 70_000)
-        let done = row(shortID: "DONE", endedAt: t0, phase: .cancelled)
-
-        model.ingest(rows: [done], activeCount: 0, generatedAt: t0)
-        model.paused = true
-        model.refresh() // 暂停：no-op，快照时刻冻结
-        #expect(model.graphRows.map(\.id) == [done.id])
-        #expect(model.statusSummary == "显示已暂停")
-    }
-
-    @Test("apply 以快照 generatedAt 计时：新快照到期即移出，列表仍保留历史")
-    func applyUsesSnapshotGeneratedAt() {
-        let model = ActivityViewModel()
-        let t0 = Date(timeIntervalSince1970: 80_000)
-        let id = UUID()
-        let entry = request(id: id, status: .succeeded,
-                            startedAt: t0.addingTimeInterval(-2), endedAt: t0)
-
-        model.apply(ActivitySnapshot(generatedAt: t0, activeCount: 0, capacity: 300,
-                                     evictedCount: 0, requests: [entry]))
-        #expect(model.graphRows.map(\.id) == [id])
-        #expect(model.activeCount == 0)
-
-        model.apply(ActivitySnapshot(generatedAt: t0.addingTimeInterval(5.5), activeCount: 0,
-                                     capacity: 300, evictedCount: 0, requests: [entry]))
-        #expect(model.graphRows.isEmpty)
-        #expect(model.rows.map(\.id) == [id])
-    }
-
     // MARK: - 回退逐条展开
 
     @Test("每次回退生成新条目：旧尝试标记已回退，新尝试独立成行")
@@ -866,9 +633,8 @@ struct ActivityViewModelTests {
         #expect(older.detailFooterText.contains("请求总耗时 2.0 s"))
         #expect(model.copyText().contains("1/2"))
 
-        // 图仍是一请求一个节点；选中请求会同时高亮它的所有尝试行。
+        // 请求级行仍是一请求一条；选中请求会同时高亮它的所有尝试行。
         #expect(model.requestRows.count == 1)
-        #expect(model.graphRows.map(\.id) == [id])
         model.toggle(request: id)
         #expect(model.isRowHighlighted(newest))
         #expect(model.isRowHighlighted(older))
@@ -1017,6 +783,5 @@ struct ActivityViewModelTests {
         #expect(model.rows[0].statusText == "! 失败")
         #expect(model.rows[0].detailLines.contains(where: { $0.contains("没有可用候选") }))
         #expect(model.requestRows.count == 1)
-        #expect(model.graphRows.map(\.id) == [id])
     }
 }

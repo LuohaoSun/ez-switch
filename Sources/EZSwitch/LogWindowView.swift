@@ -1,9 +1,10 @@
 import SwiftUI
 import AppKit
 
-/// 活动页局部字型档位：列表、流向图和底部状态共用一套字号，避免各处散落字面量。
-/// 图节点的两行文字固定 12/10pt，与 `ActivityRouteGraphGeometry.nodeHeight` 的几何约定一致。
+/// 活动页局部字型档位：时间线、列表和底部状态共用一套字号，避免各处散落字面量。
 enum ActivityTypeScale {
+    /// 活动卡片标题（14pt semibold）。
+    static let sectionTitle = Font.system(size: 14, weight: .semibold)
     /// 卡片内小节标题与状态行（12pt）。
     static let label = Font.system(size: 12)
     static let labelMedium = Font.system(size: 12, weight: .medium)
@@ -17,10 +18,6 @@ enum ActivityTypeScale {
     static let compactNumber = Font.system(.caption2, design: .rounded)
     /// 协议徽标（10pt）。
     static let badge = Font.system(size: 10)
-    /// 流向图节点：固定两行高度，不改字号以免挤压固定 38pt 节点。
-    static let nodeTitle = Font.system(size: 12)
-    static let nodeTitleMedium = Font.system(size: 12, weight: .medium)
-    static let nodeSubtitle = Font.system(size: 10)
     /// 展开箭头等微型符号。
     static let microSymbol = Font.system(size: 9, weight: .semibold)
 }
@@ -38,9 +35,9 @@ enum ActivityTypeScale {
 enum ActivityTheme {
     /// 页面画布，卡片（`AppDesign.surface`）比它亮一档。
     static let canvas = AppDesign.canvas
-    /// 卡片内嵌块：流向图底、表头、时间线轨道、详情面板。单层底色，不再加描边。
+    /// 卡片内嵌块：表头、时间线轨道、详情面板。单层底色，不再加描边。
     static let well = AppDesign.inset
-    /// 细分隔线与节点描边：与卡片描边同一令牌。
+    /// 细分隔线：与卡片描边同一令牌。
     static let hairline = AppDesign.cardBorder
     /// 悬停底色：与明细表行悬停（`HoverableTableRow`）同一令牌与透明度。
     static let hover = AppDesign.hover.opacity(0.55)
@@ -52,7 +49,7 @@ enum ActivityTheme {
     static let danger = AppDesign.danger
     static let neutral = Color.secondary
 
-    /// 行 / 节点状态色：与 `ActivityTone` 一一对应。
+    /// 行状态色：与 `ActivityTone` 一一对应。
     static func color(for tone: ActivityTone) -> Color {
         switch tone {
         case .neutral: return neutral
@@ -67,8 +64,8 @@ enum ActivityTheme {
 
 /// 请求状态的强调档位：异常强调、成功降噪。
 ///
-/// 表格、时间线、流向图共用这一套判定，所以「哪些请求值得看一眼」在三处一致：
-/// - `quiet`：已正常结束（成功 / 取消）。纯次要色文字，没有胶囊、状态轨和状态点。
+/// 表格与时间线共用这一套判定，所以「哪些请求值得看一眼」在两处一致：
+/// - `quiet`：已正常结束（成功 / 取消）。纯次要色文字，没有胶囊和状态轨。
 /// - `live`：进行中的正常阶段（等待响应 / 接收 / 生成）。语义色文字，不加胶囊。
 /// - `alert`：失败、自动切换、输出停顿，或进行中却已等待过久（慢请求）。语义色胶囊 + 状态轨。
 enum ActivityEmphasis {
@@ -172,8 +169,8 @@ private struct ActivityFilterChip: View {
     }
 }
 
-/// 活动页：顶部实时流向图（请求 → EZSwitch → 上游），下方简洁请求表。
-/// 工具栏保留暂停 / 复制，搜索走 `.searchable`；点图节点只高亮，不改动列表内容。
+/// 活动页：顶部请求时间线，下方简洁请求表。
+/// 工具栏保留暂停 / 复制，搜索走 `.searchable`；点时间线行只高亮，不改动列表内容。
 struct LogWindowView: View {
     /// 最小宽度下为系统常驻滚动条留出空间，宽窗口继续使用原有页边距。
     private static let compactPadding: CGFloat = 12
@@ -197,8 +194,8 @@ struct LogWindowView: View {
             let hPad = geo.size.width < Self.minimumWidth + 2 * (AppDesign.Space.page - Self.compactPadding)
                 ? Self.compactPadding : AppDesign.Space.page
             VStack(spacing: 0) {
-                // 实时流向图固定在顶部：请求表单独滚动，图不会跟着滚出视野。
-                graphSection(height: geo.size.height)
+                // 请求时间线固定在顶部：请求表单独滚动，时间线不会跟着滚出视野。
+                timelineSection(height: geo.size.height)
                     .padding(.horizontal, hPad)
                     .padding(.top, AppDesign.Space.page)
                     .padding(.bottom, UsageCardMetrics.sectionSpacing)
@@ -236,58 +233,24 @@ struct LogWindowView: View {
         .background(ActivityWindowVisibility(model: model, pageActive: pageActive).frame(width: 0, height: 0))
     }
 
-    /// 限制流向图占用的高度，较矮的窗口仍能查看请求表。
-    private func graphSection(height: CGFloat) -> some View {
+    /// 限制时间线卡片占用的高度，较矮的窗口仍能查看请求表。
+    private func timelineSection(height: CGFloat) -> some View {
         let available = max(90, height - 275)
         return VStack(alignment: .leading, spacing: 0) {
             statusLine
                 .padding(.horizontal, ActivityColumns.cardInset)
-            if model.chartExpanded && model.visualization == .timeline {
+            if model.chartExpanded {
                 ActivityTimeline(model: model, height: max(52, min(available - 66, height * 0.305)))
                     .padding(.top, 12)
-            } else if model.chartExpanded {
-                let graphHeight = ActivityRouteGraph.height(forNodeCount: model.graphRows.count)
-                Spacer().frame(height: 8)
-                if graphHeight > available {
-                    ScrollView { routeGraph }.frame(height: available)
-                } else {
-                    routeGraph
-                }
-                if let overflow = model.graphOverflowText {
-                    Text(overflow)
-                        .font(ActivityTypeScale.cell)
-                        .foregroundStyle(.secondary)
-                        .padding(.horizontal, ActivityColumns.cardInset)
-                        .padding(.top, 6)
-                }
             }
         }
         .padding(.vertical, ActivityColumns.cardInset)
         .modifier(CardSurfaceModifier(clipsContent: true))
     }
 
-    /// 流向图放在一块嵌入底上：节点是浅色 / 石墨卡片，连线在底色上更清楚。底色不改变图的几何高度。
-    private var routeGraph: some View {
-        ActivityRouteGraph(
-            rows: model.graphRows,
-            activeCount: model.filteredRequests.filter(\.isActive).count,
-            selection: model.selection,
-            colorFor: { model.color(for: $0) },
-            isRequestRelated: { model.isRequestRelated($0) },
-            isUpstreamRelated: { model.isUpstreamRelated($0) },
-            onToggleRequest: { model.toggle(request: $0) },
-            onToggleUpstream: { model.toggle(upstream: $0) },
-            onClear: { model.clearSelection() }
-        )
-        .background(ActivityTheme.well,
-                    in: RoundedRectangle(cornerRadius: AppDesign.Radius.inset, style: .continuous))
-        .padding(.horizontal, ActivityColumns.cardInset)
-    }
-
-    /// 图表状态行：视图切换 + 进行中概况在左，时间范围与折叠在右，放得下就同一行；
-    /// 窄了回落成两行：控件一行，概况一行。
-    /// 概况里只有「进行中 / 已暂停」是胶囊；等待首字与生成中是正常阶段，只用一行次要色文字，
-    /// 只有出现输出停顿才显示紫色胶囊。
+    /// 时间线标题与状态行：标题 + 进行中概况在左，时间范围与折叠在右，放得下就同一行；
+    /// 窄了回落成两行：标题与控件一行，概况一行。
+    /// 概况里只有「进行中 / 已暂停」是胶囊；生成中、等待首字与输出停顿只用一行次要色文字。
     private var statusLine: some View {
         let active = model.activeRows
         let stalled = active.filter(\.isStalled).count
@@ -295,14 +258,14 @@ struct LogWindowView: View {
         let waiting = active.count - stalled - generating
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 8) {
-                visualizationPicker
+                timelineTitle
                 statusSummary(activeCount: active.count, waiting: waiting, generating: generating, stalled: stalled)
                 Spacer(minLength: 0)
                 timeControls
             }
             VStack(alignment: .leading, spacing: 6) {
                 HStack(spacing: 8) {
-                    visualizationPicker
+                    timelineTitle
                     Spacer(minLength: 0)
                     timeControls
                 }
@@ -312,30 +275,25 @@ struct LogWindowView: View {
         .font(ActivityTypeScale.pill).monospacedDigit().lineLimit(1)
     }
 
-    private var visualizationPicker: some View {
-        Picker("图表", selection: $model.visualization) {
-            ForEach(ActivityVisualization.allCases, id: \.self) { Text($0.rawValue).tag($0) }
-        }.labelsHidden().pickerStyle(.segmented).controlSize(.small).fixedSize()
+    private var timelineTitle: some View {
+        Text("请求时间线").font(ActivityTypeScale.sectionTitle).fixedSize()
     }
 
     private func statusSummary(activeCount: Int, waiting: Int, generating: Int, stalled: Int) -> some View {
         HStack(spacing: 8) {
             ActivityStatusChip(text: model.paused ? "已暂停" : "进行中 \(activeCount)",
                                symbol: statusSymbol, color: statusColor)
-            if activeCount > 0 {
-                Text("等待首字 \(waiting) · 生成中 \(generating)")
-                    .font(ActivityTypeScale.cell)
-                    .foregroundStyle(.secondary)
-                if stalled > 0 { ActivityStatusChip(text: "停顿 \(stalled)", color: ActivityTheme.stalled) }
-            }
+            Text("生成中 \(generating) · 等待首字 \(waiting) · 输出停顿 \(stalled)")
+                .font(ActivityTypeScale.cell)
+                .foregroundStyle(.secondary)
         }
         .fixedSize()
     }
 
-    /// 时间范围（仅时间线）与图表折叠按钮。
+    /// 时间范围与时间线折叠按钮。
     private var timeControls: some View {
         HStack(spacing: 8) {
-            if model.visualization == .timeline && model.chartExpanded {
+            if model.chartExpanded {
                 Picker("时间范围", selection: $model.timeWindow) {
                     ForEach(ActivityWindow.allCases, id: \.self) { Text("近 \($0.title)").tag($0) }
                 }.labelsHidden().controlSize(.small).fixedSize()
@@ -351,8 +309,8 @@ struct LogWindowView: View {
                     .contentShape(Rectangle())
             }
             .buttonStyle(.plain)
-            .help(model.chartExpanded ? "收起图表" : "展开图表")
-            .accessibilityLabel(model.chartExpanded ? "收起图表" : "展开图表")
+            .help(model.chartExpanded ? "收起时间线" : "展开时间线")
+            .accessibilityLabel(model.chartExpanded ? "收起时间线" : "展开时间线")
         }
         .fixedSize()
     }
@@ -383,7 +341,7 @@ struct LogWindowView: View {
                     .padding(.leading, 4)
             }
             Spacer(minLength: 0)
-            if model.selection != nil {
+            if model.highlightedRequestID != nil {
                 Button("取消高亮") { model.clearSelection() }
                     .buttonStyle(.plain)
                     .font(ActivityTypeScale.label)
@@ -428,14 +386,14 @@ struct LogWindowView: View {
                 }
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .onChange(of: model.selection) { choice in
-                if case .request(let id) = choice, let match = model.visibleRows.first(where: { $0.groupID == id }) {
+            .onChange(of: model.highlightedRequestID) { id in
+                if let id, let match = model.visibleRows.first(where: { $0.groupID == id }) {
                     proxy.scrollTo(match.id, anchor: .center)
                 }
             }
             }
         }
-        // 与流向图、统计页共用同一卡片表面；表头与行需要收进圆角，所以这里开启内容裁剪。
+        // 与统计页共用同一卡片表面；表头与行需要收进圆角，所以这里开启内容裁剪。
         .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.card, clipsContent: true))
     }
 

@@ -5,10 +5,6 @@ extension ActivityLimits {
     static let slowMS = 5_000
 }
 
-enum ActivityVisualization: String, CaseIterable {
-    case timeline = "时间线", routes = "流向图"
-}
-
 enum ActivityWindow: Int, CaseIterable {
     case minute = 60, twoMinutes = 120, five = 300, fifteen = 900
     var title: String { self == .minute ? "60 秒" : "\(rawValue / 60) 分钟" }
@@ -137,7 +133,8 @@ struct ActivityLane: Identifiable {
     var help: String {
         let row = request
         var lines = ["#\(row.shortID) · \(row.routeName) · \(provider) · \(model)",
-                     "\(row.progressHelp ?? row.statusText) · 总耗时 \(row.durationText)"]
+                     "\(row.progressHelp ?? row.statusText) · 总耗时 \(row.durationText)",
+                     "TTFT \(row.ttftText) · TPS \(row.tpsExcludingTTFTText)"]
         if row.attempts.count > 1 {
             for attempt in row.attempts {
                 let duration = attempt.durationMS.map { ActivityFormat.elapsed(ms: $0) } ?? "—"
@@ -145,8 +142,6 @@ struct ActivityLane: Identifiable {
                 let code = attempt.statusCode.map { "（\($0)）" } ?? ""
                 lines.append("\(attempt.attempt). \(Self.label(attempt.provider)) · \(Self.label(attempt.model)) · \(status)\(code) · \(duration)")
             }
-        } else {
-            lines.append("点击高亮对应请求")
         }
         return lines.joined(separator: "\n")
     }
@@ -156,7 +151,8 @@ extension ActivityViewModel {
     var lanes: [ActivityLane] {
         let attempts = Dictionary(grouping: rows, by: \.groupID)
         let requests = filteredRequests
-        let ordered = requests.filter(\.isActive) + requests.filter { !$0.isActive }
+        let finished = requests.filter { !$0.isActive }.sorted { ($0.endedAt ?? $0.startedAt) > ($1.endedAt ?? $1.startedAt) }
+        let ordered = requests.filter(\.isActive) + finished
         return ordered.compactMap { request in
             if let end = request.endedAt, generatedAt.timeIntervalSince(end) >= Double(timeWindow.rawValue) { return nil }
             let bands = (attempts[request.id] ?? [request]).reversed().flatMap {
@@ -201,6 +197,7 @@ private struct ActivityTimelineLaneRow: View {
     let anchor: TimeInterval
     let frozenAt: TimeInterval?
     let animate: Bool
+    let compact: Bool
     let onToggle: () -> Void
 
     @StateObject private var hover = HoverState()
@@ -209,22 +206,29 @@ private struct ActivityTimelineLaneRow: View {
     var body: some View {
         let row = lane.request
         Button(action: onToggle) {
-            HStack(spacing: 12) {
-                TimelineLabels(lane: lane)
+            HStack(spacing: compact ? 8 : 12) {
+                if compact {
+                    Text(row.routeName).font(.caption.weight(.medium)).truncationMode(.middle)
+                        .frame(width: ActivityTimeline.routeWidth, alignment: .leading)
+                } else { TimelineLabels(lane: lane) }
                 track(row)
-                HStack(spacing: 4) {
-                    // 异常与进行中保留语义色，正常结束降为次要色，成功不抢眼。
-                    Text(row.graphStatusText).foregroundStyle(row.statusForeground)
-                    Text(row.isStalled ? ActivityFormat.elapsed(ms: row.outputSilenceMS ?? 0) : row.durationText)
-                        .monospacedDigit().foregroundStyle(.secondary).frame(width: 50, alignment: .trailing)
-                }.frame(width: statusWidth, alignment: .trailing)
+                if compact {
+                    Text(row.durationText).monospacedDigit().foregroundStyle(row.isStalled ? ActivityTheme.stalled : Color.secondary)
+                        .frame(width: statusWidth, alignment: .trailing)
+                } else {
+                    HStack(spacing: 4) {
+                        Text(row.graphStatusText).foregroundStyle(row.statusForeground)
+                        Text(row.isStalled ? ActivityFormat.elapsed(ms: row.outputSilenceMS ?? 0) : row.durationText)
+                            .monospacedDigit().foregroundStyle(.secondary).frame(width: 50, alignment: .trailing)
+                    }.frame(width: statusWidth, alignment: .trailing)
+                }
             }
             .lineLimit(1).font(ActivityTypeScale.cell)
-            .padding(.horizontal, ActivityTimeline.sideInset)
+            .padding(.horizontal, compact ? 0 : ActivityTimeline.sideInset)
             .background(background, in: RoundedRectangle(cornerRadius: 5, style: .continuous))
             // 左缘状态轨与请求表同一规则：高亮 `brand`、异常取状态语义色、进行中取该请求的识别色。
             .overlay(alignment: .leading) {
-                if let rail = railColor(row) {
+                if !compact, let rail = railColor(row) {
                     Capsule().fill(rail).frame(width: 2, height: lineHeight - 10)
                 }
             }
@@ -236,7 +240,7 @@ private struct ActivityTimelineLaneRow: View {
         .onHover { hovering in
             withAnimation(reduceMotion ? nil : .easeOut(duration: 0.12)) { hover.isHovered = hovering }
         }
-        .help(lane.help)
+        .help(lane.help + (compact ? "\n点击打开活动页" : "\n点击高亮对应请求"))
     }
 
     private var background: Color {
@@ -268,18 +272,25 @@ struct ActivityTimeline: View {
     @Environment(\.settingsPageActive) private var pageActive
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let height: CGFloat
-    private let statusWidth: CGFloat = 119
-    private let lineHeight: CGFloat = 26
+    var openActivity: (() -> Void)? = nil
+    private var compact: Bool { openActivity != nil }
+    fileprivate static let routeWidth: CGFloat = 71
+    private var statusWidth: CGFloat { compact ? 54 : 119 }
+    static let lineHeight: CGFloat = 26
+    private var lineHeight: CGFloat { Self.lineHeight }
     /// 状态轨贴卡片左边，内容和请求表使用同一组左右边距。
     fileprivate static let sideInset = ActivityColumns.cardInset
 
     var body: some View {
         let lanes = model.lanes
-        let animate = pageActive && !reduceMotion && !model.paused
+        let animate = (compact || pageActive) && !reduceMotion && !model.paused
         VStack(spacing: 4) {
             if lanes.isEmpty {
                 axis
-                AppInlineEmptyState(title: "这段时间内没有匹配的请求", symbol: "clock")
+                if compact {
+                    Label("近 60 秒暂无请求", systemImage: "clock").font(.caption)
+                        .foregroundStyle(.secondary).frame(height: height)
+                } else { AppInlineEmptyState(title: "这段时间内没有匹配的请求", symbol: "clock") }
             } else {
                 ScrollView {
                     LazyVStack(spacing: 0, pinnedViews: [.sectionHeaders]) {
@@ -293,47 +304,55 @@ struct ActivityTimeline: View {
                                     statusWidth: statusWidth, lineHeight: lineHeight,
                                     window: model.timeWindow, anchor: model.timelineAnchor,
                                     frozenAt: model.timelineFreeze, animate: animate,
-                                    onToggle: { model.toggle(request: lane.request.id) })
+                                    compact: compact, onToggle: {
+                                        if let openActivity { openActivity() } else { model.toggle(request: lane.request.id) }
+                                    })
                                 .transition(animate ? .opacity : .identity)
                             }
                         } header: {
                             axis.padding(.bottom, 4).background(AppDesign.surface)
                         }
                     }
-                }.frame(height: axisHeight + 4 + min(floor(height / lineHeight), CGFloat(lanes.count)) * lineHeight)
+                }.frame(height: axisHeight + 4 + (compact ? height : min(floor(height / lineHeight), CGFloat(lanes.count)) * lineHeight))
             }
-            HStack(spacing: 12) {
+            HStack(spacing: compact ? 6 : 12) {
                 ForEach(ActivityBand.Kind.allCases, id: \.self) { kind in
                     HStack(spacing: 4) {
                         Capsule().fill(kind.color).frame(width: 10, height: 5)
-                        Text(kind.rawValue)
+                        Text(compact && kind == .network ? "准备" : compact && kind == .waiting ? "等待" : kind.rawValue)
                     }.help(kind == .neutral ? "已取消或没有 TTFT 数据的请求" : kind.rawValue)
+                    if compact && kind != .neutral { Spacer(minLength: 0) }
                 }
-                Spacer()
-                Text("\(lanes.count) 个请求").monospacedDigit()
+                if !compact {
+                    Spacer()
+                    Text("\(lanes.count) 个请求").monospacedDigit()
+                }
             }
-            .font(ActivityTypeScale.cell).foregroundStyle(.secondary)
-            .padding(.top, 4).padding(.horizontal, Self.sideInset)
+            .font(compact ? .caption : ActivityTypeScale.cell).foregroundStyle(.secondary)
+            .padding(.top, 4).padding(.horizontal, compact ? 0 : Self.sideInset)
         }
     }
 
     // 常驻滚动条会占用可见宽度，刻度和时间条必须共用滚动区。
     private let axisHeight: CGFloat = 17
     private var axis: some View {
-        HStack(spacing: 12) {
-            TimelineLabels()
-                .help("显示当前或最终供应商。自动切换后，悬停请求行可查看每次尝试的供应商和耗时。")
+        HStack(spacing: compact ? 8 : 12) {
+            if compact { Text("路由 ID").frame(width: Self.routeWidth, alignment: .leading) }
+            else {
+                TimelineLabels()
+                    .help("显示当前或最终供应商。自动切换后，悬停请求行可查看每次尝试的供应商和耗时。")
+            }
             GeometryReader { proxy in
-                ForEach(0...4, id: \.self) { i in
+                ForEach(compact ? [0, 2, 4] : [0, 1, 2, 3, 4], id: \.self) { i in
                     Text(i == 0 && model.paused ? ActivityFormat.time(model.generatedAt) : model.timeWindow.tick(i))
                         .foregroundStyle(i == 0 ? ActivityTheme.brand : Color.secondary)
                         .monospacedDigit().frame(width: 60, alignment: i == 0 ? .trailing : i == 4 ? .leading : .center)
                         .position(x: proxy.size.width * CGFloat(4 - i) / 4 + (i == 0 ? -30 : i == 4 ? 30 : 0), y: 8)
                 }
             }
-            Text("状态  /  耗时").frame(width: statusWidth, alignment: .trailing)
+            Text(compact ? "耗时" : "状态  /  耗时").frame(width: statusWidth, alignment: .trailing)
         }
         .font(ActivityTypeScale.cell).foregroundStyle(.secondary).frame(height: axisHeight)
-        .padding(.horizontal, Self.sideInset)
+        .padding(.horizontal, compact ? 0 : Self.sideInset)
     }
 }

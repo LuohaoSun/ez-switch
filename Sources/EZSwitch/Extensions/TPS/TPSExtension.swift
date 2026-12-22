@@ -131,7 +131,6 @@ final class TPSMirror: ObservableObject {
     /// 任一读数变化后发出，用于刷新菜单栏标签。
     let changes = PassthroughSubject<Void, Never>()
 
-    @Published private(set) var trend = TPSConcurrencyTrend()
     private var observer: AnyCancellable?
 
     init(source: CoreLiveMirror = .shared) {
@@ -145,12 +144,6 @@ final class TPSMirror: ObservableObject {
 
     private func receive(_ frame: CoreLiveSnapshot?) {
         apply(frame?.throughput, fallback: TPSFallback.estimate(from: frame))
-        guard let frame, frame.throughput != nil else {
-            trend = TPSConcurrencyTrend()
-            return
-        }
-        trend.record(second: Int(frame.generatedAt.timeIntervalSince1970.rounded()),
-                     coreID: frame.coreID, concurrent: concurrent, estimate: estimate)
     }
 
     /// 默认参数保持既有调用兼容。只有 live 存在却没有新字段（旧核心）时才使用回退；
@@ -247,6 +240,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
     private var item: NSStatusItem?
     private var mirror: TPSMirror?
     private var usage: MenuUsageSummary?
+    private var activity: TPSActivitySession?
     private let popover = NSPopover()
     private var closedAt: TimeInterval = 0
 
@@ -264,6 +258,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         guard shown != (item != nil) else { return }
         guard shown else {
             mirrorChanges = nil
+            stopActivity()
             popover.close()
             popover.contentViewController = nil
             if let item { NSStatusBar.system.removeStatusItem(item) }
@@ -402,12 +397,19 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         if let event = NSApp.currentEvent, event.type == .leftMouseDown, event.timestamp <= closedAt { return }
         guard let mirror, let usage else { return }
         usage.invalidate()
-        let root = TPSPopover(mirror: mirror, usage: usage) { [weak self] section in
+        let session = TPSActivitySession()
+        activity = session
+        let root = TPSPopover(mirror: mirror, usage: usage, activity: session.model) { [weak self] section in
             self?.popover.performClose(nil)
             AppWindowCoordinator.shared.showSettings(store: .shared, section: section)
         }
         popover.contentViewController = NSHostingController(rootView: root)
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        guard popover.isShown else {
+            stopActivity()
+            popover.contentViewController = nil
+            return
+        }
         if let window = popover.contentViewController?.view.window {
             window.makeKey()
             Self.prepareInitialFocus(in: window, event: NSApp.currentEvent?.type)
@@ -421,7 +423,13 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         }
     }
 
+    private func stopActivity() {
+        activity?.stop()
+        activity = nil
+    }
+
     func popoverDidClose(_ notification: Notification) {
+        stopActivity()
         closedAt = ProcessInfo.processInfo.systemUptime
         popover.contentViewController = nil
     }
@@ -432,7 +440,7 @@ private struct TPSPane: View {
 
     var body: some View {
         ExtensionCard(title: "Token 监控", systemImage: "chart.xyaxis.line",
-                      summary: "菜单栏显示并发请求数与预估 TPS，点击查看最近 60 秒的并发变化。",
+                      summary: "菜单栏显示并发请求数与预估 TPS，点击查看最近 60 秒的请求时间线。",
                       isEnabled: Binding(get: { preference.isShown }, set: { preference.setShown($0) })) {
             HStack(spacing: 16) {
                 Image(nsImage: TPSExtension.indicator(concurrency: "2/3", output: "128"))
@@ -491,6 +499,7 @@ private struct TPSIcon: View {
 struct TPSPopover: View {
     @ObservedObject var mirror: TPSMirror
     @ObservedObject var usage: MenuUsageSummary
+    let activity: ActivityViewModel
     let openSection: (SettingsSection) -> Void
 
     static let destinations: [SettingsSection] = [.activity, .usage, .performance]
@@ -506,8 +515,14 @@ struct TPSPopover: View {
             }
             .padding(.horizontal, 2)
             VStack(spacing: 12) {
-                ActivityThroughputChart(trend: mirror.trend, estimate: mirror.estimate,
-                                        concurrency: mirror.isConnected ? mirror.concurrent : nil)
+                TPSLiveMetrics(estimate: mirror.estimate, concurrency: mirror.isConnected ? mirror.concurrent : nil)
+                Divider()
+                HStack {
+                    Text("实时活动").font(.callout.weight(.semibold))
+                    Spacer()
+                    Text("近 60 秒").font(.caption).foregroundStyle(.secondary)
+                }
+                ActivityTimeline(model: activity, height: 6 * ActivityTimeline.lineHeight, openActivity: { openSection(.activity) })
                 Divider()
                 HStack(spacing: 5) {
                     Text("今日用量").foregroundStyle(.secondary)
@@ -541,7 +556,7 @@ struct TPSPopover: View {
             .modifier(CardSurfaceModifier(cornerRadius: AppDesign.Radius.inset))
         }
         .padding(12)
-        .frame(width: 384)
+        .frame(width: 404)
         .background(ActivityTheme.canvas)
     }
 
