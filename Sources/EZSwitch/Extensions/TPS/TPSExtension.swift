@@ -403,8 +403,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
             self?.popover.performClose(nil)
             AppWindowCoordinator.shared.showSettings(store: .shared, section: section)
         }
-        popover.contentViewController = NSHostingController(rootView: root)
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        popover.showMenuContent(root, below: button)
         guard popover.isShown else {
             stopActivity()
             popover.contentViewController = nil

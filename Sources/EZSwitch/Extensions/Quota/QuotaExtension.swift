@@ -68,8 +68,7 @@ final class QuotaExtension: NSObject, NSPopoverDelegate {
             self?.panel.performClose(nil)
             AppWindowCoordinator.shared.showSettings(store: .shared, section: .extensions)
         }
-        panel.contentViewController = NSHostingController(rootView: root)
-        panel.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        panel.showMenuContent(root, below: button)
         if NSApp.currentEvent?.type != .keyDown && NSApp.currentEvent?.type != .keyUp {
             panel.contentViewController?.view.window?.makeFirstResponder(nil)
         }
