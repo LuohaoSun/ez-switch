@@ -95,7 +95,7 @@ struct ActivityAttempt: Codable, Sendable, Equatable, Identifiable {
     var durationMS: Int?
     var outcome: ActivityAttemptOutcome
     var statusCode: Int?
-    /// 短标签原因（如 `HTTP 429`、`NSURLErrorDomain(-1004)`）；无正文/URL/凭据。
+    /// 安全短原因摘要；不存原始上游正文、URL 或凭据。
     var reason: String?
     var tokens: UsageTokens
     var performance: UsagePerformance?

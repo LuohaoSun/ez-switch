@@ -84,6 +84,14 @@ import Testing
     @Test func filterSearchFallbackAndFreeze() {
         var request = row(.succeeded, ms: 16000, age: 30)
         request.didFallback = true
+        request.attempts = [
+            ActivityAttemptModel(attempt: 1, provider: "Provider A", model: "first-model",
+                                 label: "Provider A · first-model", statusCode: 429,
+                                 outcome: .httpError, durationMS: 4000),
+            ActivityAttemptModel(attempt: 2, provider: "Provider B", model: "deepseek-chat",
+                                 label: "Provider B · deepseek-chat", statusCode: 200,
+                                 outcome: .success, durationMS: 12000),
+        ]
         var failed = row(.fallenBack, ms: 4000, age: 30)
         failed.requestID = request.id
         failed.upstreamModel = "first-model"
@@ -110,9 +118,11 @@ import Testing
         #expect(model.lanes.first?.id == request.id)
         model.query = ""
         model.filter = .failed
-        #expect(model.lanes.isEmpty)
+        #expect(model.filterCount(for: .failed) == 2)
+        #expect(model.lanes.map(\.id) == [request.id])
+        #expect(model.visibleRows.map(\.id) == [success.id, failed.id, older.id])
         model.timeWindow = .five
-        #expect(model.lanes.first?.id == older.id)
+        #expect(model.lanes.map(\.id) == [request.id, older.id])
         model.togglePause()
         model.refresh()
         #expect(model.generatedAt == now)

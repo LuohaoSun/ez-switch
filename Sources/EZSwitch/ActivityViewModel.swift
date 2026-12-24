@@ -52,6 +52,15 @@ enum ActivityAttemptResult: Equatable {
         case .httpError, .networkError, .streamError, .cancelled, .clientError: return true
         }
     }
+
+    /// 「失败」筛选计入的尝试结局：HTTP 错误、连接失败、传输中断。
+    /// 取消不算尝试失败（与用量 / 性能的 `isFailure` 口径区别开），仍在途与成功也不计入。
+    var isFailedAttempt: Bool {
+        switch self {
+        case .httpError, .networkError, .streamError: return true
+        case .pending, .success, .cancelled, .clientError: return false
+        }
+    }
 }
 
 /// 状态色调；颜色统一由 `ActivityTheme` 映射到 `AppDesign` 令牌，浅深色由令牌自身负责。

@@ -23,7 +23,14 @@ enum ActivityFilter: String, CaseIterable {
         switch self {
         case .all: return true
         case .active: return row.isActive
-        case .failed: return row.phase == .failed
+        case .failed:
+            // 自动切换前失败的旧尝试以 `.fallenBack` 保留；请求最终成功时也不隐藏。
+            // 请求级行（筛选缓存按它判定整组）检查尝试链，命中后同组所有 attemptRows 都保留。
+            if row.phase == .failed { return true }
+            if row.phase == .fallenBack {
+                return row.attemptResult.map { $0.isFailedAttempt } ?? true
+            }
+            return row.attempts.contains { $0.outcome.isFailedAttempt }
         case .fallback: return row.didFallback
         case .stalled: return row.isStalled
         case .slow:
@@ -37,7 +44,7 @@ enum ActivityFilter: String, CaseIterable {
         switch self {
         case .slow: return "从请求开始到首个有效输出已等待至少 5 秒，包含自动切换等待"
         case .stalled: return "已开始生成，连续 10 秒没有有效输出。心跳不计入输出。"
-        case .failed: return "最终失败的请求，不含已取消和自动切换成功"
+        case .failed: return "最终失败，或自动切换前尝试失败的请求（最终成功也计入）；同一请求只计一次"
         case .fallback: return "发生过自动切换的请求，包含整条尝试链"
         default: return "按请求计数，同一请求的多次尝试只计一次"
         }

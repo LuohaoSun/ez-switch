@@ -305,9 +305,9 @@ struct ActivityIntegrationTests {
         // Branch on the real request host so the first candidate actually fails.
         let upstream = mockSession { request in
             if request.url?.host == "fail.test" {
-                return ActivityMockURLProtocol.Reply(status: 503,
+                return ActivityMockURLProtocol.Reply(status: 400,
                     headers: ["Content-Type": "application/json"],
-                    chunks: [Data(#"{"error":{"message":"busy"}}"#.utf8)])
+                    chunks: [Data(#"{"error":{"type":"invalid_request_error","code":"invalid_parameter","message":"prompt_cache_key is not supported by this provider"}}"#.utf8)])
             }
             return ActivityMockURLProtocol.Reply(status: 200,
                 headers: ["Content-Type": "text/event-stream"],
@@ -362,12 +362,14 @@ struct ActivityIntegrationTests {
         #expect(req.selectedAttempt == 2)
         #expect(req.attempts.count == 2)
         #expect(req.fallbacks.count == 1)
-        #expect(req.fallbacks.first?.reason == .httpStatus(503))
+        #expect(req.fallbacks.first?.reason == .httpStatus(400))
         #expect(req.fallbacks.first?.from == "FailCo · model-a")
         #expect(req.fallbacks.first?.to == "GoodCo · model-b")
 
         #expect(req.attempts[0].outcome == .httpError)
-        #expect(req.attempts[0].statusCode == 503)
+        #expect(req.attempts[0].statusCode == 400)
+        #expect(req.attempts[0].reason?.contains("invalid_parameter") == true)
+        #expect(req.attempts[0].reason?.contains("prompt_cache_key is not supported") == true)
         #expect(req.attempts[0].endedAt != nil)
         #expect(req.attempts[0].tokens.input == nil)
         #expect(req.attempts[0].firstOutputMS == nil)

@@ -500,7 +500,9 @@ enum RequestProcessor {
                 if index < compatible.count - 1, disposition != .none,
                    !isImage || [401, 403, 404, 429].contains(status) {
                     let body = isImage ? Data() : await FallbackDiagnostics.readErrorBody(upstream)
-                    let reason = FallbackDiagnostics.summary(response: upstream.response, body: body, remote: remote)
+                    let activityReason = UpstreamFailureDetail.extract(
+                        response: upstream.response, body: body, remote: remote) ?? "HTTP \(status)"
+                    let reason = "HTTP \(status) \(HTTPURLResponse.localizedString(forStatusCode: status)); \(activityReason)"
                     Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) attempt=\(attempt)/\(compatible.count) failed=\(remote.name) reason=\(reason) disposition=\(disposition) → next=\(compatible[index + 1].remote.name)")
                     // countTokens：复用回退但绝不记账 / 冷却，也不发通知。
                     if account {
@@ -516,9 +518,9 @@ enum RequestProcessor {
                     }
                     // 一旦这条链上出现过认证失败，就不把最终成功的备录取为新首选。
                     suppressPreferred = suppressPreferred || FallbackPolicy.isCredentialFailure(status)
-                    // 只记短标签，绝不落任何上游错误正文（正文仅进 log）。
+                    // 活动记录与日志都只存白名单且脱敏的摘要，不保存上游原始响应正文。
                     activity.finishAttempt(attempt: attempt, outcome: .httpError, statusCode: status,
-                                           reason: "HTTP \(status)",
+                                           reason: activityReason,
                                            tokens: upstream.usage?.tokens ?? UsageTokens(),
                                            performance: upstream.performance?.performance)
                     upstream.cancel()
@@ -686,7 +688,9 @@ enum RequestProcessor {
                     outcome = isSuccess ? "success" : "httpError"
                 }
                 if upstreamFailed {
-                    let reason = FallbackDiagnostics.summary(response: upstream.response, body: errorBody, remote: remote)
+                    let status = upstream.response.statusCode
+                    let reason = UpstreamFailureDetail.extract(response: upstream.response,
+                                                               body: errorBody, remote: remote) ?? "HTTP \(status)"
                     Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) failed=\(remote.name) reason=\(reason)；无后续候选，返回上游错误")
                 }
                 Log.shared.log("[\(endpoint.rawValue)] \(fake.fakeModelID) \(upstream.response.statusCode) \(Log.size(bytes)) \(Log.seconds(Date().timeIntervalSince(requestStarted)))")
@@ -726,7 +730,10 @@ enum RequestProcessor {
         // 活动终结与是否记账无关（countTokens 也终结）。选中 attempt 的 tokens/性能此时才完整。
         let terminalReason: String?
         switch outcome {
-        case "httpError": terminalReason = "HTTP \(upstream.response.statusCode)"
+        case "httpError":
+            let detail = UpstreamFailureDetail.extract(response: upstream.response, body: errorBody, remote: remote)
+            terminalReason = detail.map { "HTTP \(upstream.response.statusCode); \($0)" }
+                ?? "HTTP \(upstream.response.statusCode)"
         case "streamError": terminalReason = "streamError"
         default: terminalReason = nil
         }

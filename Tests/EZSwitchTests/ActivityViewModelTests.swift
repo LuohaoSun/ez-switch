@@ -641,6 +641,66 @@ struct ActivityViewModelTests {
         #expect(model.statusSummary.contains("2 条尝试记录"))
     }
 
+    @Test("失败筛选保留自动切换前失败的尝试，最终成功也不隐藏")
+    func failedFilterIncludesFailedAttemptAfterSuccessfulFallback() throws {
+        let model = ActivityViewModel()
+        let id = UUID()
+        let t0 = Date(timeIntervalSince1970: 130_000)
+        let summary = "HTTP 429 Too Many Requests; message=quota_exceeded; request-id=req-1"
+        let first = storedAttempt(1, provider: "OpenAI", model: "gpt-5", startedAt: t0,
+                                  endedAt: t0.addingTimeInterval(0.8), durationMS: 800,
+                                  statusCode: 429, outcome: .httpError, reason: summary)
+        let second = storedAttempt(2, provider: "DeepSeek", model: "deepseek-chat",
+                                   startedAt: t0.addingTimeInterval(0.8),
+                                   endedAt: t0.addingTimeInterval(2.0), durationMS: 1_200,
+                                   statusCode: 200, outcome: .success)
+        let entry = request(id: id, status: .succeeded, startedAt: t0,
+                            endedAt: t0.addingTimeInterval(2.0),
+                            attempts: [first, second], selectedAttempt: 2, elapsedMS: 2_000)
+        model.apply(ActivitySnapshot(generatedAt: t0.addingTimeInterval(2.0), activeCount: 0,
+                                     capacity: 300, evictedCount: 0, requests: [entry]))
+
+        #expect(model.filterCount(for: .failed) == 1)
+        model.filter = .failed
+        // 整组 attemptRows 保留：最终成功的重试行与失败的已切换行都能点开。
+        #expect(model.visibleRows.map(\.attemptIndex) == [2, 1])
+        #expect(model.lanes.map(\.id) == [id])
+        let failed = try #require(model.visibleRows.first { $0.phase == .fallenBack })
+        #expect(failed.attemptIndex == 1)
+        #expect(failed.failureReason == summary)
+        let detail = failed.detailLines.joined(separator: "\n")
+        #expect(detail.contains(summary))
+        #expect(detail.contains("已切换到 DeepSeek · deepseek-chat"))
+        #expect(model.rows.count == 2)
+    }
+
+    @Test("失败筛选覆盖 HTTP / 网络 / 传输失败尝试，不把取消与仍在途算作失败")
+    func failedFilterMatchesFailedAttemptOutcomes() {
+        for outcome in [ActivityAttemptResult.httpError, .networkError, .streamError] {
+            let request = row(phase: .succeeded, attempts: [
+                attempt(1, status: 429, outcome: outcome, reason: "upstream summary"),
+                attempt(2),
+            ], didFallback: true)
+            #expect(ActivityFilter.failed.includes(request))
+        }
+        let cancelled = row(phase: .succeeded, attempts: [
+            attempt(1, outcome: .cancelled),
+            attempt(2),
+        ], didFallback: true)
+        #expect(!ActivityFilter.failed.includes(cancelled))
+        let pending = row(phase: .inFlight, attempts: [
+            attempt(1, outcome: .pending),
+            attempt(2),
+        ], didFallback: true)
+        #expect(!ActivityFilter.failed.includes(pending))
+        #expect(!ActivityFilter.failed.includes(row(phase: .succeeded, attempts: [attempt(1)])))
+        #expect(ActivityFilter.failed.includes(
+            row(phase: .fallenBack, statusCode: 429, attemptResult: .httpError)))
+        #expect(!ActivityFilter.failed.includes(
+            row(phase: .fallenBack, attemptResult: .cancelled)))
+        #expect(ActivityFilter.failed.includes(row(phase: .failed)))
+    }
+
     @Test("多次回退全部保留：同请求尝试相邻且按新→旧排列")
     func multipleFallbacksKeepGrouping() {
         let model = ActivityViewModel()
