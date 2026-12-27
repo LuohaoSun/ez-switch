@@ -4,6 +4,8 @@
 
 **[下载最新版 DMG](https://github.com/LuohaoSun/ez-switch/releases/latest)** · Apple Silicon · macOS 13 或更高版本
 
+![供应商与路由示意图，main 按顺序自动切换，sub 固定使用一个模型](Docs/images/route-preview.png)
+
 ## 安装与升级
 
 打开 DMG，将 EZ Switch 拖入「应用程序」。应用采用 ad-hoc 签名，未经 Apple 公证。若系统阻止首次启动，请先确认下载来源，再到「系统设置 → 隐私与安全性」选择「仍要打开」。
@@ -26,7 +28,13 @@
 
 支持 OpenAI Chat Completions、Responses、Images，以及 Anthropic Messages 和 Gemini 原生接口。上游需支持客户端使用的协议，例如 Codex 需要 Responses。
 
-在「活动」查看请求时间线和失败原因。在「扩展」开启 Token 或额度监控，查看实时并发、预估 TPS 和供应商余额。
+## 请求监控
+
+在「活动」查看请求时间线。即使自动切换成功，也能展开之前失败的尝试，查看上游返回的错误摘要。
+
+![近 60 秒请求时间线示意图，展示等待首字、生成、停顿、失败和切换成功](Docs/images/activity-preview.png)
+
+在「扩展」开启 Token 或额度监控，即可从菜单栏查看实时并发、预估 TPS 和供应商余额。
 
 ## 安全与数据
 
