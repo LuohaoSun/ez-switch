@@ -1,8 +1,8 @@
-import SwiftUI
-import Combine
 import AppKit
+import Combine
+import SwiftUI
 
-/// 菜单的跟踪循环有时先关闭菜单，再把同一次按下事件退回应用的事件队列。
+/// 主图标按钮有时会把同一次按下事件先后交给弹窗关闭与按钮动作。
 /// 按事件发生时间判别这次点击，后续独立点击无需等待防抖间隔。
 struct StatusMenuClickState {
     enum Action: Equatable { case pass, cancel, consume }
@@ -27,28 +27,35 @@ struct StatusMenuClickState {
     }
 }
 
-/// 按下主图标时同步跟踪原生菜单。跟踪结束后，系统可能重投刚才的按下事件。
-/// 仅在本按钮动作中检查时间戳，独立监控按钮、普通窗口和子菜单均不受影响。
+/// 主图标统一由 AppKit 状态栏项管理，点击后以 SwiftUI 内容展示 transient 弹窗。
+/// 同一套实现覆盖 macOS 13 及以上：主图标按状态切换 SF Symbol 模板图，状态文字与错误
+/// 通过提示、无障碍文本和弹窗头部实时更新。
 @MainActor
-final class MainStatusItem: NSObject {
+final class MainStatusItem: NSObject, NSPopoverDelegate {
     private var item: NSStatusItem?
-    private var menu: NSMenu?
+    private let popover = NSPopover()
     private var state = StatusMenuClickState()
     private var subscription: AnyCancellable?
+    private var store: ConfigStore?
 
-    @available(macOS 15, *)
     func start(store: ConfigStore) {
         guard item == nil else { return }
+        self.store = store
         let item = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         self.item = item
         item.autosaveName = "EZSwitch.Main"
         // 创建时先绑定稳定名称，再声明初始显示状态，避免继承旧占位菜单的临时编号偏好。
         item.isVisible = true
         guard let button = item.button else { return }
+        button.imagePosition = .imageOnly
         button.target = self
         button.action = #selector(pressed(_:))
         button.sendAction(on: [.leftMouseDown, .rightMouseDown])
-        menu = NSHostingMenu(rootView: MenuView(store: store))
+
+        popover.behavior = .transient
+        popover.delegate = self
+        popover.animates = false
+
         subscription = Publishers.CombineLatest4(
             store.$serverError, store.$runningPort, UpdateChecker.shared.$availableRelease, CorePreferences.shared.$mode
         )
@@ -80,36 +87,57 @@ final class MainStatusItem: NSObject {
         return image
     }
 
-    // 状态栏按钮可能随桌面背景变色。每次展开时以应用外观为准，包含路由子菜单。
-    static func applyAppearance(_ appearance: NSAppearance, to menu: NSMenu) {
-        menu.appearance = appearance
-        for item in menu.items {
-            if let submenu = item.submenu { applyAppearance(appearance, to: submenu) }
-        }
-    }
-
     @objc private func pressed(_ button: NSStatusBarButton) {
-        guard let menu else { return }
         let timestamp: TimeInterval
         if let event = NSApp.currentEvent, event.type == .leftMouseDown || event.type == .rightMouseDown {
             timestamp = event.timestamp
         } else {
             timestamp = ProcessInfo.processInfo.systemUptime
         }
+        // transient 弹窗可能已先一步关闭同一次点击；此时按钮动作只负责保持关闭。
+        if popover.isShown {
+            popover.performClose(nil)
+            return
+        }
         switch state.press(at: timestamp) {
         case .consume: return
-        case .cancel: menu.cancelTrackingWithoutAnimation(); return
+        case .cancel: popover.performClose(nil); return
         case .pass: break
         }
+        guard let store else { return }
         state.opened()
-        button.highlight(true)
-        defer {
-            state.closed(at: ProcessInfo.processInfo.systemUptime)
-            button.highlight(false)
+        show(store: store, from: button)
+    }
+
+    private func show(store: ConfigStore, from button: NSStatusBarButton) {
+        // 状态栏按钮可能随桌面背景变色；弹窗每次展开都以应用当前外观为准。
+        popover.appearance = NSApp.effectiveAppearance
+        let root = MainMenuPopover(store: store) { [weak self] in
+            self?.popover.performClose(nil)
         }
-        menu.update()
-        Self.applyAppearance(NSApp.effectiveAppearance, to: menu)
-        let y = button.isFlipped ? button.bounds.maxY : button.bounds.minY
-        menu.popUp(positioning: nil, at: NSPoint(x: button.bounds.minX, y: y), in: button)
+        popover.showMenuContent(root, below: button, sizingOptions: [.preferredContentSize])
+        guard popover.isShown else {
+            state.closed(at: ProcessInfo.processInfo.systemUptime)
+            return
+        }
+        button.highlight(true)
+        if let window = popover.contentViewController?.view.window {
+            window.makeKey()
+            Self.prepareInitialFocus(in: window, event: NSApp.currentEvent?.type)
+        }
+    }
+
+    /// 鼠标打开时清除初始焦点，Tab 仍可逐项访问控件；键盘打开时保留系统初始焦点。
+    static func prepareInitialFocus(in window: NSWindow, event: NSEvent.EventType?) {
+        if event != .keyDown && event != .keyUp {
+            window.makeFirstResponder(nil)
+        }
+    }
+
+    func popoverDidClose(_ notification: Notification) {
+        state.closed(at: ProcessInfo.processInfo.systemUptime)
+        item?.button?.highlight(false)
+        // 每次打开都创建新的 SwiftUI 根视图，展开状态不跨弹窗保留。
+        popover.contentViewController = nil
     }
 }

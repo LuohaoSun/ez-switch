@@ -415,7 +415,7 @@ final class TPSExtension: NSObject, NSPopoverDelegate {
         }
     }
 
-    /// 仅在鼠标打开时清除初始焦点，Tab 仍可访问三个页面入口。
+    /// 仅在鼠标打开时清除初始焦点，Tab 仍可访问各页面入口。
     static func prepareInitialFocus(in window: NSWindow, event: NSEvent.EventType?) {
         if event != .keyDown && event != .keyUp {
             window.makeFirstResponder(nil)
@@ -501,7 +501,15 @@ struct TPSPopover: View {
     let activity: ActivityViewModel
     let openSection: (SettingsSection) -> Void
 
-    static let destinations: [SettingsSection] = [.activity, .usage, .performance]
+    static let destinations: [SettingsSection] = [.activity, .usage, .performance, .quota]
+    static func symbol(for section: SettingsSection) -> String {
+        switch section {
+        case .activity: return "waveform.path.ecg"
+        case .usage: return "chart.bar"
+        case .quota: return "chart.pie"
+        default: return "speedometer"
+        }
+    }
 
     var body: some View {
         VStack(spacing: 10) {
@@ -541,7 +549,7 @@ struct TPSPopover: View {
                     Button { openSection(section) } label: {
                         TPSLinkRow(horizontalPadding: 4, verticalPadding: 7) {
                             HStack(spacing: 5) {
-                                TPSIcon(name: section == .activity ? "waveform.path.ecg" : section == .usage ? "chart.bar" : "speedometer")
+                                TPSIcon(name: Self.symbol(for: section))
                                 Text(section.title).font(.callout.weight(.medium))
                             }.frame(maxWidth: .infinity)
                         }

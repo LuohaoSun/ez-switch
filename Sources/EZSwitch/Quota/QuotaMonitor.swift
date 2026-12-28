@@ -2,9 +2,11 @@ import Combine
 import Foundation
 import UserNotifications
 
-/// 监控开关只影响当前 macOS 账户。不会将额度、API Key 或上游响应写进偏好。
+/// 只监控用户明确选择的供应商，偏好仅存于当前 macOS 账户。
+/// 不会将额度、API Key 或上游响应写进偏好。
 @MainActor
 final class QuotaMonitor: ObservableObject {
+    static let shared = QuotaMonitor()
     typealias Query = @Sendable (UUID) async throws -> QuotaResult
     private let defaults: UserDefaults
     private let query: Query
@@ -16,10 +18,9 @@ final class QuotaMonitor: ObservableObject {
     private var warned: [UUID: [String: (level: Int, reset: Date?)]] = [:]
     private var lowBalances: [UUID: Set<String>] = [:]
     private static let prefix = "EZSwitch.Quota."
+    private static let schemaVersion = 2
     private func save(_ value: Any, _ key: String) { defaults.set(value, forKey: Self.prefix + key) }
 
-    @Published var enabled: Bool { didSet { save(enabled, "enabled"); restart() } }
-    @Published var showMenu: Bool { didSet { save(showMenu, "showMenu") } }
     @Published var interval: Int { didSet { save(interval, "interval"); schedule() } }
     @Published var notify: Bool { didSet {
         save(notify, "notify")
@@ -35,7 +36,9 @@ final class QuotaMonitor: ObservableObject {
     @Published private(set) var results: [UUID: QuotaResult] = [:]
     @Published private(set) var refreshing = false
     @Published private(set) var message: String?
-    @Published private var excluded: Set<String>
+    /// 明确选择的供应商名称。旧版只保存取消项，迁移时由首次可用的账户列表落成此列表。
+    @Published private(set) var selectedProviders: Set<String>
+    private var pendingLegacySelection: Bool
 
     init(defaults: UserDefaults = .standard, query: @escaping Query = { id in
         let data = try await CoreTransport.shared.request("/api/v1/subscription-usage", method: "POST",
@@ -45,21 +48,35 @@ final class QuotaMonitor: ObservableObject {
         self.defaults = defaults
         self.query = query
         let key = Self.prefix
-        enabled = defaults.bool(forKey: key + "enabled")
-        showMenu = defaults.object(forKey: key + "showMenu") as? Bool ?? true
         notify = defaults.bool(forKey: key + "notify")
         balanceNotify = defaults.bool(forKey: key + "balanceNotify")
         cnyThreshold = defaults.object(forKey: key + "cnyThreshold") as? Double ?? 10
         usdThreshold = defaults.object(forKey: key + "usdThreshold") as? Double ?? 5
         let minutes = defaults.integer(forKey: key + "interval")
         interval = [5, 15, 30, 60].contains(minutes) ? minutes : 5
-        // 旧版偏好存的是「供应商 · 模型」。曾取消勾选的供应商保持关闭，避免意外查询。
-        let saved = defaults.stringArray(forKey: key + "excluded") ?? []
-        excluded = Set(saved.map { splitProviderModel($0).provider })
-        if excluded != Set(saved) { defaults.set(excluded.sorted(), forKey: key + "excluded") }
+        // 额度从扩展转正内置：新安装与旧版未开启（含默认关闭）的用户都不默认查询任何账户。
+        // 旧版开启的用户保留当时的勾选（旧 excluded 存的是「供应商 · 模型」，按供应商归并），
+        // 但配置可能尚未载入：先持久化待迁移状态，等拿到账户列表后再写成明确的 selected 列表。
+        if defaults.integer(forKey: key + "schemaVersion") < Self.schemaVersion {
+            let legacyEnabled = defaults.bool(forKey: key + "enabled")
+            let legacyExcluded = Set((defaults.stringArray(forKey: key + "excluded") ?? [])
+                .map { splitProviderModel($0).provider })
+            selectedProviders = []
+            pendingLegacySelection = legacyEnabled
+            if legacyEnabled {
+                save(Array(legacyExcluded).sorted(), "legacyExcluded")
+                save(true, "pendingLegacySelection")
+            }
+            save(Self.schemaVersion, "schemaVersion")
+        } else {
+            selectedProviders = Set(defaults.stringArray(forKey: key + "selected") ?? [])
+            pendingLegacySelection = defaults.bool(forKey: key + "pendingLegacySelection")
+        }
     }
 
+    /// 由菜单栏应用启动时调用一次；观察配置和核心连接，设置窗口关闭也继续监控。
     func observe(_ store: ConfigStore) {
+        guard observer == nil else { return }
         observer = store.$config.combineLatest(store.$isCoreConnected)
             .map { (QuotaAccount.accounts(in: $0), $1) }
             .removeDuplicates { $0.0 == $1.0 && $0.1 == $1.1 }
@@ -67,9 +84,24 @@ final class QuotaMonitor: ObservableObject {
     }
 
     func setAccounts(_ list: [QuotaAccount], connected: Bool) {
+        // 同一模型、同一官方接口的供应商改名时，同步迁移本机选择，避免旧名称被复用时误查。
+        if self.connected && connected {
+            var updated = selectedProviders
+            for previous in accounts where isSelected(previous) {
+                guard let current = list.first(where: { $0.id == previous.id && $0.provider == previous.provider }),
+                      current.name != previous.name else { continue }
+                updated.remove(previous.name)
+                updated.insert(current.name)
+            }
+            if updated != selectedProviders {
+                selectedProviders = updated
+                persistSelection()
+            }
+        }
         self.connected = connected
         accounts = list
         results = [:]
+        materializeLegacySelectionIfNeeded()
         if connected {
             let ids = Set(list.map(\.id))
             warned = warned.filter { ids.contains($0.key) }
@@ -78,20 +110,34 @@ final class QuotaMonitor: ObservableObject {
         restart()
     }
 
-    func isSelected(_ account: QuotaAccount) -> Bool { !excluded.contains(account.name) }
+    func isSelected(_ account: QuotaAccount) -> Bool { selectedProviders.contains(account.name) }
     func select(_ account: QuotaAccount, _ selected: Bool) {
-        if selected { excluded.remove(account.name) } else { excluded.insert(account.name) }
-        save(Array(excluded).sorted(), "excluded")
+        materializeLegacySelectionIfNeeded()
+        if selected { selectedProviders.insert(account.name) } else { selectedProviders.remove(account.name) }
+        persistSelection()
         results[account.id] = nil
         warned[account.id] = nil
         lowBalances[account.id] = nil
         restart()
     }
 
+    private func materializeLegacySelectionIfNeeded() {
+        // 不因启动时配置暂时为空而结束迁移；等首个非空账户列表到达再落成明确选择。
+        guard pendingLegacySelection, !accounts.isEmpty else { return }
+        let legacyExcluded = Set(defaults.stringArray(forKey: Self.prefix + "legacyExcluded") ?? [])
+        selectedProviders.formUnion(accounts.filter { !legacyExcluded.contains($0.name) }.map(\.name))
+        persistSelection()
+        pendingLegacySelection = false
+        save(false, "pendingLegacySelection")
+        defaults.removeObject(forKey: Self.prefix + "legacyExcluded")
+    }
+
+    private func persistSelection() { save(Array(selectedProviders).sorted(), "selected") }
+
     private func schedule() {
         timer?.invalidate()
         timer = nil
-        guard enabled, connected, accounts.contains(where: isSelected) else { return }
+        guard connected, accounts.contains(where: isSelected) else { return }
         timer = Timer.scheduledTimer(withTimeInterval: Double(max(5, interval)) * 60, repeats: true) { [weak self] _ in
             Task { @MainActor in self?.refresh() }
         }
@@ -103,15 +149,14 @@ final class QuotaMonitor: ObservableObject {
         refreshing = false
         message = nil
         schedule()
-        guard enabled else { results = [:]; warned = [:]; lowBalances = [:]; return }
         refresh()
     }
 
     func refresh() {
-        guard enabled, !refreshing else { return }
-        guard connected else { message = "等待连接核心"; return }
+        guard !refreshing else { return }
         let selected = accounts.filter(isSelected)
         guard !selected.isEmpty else { return }
+        guard connected else { message = "等待连接核心"; return }
         let token = revision
         refreshing = true
         message = nil

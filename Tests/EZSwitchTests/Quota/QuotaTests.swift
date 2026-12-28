@@ -26,7 +26,8 @@ struct QuotaTests {
         var mixed = command
         mixed.apiEndpoints.chat = go.apiEndpoints.chat
         #expect(QuotaProvider.identify(mixed) == nil)
-        #expect(BuiltinExtensions.panes.contains { $0.id == "quota" })
+        // 额度已内置为独立设置页，不再注册为可裁剪扩展。
+        #expect(!BuiltinExtensions.panes.contains { $0.id == "quota" })
     }
 
     @Test func bigModelCodingWithOptionalResponses() throws {
@@ -63,11 +64,11 @@ struct QuotaTests {
         }
         let account = QuotaAccount(id: UUID(), name: "Coding", provider: .bigModel)
         monitor.setAccounts([account], connected: true)
-        monitor.enabled = true
+        monitor.select(account, true)
         while monitor.refreshing { await Task.yield() }
         #expect(monitor.results[account.id]?.summary?.meters.first?.percent == 22)
         #expect(monitor.results[account.id]?.summary?.meters.map(\.title) == ["1 周"])
-        monitor.enabled = false
+        monitor.setAccounts([], connected: false)
     }
 
     @Test func presetRoutingAndAuthorization() async throws {
@@ -141,6 +142,7 @@ struct QuotaTests {
         let suite = "QuotaTests-\(UUID())"
         let prefs = try #require(UserDefaults(suiteName: suite))
         defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(true, forKey: "EZSwitch.Quota.enabled")
         prefs.set(["Command · old-model"], forKey: "EZSwitch.Quota.excluded")
         let calls = Requests()
         let monitor = QuotaMonitor(defaults: prefs) { _ in
@@ -151,14 +153,13 @@ struct QuotaTests {
         let accounts = QuotaAccount.accounts(in: AppConfig(remotes: models))
         let command = try #require(accounts.first)
         monitor.setAccounts(accounts, connected: true)
-        monitor.enabled = true
         #expect(!monitor.isSelected(command))
         #expect(await calls.count == 0)
         monitor.select(command, true)
         while monitor.refreshing { await Task.yield() }
         #expect(await calls.count == 1)
         #expect(monitor.results.count == 1)
-        monitor.enabled = false
+        monitor.setAccounts([], connected: false)
     }
 
     @Test func onlyCoreUsesKeyAndLimitsRepeatedQueries() async throws {
@@ -186,10 +187,124 @@ struct QuotaTests {
         #expect(await calls.count == 1)
     }
 
-    @Test func staticQuotaMenuIcon() {
-        let icon = QuotaExtension.menuIcon
-        #expect(icon.isTemplate)
-        #expect(icon.size == CGSize(width: 17, height: 16))
+    @Test func legacyEnabledSelectionSurvivesEmptyInitialConfig() async throws {
+        let suite = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(true, forKey: "EZSwitch.Quota.enabled")
+        prefs.set(["Command · old-model"], forKey: "EZSwitch.Quota.excluded")
+        prefs.set(true, forKey: "EZSwitch.Quota.notify")
+        prefs.set(true, forKey: "EZSwitch.Quota.balanceNotify")
+        prefs.set(30, forKey: "EZSwitch.Quota.interval")
+        prefs.set(20.0, forKey: "EZSwitch.Quota.cnyThreshold")
+        prefs.set(8.0, forKey: "EZSwitch.Quota.usdThreshold")
+        // 旧菜单栏显示偏好不再生效，但不应影响迁移。
+        prefs.set(false, forKey: "EZSwitch.Quota.showMenu")
+
+        let first = QuotaMonitor(defaults: prefs)
+        // 首次启动时配置快照可能为空：此时不能结束迁移，否则重启后会丢掉旧版开启状态。
+        first.setAccounts([], connected: true)
+        #expect(first.selectedProviders.isEmpty)
+
+        let command = QuotaAccount(id: UUID(), name: "Command", provider: .command)
+        let openCode = QuotaAccount(id: UUID(), name: "OpenCode", provider: .openCode)
+        let calls = Requests()
+        let second = QuotaMonitor(defaults: prefs) { _ in
+            await calls.record()
+            return QuotaResult(summary: QuotaSummary(meters: []), updatedAt: Date())
+        }
+        #expect(second.interval == 30 && second.notify && second.balanceNotify)
+        #expect(second.cnyThreshold == 20 && second.usdThreshold == 8)
+        second.setAccounts([command, openCode], connected: true)
+        // 旧版曾取消勾选的供应商保持关闭，其余现有供应商沿用开启并写入明确选择。
+        #expect(!second.isSelected(command))
+        #expect(second.isSelected(openCode))
+        while second.refreshing { await Task.yield() }
+        #expect(await calls.count == 1)
+
+        let reloaded = QuotaMonitor(defaults: prefs) { _ in
+            QuotaResult(summary: QuotaSummary(meters: []), updatedAt: Date())
+        }
+        #expect(!reloaded.isSelected(command))
+        #expect(reloaded.isSelected(openCode))
+        // 明确选择已落盘：此后新出现的供应商不会自动开始查询。
+        let deepSeek = QuotaAccount(id: UUID(), name: "DeepSeek", provider: .deepSeek)
+        reloaded.setAccounts([command, openCode, deepSeek], connected: true)
+        #expect(!reloaded.isSelected(deepSeek) && !reloaded.isSelected(command))
+        #expect(reloaded.isSelected(openCode))
+        first.setAccounts([], connected: false)
+        second.setAccounts([], connected: false)
+        reloaded.setAccounts([], connected: false)
+    }
+
+    @Test func legacyDisabledKeepsRemindersAndRefreshWithoutSelectingAccounts() async throws {
+        let suite = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(false, forKey: "EZSwitch.Quota.enabled")
+        prefs.set(["OpenCode · old-model"], forKey: "EZSwitch.Quota.excluded")
+        prefs.set(true, forKey: "EZSwitch.Quota.notify")
+        prefs.set(true, forKey: "EZSwitch.Quota.balanceNotify")
+        prefs.set(15, forKey: "EZSwitch.Quota.interval")
+        prefs.set(12.0, forKey: "EZSwitch.Quota.cnyThreshold")
+        let calls = Requests()
+        let monitor = QuotaMonitor(defaults: prefs) { _ in
+            await calls.record()
+            return QuotaResult(summary: QuotaSummary(meters: []), updatedAt: Date())
+        }
+        let openCode = QuotaAccount(id: UUID(), name: "OpenCode", provider: .openCode)
+        let deepSeek = QuotaAccount(id: UUID(), name: "DeepSeek", provider: .deepSeek)
+        monitor.setAccounts([openCode, deepSeek], connected: true)
+        #expect(!monitor.isSelected(openCode) && !monitor.isSelected(deepSeek))
+        monitor.refresh()
+        #expect(await calls.count == 0)
+        #expect(monitor.interval == 15 && monitor.notify && monitor.balanceNotify && monitor.cnyThreshold == 12)
+        // 只有用户在页面上明确勾选后才开始查询。
+        monitor.select(deepSeek, true)
+        while monitor.refreshing { await Task.yield() }
+        #expect(await calls.count == 1)
+        #expect(!monitor.isSelected(openCode))
+        monitor.setAccounts([], connected: false)
+    }
+
+    @Test func selectedProviderFollowsRenameAndReleasesOldName() throws {
+        let suite = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let monitor = QuotaMonitor(defaults: prefs) { _ in QuotaResult(error: "offline") }
+        defer { monitor.setAccounts([], connected: false) }
+        let original = QuotaAccount(id: UUID(), name: "旧名称", provider: .deepSeek)
+        let renamed = QuotaAccount(id: original.id, name: "新名称", provider: .deepSeek)
+        monitor.setAccounts([original], connected: true)
+        monitor.select(original, true)
+        monitor.setAccounts([renamed], connected: true)
+        let restored = QuotaMonitor(defaults: prefs)
+        #expect(restored.isSelected(renamed))
+        #expect(!restored.isSelected(original))
+    }
+
+    @Test func freshInstallLeavesAccountsUnselectedUntilOptedIn() async throws {
+        let suite = "QuotaTests-\(UUID())"
+        let prefs = try #require(UserDefaults(suiteName: suite))
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let calls = Requests()
+        let a = QuotaAccount(id: UUID(), name: "A", provider: .command)
+        let b = QuotaAccount(id: UUID(), name: "B", provider: .openCode)
+        let monitor = QuotaMonitor(defaults: prefs) { _ in
+            await calls.record()
+            return QuotaResult(summary: QuotaSummary(meters: []), updatedAt: Date())
+        }
+        monitor.setAccounts([a, b], connected: true)
+        #expect(!monitor.isSelected(a) && !monitor.isSelected(b))
+        monitor.refresh()
+        #expect(await calls.count == 0)
+        monitor.select(b, true)
+        while monitor.refreshing { await Task.yield() }
+        #expect(await calls.count == 1)
+        let reloaded = QuotaMonitor(defaults: prefs)
+        #expect(!reloaded.isSelected(a) && reloaded.isSelected(b))
+        monitor.setAccounts([], connected: false)
+        reloaded.setAccounts([], connected: false)
     }
 
     @Test func preferencesSelectionAndCancellation() async throws {
@@ -202,19 +317,23 @@ struct QuotaTests {
             QuotaResult(summary: QuotaSummary(meters: [QuotaMeter(period: .weekly, percent: id == a.id ? 98 : 30)]), updatedAt: Date())
         }
         monitor.setAccounts([a,b], connected: true)
-        #expect(!monitor.enabled && monitor.results.isEmpty && monitor.interval == 5)
-        monitor.enabled = true
+        #expect(!monitor.isSelected(a) && !monitor.isSelected(b) && monitor.results.isEmpty && monitor.interval == 5)
+        monitor.select(a, true)
         while monitor.refreshing { await Task.yield() }
         #expect(monitor.results[a.id]?.summary?.meters.first?.percent == 98)
+        monitor.select(b, true)
+        while monitor.refreshing { await Task.yield() }
+        #expect(monitor.results[b.id]?.summary?.meters.first?.percent == 30)
         monitor.select(a, false)
         while monitor.refreshing { await Task.yield() }
         #expect(monitor.results[a.id] == nil)
         #expect(monitor.results[b.id]?.summary?.meters.first?.percent == 30)
         monitor.refresh()
-        monitor.enabled = false
-        await Task.yield()
+        while monitor.refreshing { await Task.yield() }
+        monitor.setAccounts([], connected: false)
         #expect(monitor.results.isEmpty)
         #expect(!QuotaMonitor(defaults: prefs).isSelected(a))
+        #expect(QuotaMonitor(defaults: prefs).isSelected(b))
         #expect([79,80,94,95,100].map { QuotaMonitor.threshold(Double($0)) } == [0,80,80,95,95])
     }
 
@@ -238,11 +357,12 @@ struct QuotaTests {
         let prefs = try #require(UserDefaults(suiteName: name))
         defer { prefs.removePersistentDomain(forName: name) }
         let monitor = QuotaMonitor(defaults: prefs) { _ in throw CoreTransportError.http(status: 404, body: Data()) }
-        monitor.setAccounts([QuotaAccount(id: UUID(), name: "demo", provider: .openCode)], connected: true)
-        monitor.enabled = true
+        let account = QuotaAccount(id: UUID(), name: "demo", provider: .openCode)
+        monitor.setAccounts([account], connected: true)
+        monitor.select(account, true)
         while monitor.refreshing { await Task.yield() }
         #expect(monitor.message?.contains("2.0.16") == true)
         #expect(monitor.results.isEmpty)
-        monitor.enabled = false
+        monitor.setAccounts([], connected: false)
     }
 }

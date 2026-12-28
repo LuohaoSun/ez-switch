@@ -1,4 +1,4 @@
-import SwiftUI
+import Foundation
 import Testing
 @testable import EZSwitch
 
@@ -29,9 +29,7 @@ struct GroupedMenuTests {
         #expect(sections.flatMap(\.routes) == [routes[1], routes[0], routes[2], routes[3], routes[4]])
     }
 
-    @MainActor @Test func reusedMenuTracksGroupChanges() throws {
-        guard #available(macOS 15, *) else { return }
-        _ = NSApplication.shared
+    @MainActor @Test func popoverRouteSectionsTrackGroupChanges() throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: dir) }
@@ -42,18 +40,13 @@ struct GroupedMenuTests {
         try store.createGroup(.route, name: "工作")
         let id = try #require(store.groups(.route).first?.id)
         try store.moveToGroup(.route, member: routes[1].id.uuidString, id: id)
-        let menu = NSHostingMenu(rootView: MenuView(store: store))
         @MainActor func labels() -> [String] {
-            // 让 SwiftUI 处理已发布的配置，再模拟下一次打开同一个菜单。
-            RunLoop.main.run(until: Date().addingTimeInterval(0.03))
-            menu.update()
-            return menu.items.compactMap { item in
-                let text = item.attributedTitle?.string ?? item.title
-                return ["工作", "项目", "路由", "未分组", "Alpha", "Beta"].first { text.hasPrefix($0) }
+            MainMenuRouting.sections(for: store).flatMap { section in
+                [section.title] + section.routes.map(\.fakeModelID)
             }
         }
         #expect(labels() == ["工作", "Beta", "未分组", "Alpha"])
-        #expect(menu.items.filter(\.hasSubmenu).count == 2)
+        #expect(MainMenuRouting.sections(for: store).map(\.id) == [id, nil])
         try store.renameGroup(.route, id: id, name: "项目")
         try store.moveToGroup(.route, member: routes[0].id.uuidString, id: id)
         #expect(labels() == ["项目", "Alpha", "Beta"])

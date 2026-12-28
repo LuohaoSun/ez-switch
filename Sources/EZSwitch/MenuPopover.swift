@@ -3,8 +3,10 @@ import SwiftUI
 extension NSPopover {
     /// 先确定 SwiftUI 内容的实际宽度，避免 AppKit 按初始尺寸定位后再单侧扩展。
     @MainActor
-    func showMenuContent<Content: View>(_ content: Content, below button: NSStatusBarButton) {
+    func showMenuContent<Content: View>(_ content: Content, below button: NSStatusBarButton,
+                                        sizingOptions: NSHostingSizingOptions? = nil) {
         let host = NSHostingController(rootView: content)
+        if let sizingOptions { host.sizingOptions = sizingOptions }
         let size = host.view.fittingSize
         host.view.setFrameSize(size)
         host.preferredContentSize = size

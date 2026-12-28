@@ -100,7 +100,7 @@ struct WindowActivator: NSViewRepresentable {
 // MARK: - 设置窗口骨架
 
 enum SettingsSection: Hashable {
-    case models, remotes, activity, usage, performance, extensions, general
+    case models, remotes, activity, usage, performance, quota, extensions, general
 
     var title: String {
         switch self {
@@ -108,6 +108,7 @@ enum SettingsSection: Hashable {
         case .activity: return "活动"
         case .usage: return "用量"
         case .performance: return "性能"
+        case .quota: return "额度"
         case .extensions: return "扩展"
         case .general: return "通用"
         }
@@ -171,14 +172,15 @@ struct SettingsView: View {
         )) {
             Section("工作区") {
                 destination(.models, "arrow.triangle.branch")
-                destination(.extensions, "puzzlepiece.extension")
             }
             Section("监控") {
                 destination(.activity, "waveform.path.ecg")
                 destination(.usage, "chart.bar.xaxis")
                 destination(.performance, "speedometer")
+                destination(.quota, "chart.pie")
             }
             Section("系统") {
+                destination(.extensions, "puzzlepiece.extension")
                 destination(.general, "gearshape")
             }
         }
@@ -267,6 +269,7 @@ struct SettingsView: View {
         // 两个入口需独立身份，避免 StateObject 在页面之间复用。
         case .usage: UsageView(store: store.usageStore, initialSection: .usage).id(SettingsSection.usage)
         case .performance: UsageView(store: store.usageStore, initialSection: .performance).id(SettingsSection.performance)
+        case .quota: QuotaPane(model: .shared)
         case .extensions: ExtensionsPane(store: store, onOpenSuppliers: { nav.section = .models })
         case .general: GeneralPane(store: store)
         }

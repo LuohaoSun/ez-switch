@@ -37,8 +37,9 @@ struct TPSFormatTests {
         #expect(!TPSFormat.tokens(1_234).contains("TPM"))
     }
 
-    @Test func compactDigitsAndThreeDestinations() {
-        #expect(TPSPopover.destinations == [.activity, .usage, .performance])
+    @Test func compactDigitsAndMonitoringDestinations() {
+        #expect(TPSPopover.destinations == [.activity, .usage, .performance, .quota])
+        #expect(TPSPopover.symbol(for: .quota) == "chart.pie")
         #expect(TPSFormat.integerRate(123.5) == "124")
         #expect(TPSFormat.integerRate(9999) == "9999")
         #expect(TPSFormat.integerRate(10_000) == "10k")

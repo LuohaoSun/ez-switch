@@ -4,7 +4,7 @@ import Combine
 /// Core owns all durable application state. HTTP commands execute on the same actor as the CLI and file watcher.
 @MainActor final class CoreManagement {
     // 安装目录按版本隔离。发布包含核心变更的构建时递增，保留旧版本用于回滚。
-    static let version = "2.0.18"
+    static let version = "2.0.19"
     let store: ConfigStore
     let auth: CoreAuthService
     private let shutdown: () -> Void
@@ -109,8 +109,7 @@ import Combine
                 catch { let result = CoreUsageAPI.errorResponse(for: error); return response(result.status, result.body) }
             case ("POST", "/api/v1/subscription-usage"):
                 guard req.body.count <= 256 else { return response(413) }
-                guard let data = try await BuiltinExtensions.subscriptionReply(body: req.body, store: store) else { return response(404) }
-                return response(200, data)
+                return response(200, try await QuotaService.shared.reply(body: req.body, store: store))
             case ("POST", "/api/v1/cli"):
                 guard req.body.count <= 65536 else { return response(413) }
                 guard let data = try await BuiltinExtensions.cliReply(body: req.body, store: store) else { return response(404) }

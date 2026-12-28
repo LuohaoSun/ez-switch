@@ -35,7 +35,7 @@ struct SettingsLayoutTests {
         defer { window.close() }
         window.setContentSize(NSSize(width: 1000, height: 640))
         window.appearance = NSAppearance(named: ProcessInfo.processInfo.environment["EZS_LAYOUT_DARK"] == "1" ? .darkAqua : .aqua)
-        for section in [SettingsSection.models, .activity, .usage, .performance, .extensions, .general, .models] {
+        for section in [SettingsSection.models, .activity, .usage, .performance, .quota, .extensions, .general, .quota, .models] {
             nav.section = section
             for _ in 0..<20 {
                 try await Task.sleep(nanoseconds: 10_000_000)
@@ -54,7 +54,7 @@ struct SettingsLayoutTests {
                 #expect(abs(sidebar.convert(sidebar.bounds, to: nil).maxY - fullHeight) <= 1)
                 let detailTop = detail.convert(detail.safeAreaRect, to: nil).maxY
                 #expect(abs(detailTop - top) <= 1)
-                if section == .general || section == .extensions {
+                if section == .general || section == .extensions || section == .quota {
                     for scroll in scrollViews(in: detail) where scroll.hasVerticalScroller {
                         let clip = scroll.contentView
                         let offset = max(0, clip.documentRect.height - clip.bounds.height)

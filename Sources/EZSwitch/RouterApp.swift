@@ -2,7 +2,7 @@ import SwiftUI
 import AppKit
 import Carbon
 
-private enum AppBrand {
+enum AppBrand {
     static var name: String {
         Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String ?? "EZ Switch"
     }
@@ -83,7 +83,9 @@ private final class AppDelegate: NSObject, NSApplicationDelegate {
     private let mainStatus = MainStatusItem()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
-        if #available(macOS 15, *) { mainStatus.start(store: .shared) }
+        mainStatus.start(store: .shared)
+        // 额度监控由已选供应商驱动；先注册观察，保证设置页与主菜单入口使用同一份快照。
+        QuotaMonitor.shared.observe(.shared)
         // 菜单栏扩展只在 AppKit 完成启动后注册，与设置窗口和 Core 连接无关。
         ExtensionRuntime.shared.start(in: .shared)
         UpdateChecker.shared.startAutomaticChecks()
@@ -148,12 +150,11 @@ private struct LegacyMenuScene: FrontendScene {
     let store: ConfigStore
 
     var body: some Scene {
-        MenuBarExtra {
-            MenuView(store: store)
-        } label: {
-            MenuBarLabel(store: store)
-        }
-        .menuBarExtraStyle(.menu)
+        // macOS 13–14 无法抑制登录启动时首个 Window 场景，也不能使用 macOS 15 的
+        // PanelScene。这里只放一个不产生窗口和菜单栏图标的 Settings 场景占位；
+        // 菜单栏主图标与弹窗统一由 AppDelegate 中的 MainStatusItem 管理，
+        // 菜单栏上只会有主图标和可选的 Token 监控。
+        Settings { EmptyView() }
     }
 }
 
@@ -224,22 +225,6 @@ private struct PanelScene: FrontendScene {
         .windowResizability(.contentMinSize)
         .defaultLaunchBehavior(.suppressed)
         .restorationBehavior(.disabled)
-    }
-}
-
-/// macOS 13–14 保留原先的菜单场景，避免登录启动时自动弹出活动窗口。
-private struct MenuBarLabel: View {
-    @ObservedObject var store: ConfigStore
-    @ObservedObject private var updater = UpdateChecker.shared
-    @ObservedObject private var preferences = CorePreferences.shared
-
-    var body: some View {
-        let failed = store.serverError != nil
-        let running = store.runningPort != nil
-        let version = updater.availableRelease?.version
-        Image(systemName: MenuPresentation.statusSymbol(failed: failed, running: running, updateAvailable: version != nil))
-            .accessibilityLabel(MenuPresentation.accessibilityLabel(
-                failed: failed, running: running, updateVersion: version, mode: preferences.mode))
     }
 }
 
@@ -353,144 +338,5 @@ enum MenuPresentation {
             characters.append(character)
         }
         return String(characters.reversed()).trimmingCharacters(in: .whitespaces)
-    }
-}
-
-struct PanelMenuButton: View {
-    let running: Bool
-    let failed: Bool
-    var mode: CoreMode = .local
-    let action: () -> Void
-
-    private var status: String { MenuPresentation.statusText(failed: failed, running: running, mode: mode) }
-    private var panelTitle: Text {
-        // 正常运行只显示圆点；未运行 / 未连接 / 失败直接写出状态文字。
-        var indicator = AttributedString(running && !failed ? "•" : status)
-        indicator.foregroundColor = failed ? AppDesign.danger : running ? AppDesign.success : Color.secondary
-        return Text("EZ Switch 面板…  ") + Text(indicator)
-    }
-
-    var body: some View {
-        Button(action: action) {
-            Label { panelTitle } icon: { Image(systemName: "gearshape") }
-        }
-        .help(status)
-        .accessibilityLabel("EZ Switch 面板，\(status)")
-    }
-}
-
-struct MenuView: View {
-    @ObservedObject var store: ConfigStore
-    @ObservedObject private var updater = UpdateChecker.shared
-    @ObservedObject private var preferences = CorePreferences.shared
-
-    /// 三组：面板入口与状态提示 → 路由 → 退出。顶层可点项都带同一套单色符号，
-    /// 文本列因此对齐；长名称截断，全称放进提示。
-    var body: some View {
-        PanelMenuButton(running: store.runningPort != nil, failed: store.serverError != nil,
-                        mode: preferences.mode) {
-            AppWindowCoordinator.shared.showSettings(store: store)
-        }
-        if let error = store.serverError {
-            Button {} label: {
-                Label(MenuPresentation.truncated(error, limit: MenuPresentation.errorLimit, edge: .end),
-                      systemImage: "exclamationmark.triangle")
-            }
-            .disabled(true)
-            .help(error)
-        }
-        if let release = updater.availableRelease {
-            Button {
-                AppWindowCoordinator.shared.showSettings(store: store, section: .general)
-            } label: {
-                Label("新版本 \(release.version) 可用…", systemImage: "arrow.down.circle")
-            }
-        }
-
-        Divider()
-
-        routeSection
-
-        Divider()
-
-        Button {
-            NSApplication.shared.terminate(nil)
-        } label: {
-            Label("退出 \(AppBrand.name)", systemImage: "power")
-        }
-        .keyboardShortcut("q")
-    }
-
-    /// 路由组：小标题 + 每条路由一个子菜单。没有路由时给出去向，不留空白。
-    @ViewBuilder
-    private var routeSection: some View {
-        let sections = MenuPresentation.routeSections(store.config.fakes, groups: store.groups(.route)) {
-            store.groupID(.route, member: $0)
-        }
-        if sections.isEmpty {
-            Text("暂无路由，请在面板中添加")
-        } else {
-            ForEach(sections) { section in
-                if section.id != sections.first?.id { Divider() }
-                Text(MenuPresentation.truncated(section.title, limit: MenuPresentation.candidateLimit))
-                    .help(section.title)
-                ForEach(section.routes) { fake in
-                    routeMenu(fake)
-                }
-            }
-        }
-    }
-
-    /// 标题固定为「路由名 当前模型」：当前模型用次色，子菜单里再用勾选标出。
-    private func routeMenu(_ fake: FakeModel) -> some View {
-        let current = menuRouteLabel(fake)
-        return Menu {
-            candidateItems(fake)
-        } label: {
-            // 原生菜单标签不承载 TimelineView 的定时更新。
-            Label {
-                Text(MenuPresentation.truncated(fake.fakeModelID, limit: MenuPresentation.routeNameLimit))
-                    + Text(gray("  " + MenuPresentation.truncated(current, limit: MenuPresentation.currentRouteLimit)))
-            } icon: {
-                Image(systemName: "arrow.triangle.branch")
-            }
-        }
-        .help("\(fake.fakeModelID)：\(current)")
-        .accessibilityLabel("\(fake.fakeModelID)，当前 \(current)")
-    }
-
-    /// 候选保持路由内的优先顺序；勾选即当前选项，再次点击已选项不会取消。
-    @ViewBuilder
-    private func candidateItems(_ fake: FakeModel) -> some View {
-        let candidates = fake.orderedRemoteIDs.compactMap { id in
-            store.config.remotes.first { $0.id == id }
-        }
-        if candidates.isEmpty {
-            Text("尚未添加模型")
-        } else {
-            ForEach(candidates) { remote in
-                Toggle(isOn: Binding(
-                    get: { store.router.activeRemoteID(fakeID: fake.id) == remote.id },
-                    set: { isOn in
-                        if isOn { store.selectRouteModel(fakeID: fake.id, remoteID: remote.id) }
-                    }
-                )) {
-                    Text(MenuPresentation.truncated(remote.routeLabel, limit: MenuPresentation.candidateLimit))
-                }
-                .help(remote.routeLabel)
-            }
-        }
-    }
-
-    private func menuRouteLabel(_ fake: FakeModel) -> String {
-        let activeID = store.router.activeRemoteID(fakeID: fake.id)
-        return store.config.remotes.first(where: { $0.id == activeID })?.routeLabel ?? "未绑定"
-    }
-
-    /// 菜单项文本的灰色部分（menu 里 AttributedString 的颜色才能保留）
-    private func gray(_ s: String) -> AttributedString {
-        var a = AttributedString(s)
-        a.foregroundColor = .secondary
-        return a
     }
 }

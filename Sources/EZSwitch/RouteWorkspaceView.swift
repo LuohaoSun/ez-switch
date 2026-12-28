@@ -646,14 +646,7 @@ struct RouteWorkspaceView: View {
                     .truncationMode(.middle)
             } accessory: {
                 HStack(spacing: 8) {
-                    Toggle("自动切换", isOn: Binding(
-                        get: { store.config.fakes.first(where: { $0.id == fake.id })?.autoFallback ?? false },
-                        set: { store.setRouteTargets(fakeID: fake.id, remoteIDs: fake.orderedRemoteIDs, autoFallback: $0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .controlSize(.small)
-                    .font(.caption)
-                    .help("当前模型发生可重试的错误时，自动切换到下一个候选模型")
+                    RouteAutoFallbackToggle(store: store, route: fake)
                     Menu {
                         routeMenu(fake)
                     } label: {

@@ -9,7 +9,6 @@ import sys
 
 root = Path(sys.argv[1])
 rules = [
-    ("Quota", re.compile(r"\bQuota(?:Extension|Monitor|Account|Service|Provider|Summary|Meter|Period|Result|Command|Popover|Pane|Error)\w*")),
     ("Free", re.compile(r"\b(?:FreeExtension|FreeMerge|FreeSettings)\b")),
     ("CLI", re.compile(r"\bCLI(?:Extension|Control|Install|Usage)\w*|\bhandleCLICommand\w*")),
     ("TPS", re.compile(r"\b(?:TPSExtension|TPSMonitor|ActivityThroughput|ActivityMonitorMode|ActivityRateScale)\w*")),

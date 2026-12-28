@@ -20,9 +20,6 @@ enum BuiltinExtensions {
         #if EZSWITCH_TPS_EXTENSION
         entries.append(TPSExtension.pane)
         #endif
-        #if EZSWITCH_QUOTA_EXTENSION
-        entries.append(QuotaExtension.pane)
-        #endif
         return entries
     }
 
@@ -55,17 +52,6 @@ enum BuiltinExtensions {
         #endif
         #if EZSWITCH_TPS_EXTENSION
         TPSExtension.shared.start(in: store)
-        #endif
-        #if EZSWITCH_QUOTA_EXTENSION
-        QuotaExtension.shared.start(in: store)
-        #endif
-    }
-
-    @MainActor static func subscriptionReply(body: Data, store: ConfigStore) async throws -> Data? {
-        #if EZSWITCH_QUOTA_EXTENSION
-        return try await QuotaService.shared.reply(body: body, store: store)
-        #else
-        return nil
         #endif
     }
 

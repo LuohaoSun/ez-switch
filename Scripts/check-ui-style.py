@@ -40,6 +40,7 @@ PRIMARY_PAGES = (
     "GeneralPane.swift",
     "UsageView.swift",
     "PerformanceView.swift",
+    "Quota/QuotaViews.swift",
     "ActivityRequestList.swift",
     "LogWindowView.swift",
     "ExtensionCard.swift",
