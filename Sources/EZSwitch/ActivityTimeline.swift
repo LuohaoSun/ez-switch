@@ -19,22 +19,19 @@ enum ActivityWindow: Int, CaseIterable {
 
 enum ActivityFilter: String, CaseIterable {
     case all = "全部", active = "进行中", failed = "失败", fallback = "自动切换", slow = "慢请求", stalled = "输出停顿"
+    /// 筛选以「一行 = 一次上游尝试」为单位：命中与否只看这一行自己，不沿请求展开整组。
     func includes(_ row: ActivityRowModel) -> Bool {
         switch self {
         case .all: return true
         case .active: return row.isActive
-        case .failed:
-            // 自动切换前失败的旧尝试以 `.fallenBack` 保留；请求最终成功时也不隐藏。
-            // 请求级行（筛选缓存按它判定整组）检查尝试链，命中后同组所有 attemptRows 都保留。
-            if row.phase == .failed { return true }
-            if row.phase == .fallenBack {
-                return row.attemptResult.map { $0.isFailedAttempt } ?? true
-            }
-            return row.attempts.contains { $0.outcome.isFailedAttempt }
-        case .fallback: return row.didFallback
+        // 只命中失败行本身：最终失败的请求，或自动切换前失败并被保留的那次尝试。
+        case .failed: return row.isFailureRow
+        // 发生过自动切换的请求，其每次尝试行都保留，各自成行。
+        case .fallback: return row.didFallback || row.attemptCount > 1
         case .stalled: return row.isStalled
         case .slow:
-            let wait = row.performance?.effectiveTTFTMS ?? row.firstOutputMS.map {
+            let ttft = row.isAttemptRow ? row.performance?.ttftMS : row.performance?.effectiveTTFTMS
+            let wait = ttft ?? row.firstOutputMS.map {
                 Double(max(0, row.elapsedMS - (row.currentAttemptMS ?? row.elapsedMS)) + $0)
             }
             return (wait ?? (row.isActive ? Double(row.elapsedMS) : 0)) >= Double(ActivityLimits.slowMS)
@@ -42,11 +39,11 @@ enum ActivityFilter: String, CaseIterable {
     }
     var help: String {
         switch self {
-        case .slow: return "从请求开始到首个有效输出已等待至少 5 秒，包含自动切换等待"
+        case .slow: return "该行从开始到首个有效输出已等待至少 5 秒；进行中按已等待时长"
         case .stalled: return "已开始生成，连续 10 秒没有有效输出。心跳不计入输出。"
-        case .failed: return "最终失败，或自动切换前尝试失败的请求（最终成功也计入）；同一请求只计一次"
-        case .fallback: return "发生过自动切换的请求，包含整条尝试链"
-        default: return "按请求计数，同一请求的多次尝试只计一次"
+        case .failed: return "只显示失败的尝试，即使后续切换成功也会保留"
+        case .fallback: return "显示发生自动切换的请求所包含的每次尝试"
+        default: return "每次尝试单独计数"
         }
     }
 }
@@ -83,7 +80,8 @@ struct ActivityBand: Equatable {
         }
         let length = max(1, duration)
         switch row.phase {
-        case .failed, .fallenBack: add(.failed, 0, length)
+        case .failed: add(.failed, 0, length)
+        case .fallenBack: add(row.isFailureRow ? .failed : .neutral, 0, length)
         case .cancelled: add(.neutral, 0, length)
         default:
             let first = row.firstOutputMS.map(Double.init) ?? UsagePerformance.validDuration(row.performance?.ttftMS)
@@ -139,33 +137,58 @@ struct ActivityLane: Identifiable {
 
     var help: String {
         let row = request
-        var lines = ["#\(row.shortID) · \(row.routeName) · \(provider) · \(model)",
-                     "\(row.progressHelp ?? row.statusText) · 总耗时 \(row.durationText)",
-                     "TTFT \(row.ttftText) · TPS \(row.tpsExcludingTTFTText)"]
-        if row.attempts.count > 1 {
-            for attempt in row.attempts {
-                let duration = attempt.durationMS.map { ActivityFormat.elapsed(ms: $0) } ?? "—"
-                let status = attempt.outcome == .pending ? "进行中" : attempt.statusPhrase
-                let code = attempt.statusCode.map { "（\($0)）" } ?? ""
-                lines.append("\(attempt.attempt). \(Self.label(attempt.provider)) · \(Self.label(attempt.model)) · \(status)\(code) · \(duration)")
+        // 只描述本行这一次尝试，不再把同一请求的其它尝试拼接进来。
+        var lines = ["#\(row.shortID) · \(row.routeName) · \(provider) · \(model)"]
+        let state = row.progressHelp ?? row.statusText
+        if row.attemptCount > 1 {
+            lines.append("第 \(row.attemptIndex)/\(row.attemptCount) 次尝试 · \(state) · 本次耗时 \(row.durationText)")
+            if row.requestElapsedMS > 0 {
+                lines.append("请求总耗时 \(ActivityFormat.elapsed(ms: row.requestElapsedMS))")
             }
+        } else {
+            lines.append("\(state) · 耗时 \(row.durationText)")
         }
+        if let error = row.failureLogLine { lines.append(error) }
+        lines.append("TTFT \(row.ttftText) · TPS \(row.tpsExcludingTTFTText)")
         return lines.joined(separator: "\n")
     }
 }
 
 extension ActivityViewModel {
+    /// 时间线按行绘制：每次上游尝试一条 lane，各有独立状态、耗时与时间条。
+    /// 顺序保持原有导航：进行中的请求组在前（新 → 旧），已结束的按结束时间新 → 旧，
+    /// 同一请求的尝试行相邻并按尝试序号新 → 旧；超出时间范围的行按各自结束时刻退出。
     var lanes: [ActivityLane] {
-        let attempts = Dictionary(grouping: rows, by: \.groupID)
-        let requests = filteredRequests
-        let finished = requests.filter { !$0.isActive }.sorted { ($0.endedAt ?? $0.startedAt) > ($1.endedAt ?? $1.startedAt) }
-        let ordered = requests.filter(\.isActive) + finished
-        return ordered.compactMap { request in
-            if let end = request.endedAt, generatedAt.timeIntervalSince(end) >= Double(timeWindow.rawValue) { return nil }
-            let bands = (attempts[request.id] ?? [request]).reversed().flatMap {
-                ActivityBand.make($0, now: generatedAt, window: timeWindow)
+        let span = Double(timeWindow.rawValue)
+        let matching = visibleRows.filter { row in
+            guard let end = row.endedAt else { return true }
+            return generatedAt.timeIntervalSince(end) < span
+        }
+        let grouped = Dictionary(grouping: matching, by: \.groupID)
+        let requestsByID = Dictionary(requestRows.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        // 请求组先按 requestRows 的既有顺序（开始时间新 → 旧）登记，再补上快照外的手工行。
+        var order: [UUID] = []
+        var seen = Set<UUID>()
+        for request in requestRows where grouped[request.id] != nil {
+            if seen.insert(request.id).inserted { order.append(request.id) }
+        }
+        for row in matching where seen.insert(row.groupID).inserted { order.append(row.groupID) }
+        func isActive(_ id: UUID) -> Bool {
+            requestsByID[id]?.isActive ?? (grouped[id]?.contains(where: \.isActive) ?? false)
+        }
+        func endedAt(_ id: UUID) -> Date {
+            if let end = requestsByID[id]?.endedAt { return end }
+            return grouped[id]?.compactMap(\.endedAt).max() ?? grouped[id]?.first?.startedAt ?? .distantPast
+        }
+        let active = order.filter(isActive)
+        let finished = order.enumerated().filter { !isActive($0.element) }.sorted { a, b in
+            let lhs = endedAt(a.element), rhs = endedAt(b.element)
+            return lhs != rhs ? lhs > rhs : a.offset < b.offset
+        }.map(\.element)
+        return (active + finished).flatMap { id in
+            (grouped[id] ?? []).map { row in
+                ActivityLane(request: row, bands: ActivityBand.make(row, now: generatedAt, window: timeWindow))
             }
-            return ActivityLane(request: request, bands: bands)
         }
     }
 }
@@ -305,14 +328,15 @@ struct ActivityTimeline: View {
                             ForEach(lanes) { lane in
                                 ActivityTimelineLaneRow(
                                     lane: lane,
-                                    accent: model.color(for: lane.request.id),
+                                    // 颜色、高亮与切换都按请求级 ID（尝试行的 groupID）归属，同一请求的各次尝试同色并可互相定位。
+                                    accent: model.color(for: lane.request.groupID),
                                     isHighlighted: model.isRowHighlighted(lane.request),
                                     isRelated: model.isRequestRelated(lane.request),
                                     statusWidth: statusWidth, lineHeight: lineHeight,
                                     window: model.timeWindow, anchor: model.timelineAnchor,
                                     frozenAt: model.timelineFreeze, animate: animate,
                                     compact: compact, onToggle: {
-                                        if let openActivity { openActivity() } else { model.toggle(request: lane.request.id) }
+                                        if let openActivity { openActivity() } else { model.toggle(request: lane.request.groupID) }
                                     })
                                 .transition(animate ? .opacity : .identity)
                             }
@@ -332,7 +356,7 @@ struct ActivityTimeline: View {
                 }
                 if !compact {
                     Spacer()
-                    Text("\(lanes.count) 个请求").monospacedDigit()
+                    Text("\(lanes.count) 行").monospacedDigit()
                 }
             }
             .font(compact ? .caption : ActivityTypeScale.cell).foregroundStyle(.secondary)
@@ -347,7 +371,7 @@ struct ActivityTimeline: View {
             if compact { Text("路由 ID").frame(width: Self.routeWidth, alignment: .leading) }
             else {
                 TimelineLabels()
-                    .help("显示当前或最终供应商。自动切换后，悬停请求行可查看每次尝试的供应商和耗时。")
+                    .help("每行是一次上游尝试，显示该次尝试的供应商与模型；同一请求的多次尝试相邻排列。")
             }
             GeometryReader { proxy in
                 ForEach(compact ? [0, 2, 4] : [0, 1, 2, 3, 4], id: \.self) { i in

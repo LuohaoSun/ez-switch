@@ -24,7 +24,8 @@ enum ActivityProtocolKind: String, Identifiable, CaseIterable {
 
 /// 请求级状态，镜像后端 `ActivityStatus`。
 /// `.receiving` 表示已开始收到并转发上游响应字节，**不代表首字内容已到**。
-/// `.fallenBack` 是展示层状态：该次尝试已被后续候选取代，旧条目保留并标记为「已切换」。
+/// `.fallenBack` 是展示层状态：该次尝试已被后续候选取代。旧条目保留并按自身结局陈述
+/// （失败显示失败与 HTTP 码，不被「已切换」覆盖），展开时再写明切换到了哪里。
 enum ActivityPhase: Equatable {
     case inFlight
     case receiving
@@ -179,7 +180,9 @@ enum ActivityStatusPhrase {
         switch code {
         case 200..<300: return "成功"
         case 400: return "请求无效"
-        case 401, 403: return "鉴权失败"
+        // 403 只说明被拒绝（可能是 WAF、地区限制、额度等），不断言为鉴权失败。
+        case 401: return "鉴权失败"
+        case 403: return "禁止访问"
         case 404: return "未找到"
         case 408: return "超时"
         case 429: return "限流"
@@ -256,6 +259,58 @@ struct ActivityRowModel: Identifiable, Equatable {
 
     var isActive: Bool { phase.isActive }
 
+    /// 本行是否陈述一次失败：最终失败，或自动切换前以 HTTP / 连接 / 传输错误结束的尝试。
+    /// 旧数据缺少尝试结局时，`.fallenBack` 行保守按失败处理（与「失败」筛选口径一致）。
+    var isFailureRow: Bool {
+        if phase == .failed { return true }
+        guard phase == .fallenBack else { return false }
+        if let attemptResult { return attemptResult.isFailedAttempt }
+        return true
+    }
+
+    /// 失败行的状态短语：尝试结局优先于 HTTP 状态（响应头 2xx 但传输中断不会写成「失败 200」），
+    /// HTTP 失败写「失败 + 状态码」；只陈述快照已观测到的状态码 / 结局，不把 403 等翻译成具体原因。
+    private var failureStatusText: String {
+        switch attemptResult ?? .httpError {
+        case .networkError: return "连接失败"
+        case .streamError: return "传输中断"
+        default: break
+        }
+        if let code = failureHTTPStatus { return "失败 \(code)" }
+        return "失败"
+    }
+
+    /// 失败原因的简短描述：HTTP 失败只陈述状态码，没有响应头的失败沿用结局短语。
+    private var attemptFailureDescription: String {
+        let result = attemptResult ?? .httpError
+        if result == .httpError { return failureHTTPStatus.map { "HTTP \($0)" } ?? "无响应" }
+        return ActivityStatusPhrase.phrase(statusCode: statusCode, outcome: result)
+    }
+
+    /// 失败时值得写出来的 HTTP 状态：2xx 响应头之后仍失败（如传输中断）时，状态码不说明原因，不展示。
+    private var failureHTTPStatus: Int? {
+        guard let statusCode, !(200..<300).contains(statusCode) else { return nil }
+        return statusCode
+    }
+
+    /// 展开详情里的失败日志行：原样保留核心给出的脱敏 reason（不按分号等再切分）。
+    /// 旧核心只有 HTTP 状态码时如实说明未提供详情，不猜测原因。
+    var failureLogLine: String? {
+        guard isFailureRow else { return nil }
+        if let reason = failureReason, Self.hasFailureDetail(reason) {
+            return "失败日志：\(reason)"
+        }
+        if let code = failureHTTPStatus { return "未提供失败详情（仅记录了 HTTP \(code)）。" }
+        return "未提供失败详情。"
+    }
+
+    /// 是否带有状态码之外的可展示详情；空串或只有裸 HTTP 状态（旧核心的 `HTTP 403`）都算没有详情。
+    private static func hasFailureDetail(_ reason: String) -> Bool {
+        let trimmed = reason.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        return trimmed.range(of: #"^HTTP\s+\d{3}$"#, options: .regularExpression) == nil
+    }
+
     /// 尝试行归属于哪个请求；请求级行就是自身 ID。
     var groupID: UUID { requestID ?? id }
 
@@ -281,17 +336,14 @@ struct ActivityRowModel: Identifiable, Equatable {
         switch phase {
         case .inFlight: return "等待响应"
         case .receiving: return "接收响应"
-        case .succeeded: return didFallback ? "✓ 切换成功" : "✓ 已完成"
-        case .failed: return "! 失败"
+        // 逐次尝试行只陈述本次尝试的结果；「切换成功」是请求级结论。
+        case .succeeded: return didFallback && !isAttemptRow ? "✓ 切换成功" : "✓ 已完成"
+        case .failed: return "! " + failureStatusText
         case .cancelled: return "已取消"
         case .fallenBack:
-            // 能一眼看出自动切换原因时直接带上状态码；连接类失败用短语兜底。
-            if let statusCode { return "\(statusCode) 已切换" }
-            switch attemptResult {
-            case .networkError: return "↩ 连接失败"
-            case .streamError: return "↩ 传输中断"
-            default: return "↩ 已切换"
-            }
+            // 失败的旧尝试显示失败与 HTTP 码，不被「已切换」覆盖；非失败的旧尝试按自身结局陈述。
+            if isFailureRow { return "! " + failureStatusText }
+            return ActivityStatusPhrase.phrase(statusCode: statusCode, outcome: attemptResult ?? .httpError)
         }
     }
 
@@ -301,10 +353,10 @@ struct ActivityRowModel: Identifiable, Equatable {
         switch phase {
         case .inFlight: return .neutral
         case .receiving: return .active
-        case .succeeded: return didFallback ? .warn : .ok
+        case .succeeded: return didFallback && !isAttemptRow ? .warn : .ok
         case .failed: return .fail
         case .cancelled: return .neutral
-        case .fallenBack: return .warn
+        case .fallenBack: return isFailureRow ? .fail : .warn
         }
     }
 
@@ -346,12 +398,14 @@ struct ActivityRowModel: Identifiable, Equatable {
     var graphStatusText: String {
         if let liveText { return liveText }
         switch phase {
-        case .inFlight: return didFallback ? "切换后等待" : "等待响应"
-        case .receiving: return didFallback ? "切换后接收" : "接收响应"
-        case .succeeded: return didFallback ? "切换成功" : "已完成"
-        case .failed: return "失败"
+        case .inFlight: return didFallback && !isAttemptRow ? "切换后等待" : "等待响应"
+        case .receiving: return didFallback && !isAttemptRow ? "切换后接收" : "接收响应"
+        case .succeeded: return didFallback && !isAttemptRow ? "切换成功" : "已完成"
+        case .failed: return failureStatusText
         case .cancelled: return "已取消"
-        case .fallenBack: return "已切换"
+        case .fallenBack:
+            if isFailureRow { return failureStatusText }
+            return ActivityStatusPhrase.phrase(statusCode: statusCode, outcome: attemptResult ?? .httpError)
         }
     }
 
@@ -396,8 +450,6 @@ struct ActivityRowModel: Identifiable, Equatable {
         case .failed:
             if didFallback, let chain = attemptChainText {
                 lines.append(chain + "，没有可用的候选模型。")
-            } else if let reason = failureReason, !reason.isEmpty {
-                lines.append("\(reason)，没有可用的候选模型。")
             } else {
                 lines.append("上游请求失败，没有可用的候选模型。")
             }
@@ -408,6 +460,8 @@ struct ActivityRowModel: Identifiable, Equatable {
         }
 
         if let progressHelp { lines = [progressHelp] }
+        // 失败日志单独一行：原样保留脱敏 reason；旧核心只有 HTTP 状态时如实说明没有详情。
+        if let log = failureLogLine { lines.append(log) }
         var metrics = detailMetrics(ttft: performance?.requestTTFTMS ?? performance?.ttftMS)
         if attempts.count > 1 { metrics.append("\(attempts.count) 次尝试") }
         if !metrics.isEmpty { lines.append(metrics.joined(separator: " · ")) }
@@ -442,7 +496,9 @@ struct ActivityRowModel: Identifiable, Equatable {
         let ordinal = attemptCount > 1 ? "第 \(attemptIndex)/\(attemptCount) 次尝试" : "本次尝试"
         switch phase {
         case .fallenBack:
-            lines.append("\(ordinal)\(attemptFailurePhrase)，已切换到 \(fallbackTo ?? "下一个候选模型")。")
+            let outcome = isFailureRow ? "失败（\(attemptFailureDescription)）"
+                : ActivityStatusPhrase.phrase(statusCode: statusCode, outcome: attemptResult ?? .httpError)
+            lines.append("\(ordinal)\(outcome)，已切换到 \(fallbackTo ?? "下一个候选模型")。")
         case .inFlight:
             lines.append("\(ordinal)已发送 · 正在等待上游响应。")
         case .receiving:
@@ -450,12 +506,14 @@ struct ActivityRowModel: Identifiable, Equatable {
         case .succeeded:
             lines.append(attemptCount > 1 ? "\(ordinal)成功完成。" : "本次尝试成功完成。")
         case .failed:
-            lines.append("\(ordinal)\(attemptFailurePhrase)，没有可用的候选模型。")
+            lines.append("\(ordinal)失败（\(attemptFailureDescription)），没有可用的候选模型。")
         case .cancelled:
             lines.append("请求已取消（\(ordinal)）。")
         }
 
         if let progressHelp { lines = [progressHelp] }
+        // 失败日志单独一行：原样保留脱敏 reason；旧核心只有 HTTP 状态时如实说明没有详情。
+        if let log = failureLogLine { lines.append(log) }
         let metrics = detailMetrics(ttft: phase == .succeeded ? performance?.ttftMS : nil)
         if !metrics.isEmpty { lines.append(metrics.joined(separator: " · ")) }
 
@@ -464,15 +522,6 @@ struct ActivityRowModel: Identifiable, Equatable {
         }
         if let shapeLine = requestShapeLine { lines.append(shapeLine) }
         return lines
-    }
-
-    /// 失败短语：状态码翻译 + 原始短原因（如 HTTP 429 / NSURLErrorDomain(-1004)）。
-    private var attemptFailurePhrase: String {
-        let result = attemptResult ?? .httpError
-        let phrase = ActivityStatusPhrase.phrase(statusCode: statusCode, outcome: result)
-        guard let reason = failureReason?.trimmingCharacters(in: .whitespacesAndNewlines),
-              !reason.isEmpty, reason != phrase else { return phrase }
-        return "\(phrase)（\(reason)）"
     }
 
     /// 展开区底部：尝试行点明第几次与请求总耗时，请求级行保持原样。
@@ -693,20 +742,15 @@ final class ActivityViewModel: ObservableObject {
         return a.id.uuidString > b.id.uuidString
     }
 
-    /// 只按已缓存的请求级命中集重建表格，保留原有搜索、筛选和进行中优先顺序。
+    /// 按行重建表格缓存：筛选与计数都以「一行 = 一次上游尝试」为单位，不再沿请求展开整组。
+    /// 顺序保持原有分组导航：进行中的请求组在前，同一请求的尝试行相邻（新 → 旧）。
     private func rebuildTableCache() {
         let searched = searchedRows
-        let searchedIDs = Set(searched.map(\.groupID))
-        let requests = query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-            ? requestRows
-            : requestRows.filter { searchedIDs.contains($0.id) }
-        let filtered = requests.filter(filter.includes)
+        let matching = searched.filter(filter.includes)
         filterCounts = Dictionary(uniqueKeysWithValues: ActivityFilter.allCases.map { item in
-            (item, requests.reduce(0) { $0 + (item.includes($1) ? 1 : 0) })
+            (item, searched.reduce(0) { $0 + (item.includes($1) ? 1 : 0) })
         })
-        let ids = Set(filtered.map(\.id))
-        let active = Set(filtered.filter(\.isActive).map(\.id))
-        let matching = searched.filter { ids.contains($0.groupID) }
+        let active = Set(matching.filter(\.isActive).map(\.groupID))
         visibleRows = matching.filter { active.contains($0.groupID) }
             + matching.filter { !active.contains($0.groupID) }
     }
@@ -731,14 +775,6 @@ final class ActivityViewModel: ObservableObject {
         guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return rows }
         return rows.filter { $0.matches(query) }
     }
-
-    var searchedRequests: [ActivityRowModel] {
-        guard !query.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return requestRows }
-        let ids = Set(searchedRows.map(\.groupID))
-        return requestRows.filter { ids.contains($0.id) }
-    }
-
-    var filteredRequests: [ActivityRowModel] { searchedRequests.filter(filter.includes) }
 
     var statusSummary: String {
         if paused { return "显示已暂停" }
@@ -878,7 +914,7 @@ extension ActivityRowModel {
         )
     }
 
-    /// 把一次请求展开成逐次尝试行：最新尝试在最上，旧尝试在下并标记为「已切换」。
+    /// 把一次请求展开成逐次尝试行：最新尝试在最上，旧尝试在下并各自陈述本次尝试的结局。
     /// 同一次请求的所有行共享 `requestID` 与短 ID，排序时保持相邻，不会被并发请求插开。
     static func attemptRows(for request: ActivityRequest, asOf: Date) -> [ActivityRowModel] {
         let attempts = request.attempts
@@ -891,6 +927,8 @@ extension ActivityRowModel {
         let routeName = request.routeName.isEmpty ? request.route : request.routeName
         let shortID = shortID(for: request.id)
         let requestPhase = ActivityPhase(request.status)
+        // 所属请求是否发生过自动切换：每次尝试行都带上，供「自动切换」筛选逐行命中。
+        let requestDidFallback = !request.fallbacks.isEmpty || total > 1
         return (0..<total).reversed().map { index in
             let attempt = attempts[index]
             let isLatest = index == total - 1
@@ -917,7 +955,7 @@ extension ActivityRowModel {
                 upstreamModel: attempt.model,
                 selectedAttempt: isLatest ? request.selectedAttempt : attempt.id,
                 attempts: [],
-                didFallback: false,
+                didFallback: requestDidFallback,
                 tokens: attempt.tokens,
                 performance: attempt.performance,
                 requestShape: request.requestShape,

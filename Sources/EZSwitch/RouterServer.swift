@@ -500,8 +500,8 @@ enum RequestProcessor {
                 if index < compatible.count - 1, disposition != .none,
                    !isImage || [401, 403, 404, 429].contains(status) {
                     let body = isImage ? Data() : await FallbackDiagnostics.readErrorBody(upstream)
-                    let activityReason = UpstreamFailureDetail.extract(
-                        response: upstream.response, body: body, remote: remote) ?? "HTTP \(status)"
+                    let activityReason = isImage ? "图像请求未采集错误正文" : UpstreamFailureDetail.summary(
+                        response: upstream.response, body: body, remote: remote)
                     let reason = "HTTP \(status) \(HTTPURLResponse.localizedString(forStatusCode: status)); \(activityReason)"
                     Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) attempt=\(attempt)/\(compatible.count) failed=\(remote.name) reason=\(reason) disposition=\(disposition) → next=\(compatible[index + 1].remote.name)")
                     // countTokens：复用回退但绝不记账 / 冷却，也不发通知。
@@ -556,8 +556,7 @@ enum RequestProcessor {
                                            reason: nil, tokens: UsageTokens(), performance: nil)
                     return
                 }
-                let nsError = error as NSError
-                let reason = FallbackDiagnostics.clean("\(nsError.domain)(\(nsError.code)): \(error)", remote: remote)
+                let reason = FallbackDiagnostics.transport(error)
                 let next = isImage ? "图像请求不重试" : (index + 1 < compatible.count ? "next=\(compatible[index + 1].remote.name)" : "候选耗尽")
                 Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) attempt=\(attempt)/\(compatible.count) failed=\(remote.name) reason=\(reason) → \(next)")
                 // countTokens：继续尝试下一个候选，但不冷却 / 不记账 / 不通知。
@@ -576,9 +575,8 @@ enum RequestProcessor {
                                            reason: .connectionFailure)
                     }
                 }
-                // 只存域+码，不存 error 描述（可能含 URL/query）。
                 activity.finishAttempt(attempt: attempt, outcome: .networkError, statusCode: nil,
-                                        reason: "\(nsError.domain)(\(nsError.code))",
+                                         reason: reason,
                                         tokens: UsageTokens(), performance: nil)
                 if isImage { break }
             }
@@ -632,6 +630,7 @@ enum RequestProcessor {
         }
 
         var outcome = isSuccess ? "success" : "httpError"
+        var terminalReason: String?
         let cancelUpstream = upstream.cancel
         do {
             // 客户端断开（ProxyHandler.channelInactive）会取消本任务；但流式迭代器
@@ -646,7 +645,7 @@ enum RequestProcessor {
                 var iterator = upstream.body.makeAsyncIterator()
                 while let chunk = try await iterator.next() {
                     if Task.isCancelled { break }
-                    if upstreamFailed, !isImage, errorBody.count < FallbackDiagnostics.bodyLimit {
+                    if !isSuccess, !isImage, errorBody.count < FallbackDiagnostics.bodyLimit {
                         let count = min(chunk.readableBytes, FallbackDiagnostics.bodyLimit - errorBody.count)
                         if let data = chunk.getBytes(at: chunk.readerIndex, length: count) {
                             errorBody.append(contentsOf: data)
@@ -687,25 +686,21 @@ enum RequestProcessor {
                     }
                     outcome = isSuccess ? "success" : "httpError"
                 }
-                if upstreamFailed {
-                    let status = upstream.response.statusCode
-                    let reason = UpstreamFailureDetail.extract(response: upstream.response,
-                                                               body: errorBody, remote: remote) ?? "HTTP \(status)"
-                    Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) failed=\(remote.name) reason=\(reason)；无后续候选，返回上游错误")
-                }
                 Log.shared.log("[\(endpoint.rawValue)] \(fake.fakeModelID) \(upstream.response.statusCode) \(Log.size(bytes)) \(Log.seconds(Date().timeIntervalSince(requestStarted)))")
             } onCancel: {
                 cancelUpstream()
             }
         } catch {
             outcome = Task.isCancelled ? "cancelled" : "streamError"
+            let diagnosis = FallbackDiagnostics.transport(error)
+            if outcome == "streamError" { terminalReason = diagnosis }
             if headWritten {
                 // 头已写出，不能中途换壳：只 log + 关连接
-                Log.shared.log("[\(endpoint.rawValue)] stream error after head: \(error)")
+                Log.shared.log("[\(endpoint.rawValue)] stream error after head: \(diagnosis)")
                 upstream.cancel()
                 try? await channel.close().get()
             } else {
-                Log.shared.log("[\(endpoint.rawValue)] upstream error: \(error)")
+                Log.shared.log("[\(endpoint.rawValue)] upstream error: \(diagnosis)")
                 upstream.cancel()
                 let message = "upstream: \(error)"
                 if isGemini {
@@ -728,14 +723,11 @@ enum RequestProcessor {
                           performance: performance, shape: shape)
         }
         // 活动终结与是否记账无关（countTokens 也终结）。选中 attempt 的 tokens/性能此时才完整。
-        let terminalReason: String?
-        switch outcome {
-        case "httpError":
-            let detail = UpstreamFailureDetail.extract(response: upstream.response, body: errorBody, remote: remote)
-            terminalReason = detail.map { "HTTP \(upstream.response.statusCode); \($0)" }
-                ?? "HTTP \(upstream.response.statusCode)"
-        case "streamError": terminalReason = "streamError"
-        default: terminalReason = nil
+        if outcome == "httpError" {
+            let reason = isImage ? "图像请求未采集错误正文" : UpstreamFailureDetail.summary(
+                response: upstream.response, body: errorBody, remote: remote)
+            terminalReason = reason
+            Log.shared.log("fallback: [\(endpoint.rawValue)] route=\(fake.fakeModelID) failed=\(remote.name) reason=HTTP \(upstream.response.statusCode); \(reason)；返回上游错误")
         }
         activity.complete(attempt: selectedAttempt, statusCode: upstream.response.statusCode,
                           outcome: outcome, reason: terminalReason,

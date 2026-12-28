@@ -383,6 +383,57 @@ struct ActivityIntegrationTests {
 
     // MARK: Upstream failure
 
+    @Test func connectionFailureThenBillingDenialThenSuccessKeepSeparateReasons() async throws {
+        defer { ActivityMockURLProtocol.handler = nil }
+        let upstream = mockSession { request in
+            switch request.url?.host {
+            case "offline.test": return ActivityMockURLProtocol.Reply(error: URLError(.networkConnectionLost))
+            case "denied.test":
+                return ActivityMockURLProtocol.Reply(status: 403,
+                    headers: ["Content-Type": "application/json", "x-request-id": "request-403"],
+                    chunks: [Data(#"{"error":{"type":"forbidden_error","message":"balance billing is disabled for this key; redeem or upgrade a plan to continue"}}"#.utf8)])
+            default: return ActivityMockURLProtocol.Reply(status: 200,
+                headers: ["Content-Type": "application/json"], chunks: [Data("{}".utf8)])
+            }
+        }
+        let candidates = ["offline", "denied", "ok"].map {
+            providerRemote($0, "same-model", baseURL: "https://\($0).test/v1")
+        }
+        let fake = FakeModel(id: UUID(), fakeModelID: "main", displayName: "main", remoteID: candidates[0].id,
+                             fallbackRemoteIDs: candidates.dropFirst().map(\.id))
+        let store = ActivityStore()
+        let server = try start(candidates, fakeModels: [fake], store: store, session: upstream)
+        defer { server.stop() }
+        let port = try #require(server.boundPort)
+        let http = try await post(URLSession(configuration: .ephemeral), port: port,
+                                  path: "/v1/chat/completions", body: #"{"model":"main"}"#)
+        #expect(http.statusCode == 200)
+        let snapshot = await poll(store) { $0.activeCount == 0 && !$0.requests.isEmpty }
+        let attempts = try #require(snapshot.requests.first?.attempts)
+        try #require(attempts.count == 3)
+        #expect(attempts.map(\.outcome) == [.networkError, .httpError, .success])
+        #expect(attempts[0].reason == "网络连接中断（NSURLErrorDomain(-1005)）")
+        #expect(attempts[1].statusCode == 403)
+        let denial = try #require(attempts[1].reason)
+        #expect(denial.contains("balance billing is disabled for this key; redeem or upgrade a plan to continue"))
+        #expect(denial.contains("request-403"))
+        #expect(attempts[2].reason == nil)
+        await MainActor.run {
+            let model = ActivityViewModel()
+            model.apply(snapshot)
+            let lanes = model.lanes
+            #expect(lanes.map(\.provider) == ["ok", "denied", "offline"])
+            #expect(Set(lanes.map(\.id)).count == 3)
+            #expect(lanes.map(\.id) == model.visibleRows.map(\.id))
+            #expect(lanes.first?.help.contains("billing") == false)
+            #expect(lanes.last?.help.contains("-1005") == true)
+            model.filter = .failed
+            #expect(model.lanes.map(\.provider) == ["denied", "offline"])
+            #expect(model.lanes.first?.help.contains(denial) == true)
+            #expect(model.visibleRows.first?.detailLines.contains("失败日志：" + denial) == true)
+        }
+    }
+
     /// Every candidate dies before a response head: the request must reach a terminal
     /// `failed` state instead of lingering forever in-flight.
     @Test func upstreamConnectionFailureFinalizesRequestAsFailed() async throws {

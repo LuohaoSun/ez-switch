@@ -56,10 +56,16 @@ final class SystemAutoFallbackNotificationClient: NSObject, AutoFallbackNotifica
     }
 }
 
-/// 通知文案：只暴露 route/from/to 与数值化原因，过滤控制字符并截断。
+/// 通知文案：标题只放路由名；正文第一行是出错候选与数值化原因，第二行是即将尝试的候选。
 enum AutoFallbackNotificationContent {
-    static let title = "模型自动切换"
     static let fieldLimit = 60
+
+    /// 「路由 · 自动切换」；路由名为空时退回到目标候选标签。
+    static func title(for event: AutoFallbackEvent) -> String {
+        let route = collapsed(event.route)
+        let subject = route.isEmpty ? sanitize(event.to) : truncate(route)
+        return "\(subject) · 自动切换"
+    }
 
     static func reasonText(_ reason: AutoFallbackEvent.Reason) -> String {
         switch reason {
@@ -69,20 +75,41 @@ enum AutoFallbackNotificationContent {
     }
 
     static func body(for event: AutoFallbackEvent) -> String {
-        let route = sanitize(event.route), from = sanitize(event.from), to = sanitize(event.to)
-        // 明确“正在尝试”，避免被读成已成功切换。
-        return "\(route)：\(from) → \(to)，\(reasonText(event.reason))\n正在尝试 \(to)"
+        let route = collapsed(event.route)
+        let source = collapsed(event.from), target = collapsed(event.to)
+        let a = splitProviderModel(source), b = splitProviderModel(target)
+        var from = a.model == route ? a.provider : source
+        var to = b.model == route ? b.provider : target
+        // 比较完整模型名后再截断，避免长前缀相同的两个模型被当成同一模型。
+        if a.model == b.model, a.provider != b.provider {
+            from = a.provider
+            to = b.provider
+        } else if a.provider == b.provider, a.model != b.model {
+            to = b.model
+        }
+        if to == from { to = target }
+        let verb = event.reason == .connectionFailure ? "" : "返回 "
+        return "\(sanitize(from)) \(verb)\(reasonText(event.reason))\n正在尝试 \(sanitize(to))"
     }
 
     static func sanitize(_ raw: String, limit: Int = fieldLimit) -> String {
+        let collapsed = collapsed(raw)
+        guard !collapsed.isEmpty else { return "—" }
+        return truncate(collapsed, limit: limit)
+    }
+
+    /// 去掉控制字符，并把剩余空白折叠成单个空格。
+    private static func collapsed(_ raw: String) -> String {
         let filtered = raw.unicodeScalars.filter {
             !CharacterSet.controlCharacters.contains($0) && !CharacterSet.illegalCharacters.contains($0)
         }
-        let collapsed = String(String.UnicodeScalarView(filtered))
+        return String(String.UnicodeScalarView(filtered))
             .split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
-        guard !collapsed.isEmpty else { return "—" }
-        guard collapsed.count > limit else { return collapsed }
-        return String(collapsed.prefix(limit)) + "…"
+    }
+
+    private static func truncate(_ text: String, limit: Int = fieldLimit) -> String {
+        guard text.count > limit else { return text }
+        return String(text.prefix(limit)) + "…"
     }
 }
 
@@ -144,7 +171,7 @@ final class AutoFallbackNotificationService: ObservableObject {
     /// 由 `RouterServer.onAutoFallback` 经 MainActor 派发；关闭时同步丢弃。
     func receive(_ event: AutoFallbackEvent) {
         guard isEnabled else { return }
-        let title = AutoFallbackNotificationContent.title
+        let title = AutoFallbackNotificationContent.title(for: event)
         let body = AutoFallbackNotificationContent.body(for: event)
         // 每次事件唯一 id：同一 requestID 的连续切换不能让系统互相替换。
         let identifier = "\(event.requestID.uuidString)-\(UUID().uuidString)"

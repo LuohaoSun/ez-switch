@@ -74,9 +74,10 @@ enum ActivityEmphasis {
 
 extension ActivityRowModel {
     var emphasis: ActivityEmphasis {
-        if phase == .failed || phase == .fallenBack || isStalled { return .alert }
+        // 失败行（含自动切换前失败的旧尝试）按失败强调；「切换」本身只对请求级行算异常。
+        if isFailureRow || phase == .fallenBack || isStalled { return .alert }
         if isActive { return ActivityFilter.slow.includes(self) ? .alert : .live }
-        return didFallback ? .alert : .quiet
+        return didFallback && !isAttemptRow ? .alert : .quiet
     }
 
     /// 表格 / 时间线显示的状态文字：正常结束的「✓ 」前缀只是成功噪音，去掉；

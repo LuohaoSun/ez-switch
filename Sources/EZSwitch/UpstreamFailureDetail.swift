@@ -10,24 +10,47 @@ enum UpstreamFailureDetail {
     private static let maximumBodyBytes = 64 * 1024
     private static let maximumResultLength = 400
     private static let maximumMessageScalars = 240
+    /// summary 允许“完整检查后截短展示”的长文本上限；超过上限仍整条丢弃。
+    private static let maximumLongMessageScalars = 2000
+    /// summary 展示长消息时截短到的最大长度。
+    private static let summaryMessageMaximum = 200
     private static let maximumValidationItems = 3
 
     static func extract(response: HTTPURLResponse, body: Data, remote: RemoteModel) -> String? {
-        guard (400..<600).contains(response.statusCode), !body.isEmpty, body.count <= maximumBodyBytes else {
-            return nil
-        }
-        // JSONSerialization strips an embedded U+FEFF during decoding. Reject its UTF-8 bytes
-        // before parsing so invisible content cannot be normalized into apparently safe text.
-        guard body.range(of: Data([0xEF, 0xBB, 0xBF])) == nil else { return nil }
-        if let contentType = response.value(forHTTPHeaderField: "Content-Type"),
-           contentType.split(separator: ";", maxSplits: 1).first?.lowercased().contains("html") == true {
-            return nil
-        }
-        guard let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] else {
-            return nil
-        }
+        compose(response: response, body: body, remote: remote, mode: .extract)
+    }
 
+    /// 供日志 / 活动记录展示的摘要，始终返回可展示文本，不含 HTTP 状态码。
+    ///
+    /// 复用 extract 已验证的安全字段与 request-id / retry-after 校验，并额外支持白名单内的
+    /// 纯文本固定错误（只输出固定文案，不回显原文），以及检查完整文本后再截短的长安全 JSON
+    /// message。无法提取正文详情时，用面向普通用户的中文句子说明原因（无正文 / 网页 /
+    /// 无法解析 / 没有可安全展示的字段），并保留已验证的头部字段。
+    static func summary(response: HTTPURLResponse, body: Data, remote: RemoteModel) -> String {
+        compose(response: response, body: body, remote: remote, mode: .summary)
+            ?? MissingBodyReason.unparsed.rawValue
+    }
+
+    private enum Mode: Equatable {
+        case extract
+        case summary
+    }
+
+    /// 无法提取正文安全详情时的原因；只会出现在 summary 结果中。
+    private enum MissingBodyReason: String {
+        case empty = "上游没有返回任何正文"
+        case html = "上游返回的是网页而不是错误详情"
+        case unparsed = "上游返回的内容无法解析"
+        case noSafeField = "上游返回的错误详情没有可安全展示的信息"
+    }
+
+    /// extract 与 summary 共用的提取过程；返回拼好的文本，extract 下可能为 nil。
+    private static func compose(response: HTTPURLResponse, body: Data, remote: RemoteModel,
+                                mode: Mode) -> String? {
+        let isSummary = mode == .summary
+        let isErrorStatus = (400..<600).contains(response.statusCode)
         let guarder = ContentGuard(remote: remote)
+
         var coreParts: [String] = []
         var seen = Set<String>()
         func add(_ part: String?) {
@@ -35,45 +58,87 @@ enum UpstreamFailureDetail {
             coreParts.append(part)
         }
 
-        let error = object["error"] as? [String: Any]
-        if let raw = error?["message"] as? String, let message = guarder.message(raw) {
-            add("message=\(message)")
-        }
-        for key in ["message", "detail", "error"] {
-            if let raw = object[key] as? String, let message = guarder.message(raw) {
-                add("\(key)=\(message)")
-            }
-        }
-        if let details = object["detail"] as? [Any] {
-            var count = 0
-            for entry in details {
-                guard count < maximumValidationItems,
-                      let fields = entry as? [String: Any],
-                      let rendered = guarder.validationDetail(fields) else { continue }
-                let before = coreParts.count
-                add("detail=\(rendered)")
-                if coreParts.count != before { count += 1 }
-            }
-        }
-        if let error {
-            for key in ["type", "code", "param"] {
-                if let value = error[key], let clean = guarder.errorField(key, value) {
-                    add("\(key)=\(clean)")
+        var parsedEnvelope = false
+        var missing: MissingBodyReason?
+
+        if body.isEmpty {
+            missing = .empty
+        } else if body.count > maximumBodyBytes || body.range(of: Data([0xEF, 0xBB, 0xBF])) != nil {
+            // JSONSerialization strips an embedded U+FEFF during decoding. Reject its UTF-8 bytes
+            // before parsing so invisible content cannot be normalized into apparently safe text.
+            missing = .unparsed
+        } else if hasHTMLContentType(response) {
+            missing = .html
+        } else if let object = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
+            parsedEnvelope = true
+            // 非错误状态（例如 200）绝不读取错误字段，避免把正常响应 / 聊天内容当成错误壳。
+            if isErrorStatus {
+                func addMessage(_ key: String, _ raw: String?) {
+                    guard let raw else { return }
+                    let message = isSummary
+                        ? guarder.longMessage(raw, maximum: summaryMessageMaximum)
+                        : guarder.message(raw)
+                    add(message.map { "\(key)=\($0)" })
+                }
+                let error = object["error"] as? [String: Any]
+                addMessage("message", error?["message"] as? String)
+                for key in ["message", "detail", "error"] {
+                    addMessage(key, object[key] as? String)
+                }
+                if let details = object["detail"] as? [Any] {
+                    var count = 0
+                    for entry in details {
+                        guard count < maximumValidationItems,
+                              let fields = entry as? [String: Any],
+                              let rendered = guarder.validationDetail(fields, clipsLongMessages: isSummary)
+                        else { continue }
+                        let before = coreParts.count
+                        add("detail=\(rendered)")
+                        if coreParts.count != before { count += 1 }
+                    }
+                }
+                if let error {
+                    for key in ["type", "code", "param"] {
+                        if let value = error[key], let clean = guarder.errorField(key, value) {
+                            add("\(key)=\(clean)")
+                        }
+                    }
                 }
             }
+            if coreParts.isEmpty { missing = .noSafeField }
+        } else if isSummary, let rawText = String(data: body, encoding: .utf8) {
+            // 非 JSON（或非对象 JSON）：先排除网页，再整段匹配纯文本固定错误白名单，绝不回显原文。
+            if looksLikeHTML(rawText) {
+                missing = .html
+            } else if isErrorStatus, let fixed = plainTextError(rawText) {
+                add("message=\(fixed)")
+            } else {
+                missing = .unparsed
+            }
+        } else {
+            missing = .unparsed
         }
 
-        // 头部字段单独校验并预留空间，避免长错误详情挤掉可用的请求 ID / 重试提示。
         let headerParts = guarder.headerParts(response)
-        let headerText = Self.join(headerParts, limit: maximumResultLength)
-        let reserved = headerText.map { $0.count + (coreParts.isEmpty ? 0 : 2) } ?? 0
-        let coreText = Self.join(coreParts, limit: maximumResultLength - reserved)
-        switch (coreText, headerText) {
-        case let (core?, header?): return core + "; " + header
-        case let (core?, nil): return core
-        case let (nil, header?): return header
-        default: return nil
+
+        if !isSummary {
+            // extract 保持原有门控：非错误状态、非 JSON 对象壳都不返回任何内容。
+            guard isErrorStatus, parsedEnvelope else { return nil }
         }
+
+        // summary 没有正文详情时要追加原因，先为其预留空间（头部字段本身上限约 134 字符，不受影响）。
+        let reason = (missing ?? .noSafeField).rawValue
+        let reasonSpace = isSummary ? reason.count + 2 : 0
+        // 头部字段单独校验并预留空间，避免长错误详情挤掉可用的请求 ID / 重试提示。
+        let headerText = Self.join(headerParts, limit: maximumResultLength - reasonSpace)
+        let reserved = headerText.map { $0.count + (coreParts.isEmpty ? 0 : 2) } ?? 0
+        if let coreText = Self.join(coreParts, limit: maximumResultLength - reserved) {
+            return headerText.map { coreText + "; " + $0 } ?? coreText
+        }
+        // extract：没有可展示正文时只返回头部字段（可能为 nil）。
+        // summary：正文没有可展示详情（或字段都因长度被丢弃）时说明原因，并保留已验证的头部字段。
+        guard isSummary else { return headerText }
+        return headerText.map { $0 + "; " + reason } ?? reason
     }
 
     private static func join(_ parts: [String], limit: Int) -> String? {
@@ -84,6 +149,109 @@ enum UpstreamFailureDetail {
             result += separator + part
         }
         return result.isEmpty ? nil : result
+    }
+
+    /// 检查通过后的展示截短：超过上限时保留前缀并以省略号结尾。
+    private static func clip(_ text: String, maximum: Int) -> String {
+        guard text.count > maximum else { return text }
+        let prefix = String(text.prefix(maximum - 1)).trimmingCharacters(in: .whitespaces)
+        return prefix + "…"
+    }
+
+    private static func hasHTMLContentType(_ response: HTTPURLResponse) -> Bool {
+        guard let contentType = response.value(forHTTPHeaderField: "Content-Type") else { return false }
+        return contentType.split(separator: ";", maxSplits: 1).first?.lowercased().contains("html") == true
+    }
+
+    /// 没有 HTML Content-Type 时按正文形态兜底判断网页 / 标记文本；只用于归类原因，不展示原文。
+    private static func looksLikeHTML(_ raw: String) -> Bool {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard trimmed.hasPrefix("<") else { return false }
+        let folded = comparisonText(String(trimmed.prefix(512))).lowercased()
+        guard folded.hasPrefix("<") else { return false }
+        for marker in ["<!doctype", "<html", "<head", "<body", "<title", "<script", "<style", "<!--", "<?xml"] {
+            if folded.hasPrefix(marker) { return true }
+        }
+        var rest = folded.unicodeScalars.dropFirst()
+        guard let first = rest.first else { return false }
+        switch first.value {
+        case 33, 47, 63: return true // "!" / "/" / "?" 开头都是标记文本
+        default: break
+        }
+        guard isASCIIAlphanumeric(first) else { return false }
+        rest = rest.dropFirst()
+        while let scalar = rest.first, isASCIIAlphanumeric(scalar) || scalar.value == 45 || scalar.value == 58 {
+            rest = rest.dropFirst() // 跳过标签名（字母数字、"-"、":"）
+        }
+        guard let boundary = rest.first else { return false }
+        // 标签名之后必须紧跟空白、">" 或 "/"，避免把 "<unknown" 这类普通文本当成网页。
+        return boundary.value == 62 || boundary.value == 47 || boundary.value == 32
+            || boundary.value == 9 || boundary.value == 10 || boundary.value == 13
+    }
+
+    /// 常见的纯文本固定错误。只按整段正文精确匹配并返回固定文案，绝不回显原文。
+    private static let plainTextErrors: [(matches: String, display: String)] = [
+        ("bad request", "Bad request"),
+        ("unauthorized", "Unauthorized"),
+        ("forbidden", "Forbidden"),
+        ("not found", "Not found"),
+        ("method not allowed", "Method not allowed"),
+        ("not allowed", "Method not allowed"),
+        ("request timeout", "Request timed out"),
+        ("request time-out", "Request timed out"),
+        ("timeout", "Request timed out"),
+        ("payload too large", "Request payload too large"),
+        ("request entity too large", "Request payload too large"),
+        ("content too large", "Request payload too large"),
+        ("too many requests", "Too many requests"),
+        ("rate limit exceeded", "Rate limit exceeded"),
+        ("rate limit reached", "Rate limit exceeded"),
+        ("insufficient quota", "Quota exceeded"),
+        ("quota exceeded", "Quota exceeded"),
+        ("exceeded your current quota", "Quota exceeded"),
+        ("invalid api key", "Invalid API key"),
+        ("incorrect api key provided", "Invalid API key"),
+        ("model not found", "Model not found"),
+        ("context length exceeded", "Context length exceeded"),
+        ("maximum context length exceeded", "Context length exceeded"),
+        ("internal server error", "Internal server error"),
+        ("internal error", "Internal server error"),
+        ("bad gateway", "Bad gateway"),
+        ("gateway timeout", "Gateway timed out"),
+        ("gateway time-out", "Gateway timed out"),
+        ("service unavailable", "Service unavailable"),
+        ("service temporarily unavailable", "Service temporarily unavailable"),
+        ("temporarily unavailable", "Service temporarily unavailable"),
+        ("overloaded", "Server is overloaded"),
+        ("server is overloaded", "Server is overloaded"),
+        ("no healthy upstream", "No healthy upstream"),
+        ("upstream request timeout", "Upstream request timed out"),
+        ("upstream connect error or disconnect/reset before headers. reset reason: connection failure",
+         "Upstream connection failed"),
+        ("upstream connect error or disconnect/reset before headers. reset reason: connection termination",
+         "Upstream connection failed")
+    ]
+
+    /// 匹配纯文本固定错误：忽略大小写 / 全半角 / 多余空白，允许结尾标点与 nginx 风格的前导
+    /// 状态码（如 "502 Bad Gateway"）。整段正文不等于白名单短语时返回 nil。
+    private static func plainTextError(_ raw: String) -> String? {
+        guard let text = cleanText(raw, maximumScalars: maximumMessageScalars) else { return nil }
+        var key = comparisonText(text).lowercased()
+        let trailing: Set<Character> = [".", "!", "?", "。"]
+        while let last = key.last, trailing.contains(last) { key.removeLast() }
+        var candidates = [key]
+        if let space = key.firstIndex(of: " ") {
+            let head = key[key.startIndex..<space]
+            if head.unicodeScalars.count == 3, head.unicodeScalars.allSatisfy({ (48...57).contains($0.value) }) {
+                candidates.append(String(key[key.index(after: space)...]))
+            }
+        }
+        for candidate in candidates {
+            if let entry = plainTextErrors.first(where: { $0.matches == candidate }) {
+                return entry.display
+            }
+        }
+        return nil
     }
 
     private static func cleanText(_ raw: String, maximumScalars: Int) -> String? {
@@ -261,9 +429,16 @@ enum UpstreamFailureDetail {
 
         func clippedMessage(_ raw: String, maximum: Int) -> String? {
             guard let text = message(raw) else { return nil }
-            guard text.count > maximum else { return text }
-            let prefix = String(text.prefix(maximum - 1)).trimmingCharacters(in: .whitespaces)
-            return prefix + "…"
+            return UpstreamFailureDetail.clip(text, maximum: maximum)
+        }
+
+        /// summary 专用：对完整文本（有界）做同样的安全检查后再截短展示。
+        /// 先检查后截短，截断不会把凭据 / URL / 回显内容切出检查范围。
+        func longMessage(_ raw: String, maximum: Int) -> String? {
+            guard let text = UpstreamFailureDetail.cleanText(raw, maximumScalars: UpstreamFailureDetail.maximumLongMessageScalars),
+                  !containsConfiguredSecret(text),
+                  !UpstreamFailureDetail.hasUnsafeDisplayContent(text) else { return nil }
+            return UpstreamFailureDetail.clip(text, maximum: maximum)
         }
 
         func metadata(_ raw: String, maximum: Int = 80) -> String? {
@@ -311,9 +486,15 @@ enum UpstreamFailureDetail {
             return joined.count <= 96 ? joined : nil
         }
 
-        func validationDetail(_ fields: [String: Any]) -> String? {
+        func validationDetail(_ fields: [String: Any], clipsLongMessages: Bool = false) -> String? {
             // 有意不读取 input / ctx：它们通常直接携带整段请求或聊天内容。
-            let message = (fields["msg"] as? String).flatMap { clippedMessage($0, maximum: 160) }
+            let rawMessage = fields["msg"] as? String
+            let message: String?
+            if clipsLongMessages {
+                message = rawMessage.flatMap { longMessage($0, maximum: 160) }
+            } else {
+                message = rawMessage.flatMap { clippedMessage($0, maximum: 160) }
+            }
             let type = (fields["type"] as? String).flatMap { metadata($0, maximum: 40) }
             guard message != nil || type != nil else { return nil }
             let path = fields["loc"].flatMap { location($0) }

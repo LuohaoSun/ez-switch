@@ -1,41 +1,28 @@
 import Foundation
 
 struct FallbackDiagnostics {
-    static let bodyLimit = 4096
+    static let bodyLimit = 64 * 1024
 
-    static func clean(_ text: String, remote: RemoteModel) -> String {
-        var value = text
-        for secret in [remote.apiKey] + Array(remote.extraHeaders.values) where !secret.isEmpty {
-            value = value.replacingOccurrences(of: secret, with: "[redacted]")
+    // 不使用 localizedDescription 或 userInfo，它们可能包含请求 URL 和参数。
+    static func transport(_ error: Error) -> String {
+        let ns = error as NSError
+        let code = "\(ns.domain)(\(ns.code))"
+        guard ns.domain == NSURLErrorDomain else { return code }
+        let message: String
+        switch URLError.Code(rawValue: ns.code) {
+        case .timedOut: message = "请求超时"
+        case .cannotFindHost, .dnsLookupFailed: message = "无法解析服务器地址"
+        case .cannotConnectToHost: message = "无法连接服务器"
+        case .networkConnectionLost: message = "网络连接中断"
+        case .notConnectedToInternet: message = "网络不可用"
+        case .secureConnectionFailed: message = "无法建立安全连接"
+        default: return code
         }
-        value = value.components(separatedBy: .whitespacesAndNewlines)
-            .filter { !$0.isEmpty }.joined(separator: " ")
-        return String(value.prefix(400))
-    }
-
-    static func summary(response: HTTPURLResponse, body: Data, remote: RemoteModel) -> String {
-        var parts = ["HTTP \(response.statusCode) \(HTTPURLResponse.localizedString(forStatusCode: response.statusCode))"]
-        if let json = try? JSONSerialization.jsonObject(with: body) as? [String: Any] {
-            let error = json["error"] as? [String: Any] ?? json
-            for key in ["type", "code", "message"] {
-                if let value = error[key], !(value is NSNull) {
-                    parts.append("\(key)=\(value)")
-                }
-            }
-            if let error = json["error"] as? String { parts.append("error=\(error)") }
-        } else if !body.isEmpty {
-            parts.append("body=\(String(decoding: body, as: UTF8.self))")
-        }
-        for name in ["x-request-id", "request-id", "retry-after"] {
-            if let value = response.value(forHTTPHeaderField: name) {
-                parts.append("\(name)=\(value)")
-            }
-        }
-        return clean(parts.joined(separator: "; "), remote: remote)
+        return "\(message)（\(code)）"
     }
 
     static func readErrorBody(_ upstream: UpstreamResponse) async -> Data {
-        await withTaskGroup(of: Data.self) { group in
+        await withTaskGroup(of: Data?.self) { group in
             group.addTask {
                 var data = Data()
                 do {
@@ -51,11 +38,14 @@ struct FallbackDiagnostics {
             }
             group.addTask {
                 try? await Task.sleep(nanoseconds: 1_000_000_000)
-                return Data()
+                return nil
             }
-            let data = await group.next() ?? Data()
-            group.cancelAll()
-            return data
+            for await result in group {
+                group.cancelAll()
+                // 超时时读取任务会结束迭代，仍可返回已经收到的部分。
+                if let result { return result }
+            }
+            return Data()
         }
     }
 }

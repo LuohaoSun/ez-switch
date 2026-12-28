@@ -280,4 +280,179 @@ struct UpstreamFailureDetailTests {
         #expect(UpstreamFailureDetail.extract(response: try response(), body: unsafeMetadata,
                                               remote: noSecrets) == nil)
     }
+
+    // MARK: - summary
+
+    private func noSecrets() -> RemoteModel { remote(apiKey: "", extraHeaders: [:]) }
+
+    private static let emptyBody = "上游没有返回任何正文"
+    private static let htmlBody = "上游返回的是网页而不是错误详情"
+    private static let unparsedBody = "上游返回的内容无法解析"
+    private static let noSafeField = "上游返回的错误详情没有可安全展示的信息"
+
+    private func summary(_ body: String, status: Int = 400, headers: [String: String] = [:],
+                         contentType: String? = "application/json",
+                         remote: RemoteModel? = nil) throws -> String {
+        UpstreamFailureDetail.summary(response: try response(status, headers: headers, contentType: contentType),
+                                      body: Data(body.utf8), remote: remote ?? noSecrets())
+    }
+
+    @Test func summaryReusesSafeJsonFieldsAndVerifiedHeadersWithoutStatus() throws {
+        let body = data(#"{"error":{"type":"invalid_request_error","code":"model_not_found","param":"model","message":"The model `missing-model` does not exist"},"debug":{"raw":"arbitrary object"},"choices":[{"message":{"content":"private chat"}}]}"#)
+        let result = UpstreamFailureDetail.summary(
+            response: try response(headers: ["x-request-id": "req_abc123", "Retry-After": "30"]),
+            body: body, remote: remote())
+
+        #expect(result == "message=The model `missing-model` does not exist; type=invalid_request_error; "
+                          + "code=model_not_found; param=model; request-id=req_abc123; retry-after=30")
+        #expect(!result.contains("arbitrary object"))
+        #expect(!result.contains("private chat"))
+        #expect(!result.contains("HTTP"))
+        #expect(!result.contains("400"))
+        #expect(!result.contains("\n"))
+    }
+
+    @Test func summaryExplainsWhyNoBodyDetailCouldBeExtracted() throws {
+        #expect(try summary("") == Self.emptyBody)
+        #expect(try summary("<!doctype html><html><body>Bad Gateway</body></html>", contentType: "text/html")
+                == Self.htmlBody)
+        // 没有 HTML Content-Type 时按形态识别网页，且不会被当成白名单纯文本错误。
+        #expect(try summary("<html><body>503 Service Unavailable</body></html>") == Self.htmlBody)
+        #expect(try summary(#"{"message":"Looks like JSON"}"#, contentType: "text/html") == Self.htmlBody)
+        #expect(try summary("Bad Request: plain text", contentType: "text/plain") == Self.unparsedBody)
+        #expect(try summary(#"{"error":"unfinished"#) == Self.unparsedBody)
+        #expect(try summary(#"[{"message":"array is not an error envelope"}]"#) == Self.unparsedBody)
+        #expect(try summary(#""message""#) == Self.unparsedBody)
+        #expect(try summary("Too Many Requests\u{202E}", contentType: "text/plain") == Self.unparsedBody)
+        #expect(try summary("{}") == Self.noSafeField)
+        #expect(try summary(#"{"status":"error","code":"bad_request"}"#) == Self.noSafeField)
+        #expect(try summary(#"{"error":{"message":123}}"#) == Self.noSafeField)
+        #expect(try summary(#"{"error":{"message":"Rejected sk-remote-private-key-12345"}}"#,
+                            remote: remote()) == Self.noSafeField)
+
+        // 与 extract 一致：BOM、超大正文、非错误状态都不解析正文。
+        let bom = Data([0xEF, 0xBB, 0xBF]) + data(#"{"message":"Looks like JSON"}"#)
+        #expect(UpstreamFailureDetail.summary(response: try response(), body: bom, remote: noSecrets()) == Self.unparsedBody)
+        #expect(UpstreamFailureDetail.summary(response: try response(),
+                                              body: Data(repeating: 0x61, count: 64 * 1024 + 1),
+                                              remote: noSecrets()) == Self.unparsedBody)
+        #expect(try summary(#"{"message":"Not an upstream failure"}"#, status: 200) == Self.noSafeField)
+        #expect(try summary(#"{"error":{"message":"VISIBLE-CHAT-CONTENT"}}"#, status: 302) == Self.noSafeField)
+    }
+
+    @Test func summaryKeepsVerifiedHeadersNextToTheBodyReason() throws {
+        let headers = ["x-request-id": "req_header_42", "Retry-After": "60"]
+        let prefix = "request-id=req_header_42; retry-after=60; "
+        #expect(try summary("", headers: headers) == prefix + Self.emptyBody)
+        #expect(try summary("<!doctype html><html></html>", headers: headers, contentType: "text/html")
+                == prefix + Self.htmlBody)
+        #expect(try summary("Bad Request: plain text", headers: headers, contentType: "text/plain")
+                == prefix + Self.unparsedBody)
+        #expect(try summary("{}", headers: headers) == prefix + Self.noSafeField)
+
+        // 未通过校验的头部字段照旧丢弃，只保留安全的那些。
+        #expect(try summary("", headers: ["x-request-id": "bad id with spaces", "retry-after": "999999999"])
+                == Self.emptyBody)
+        let configured = remote(apiKey: "", extraHeaders: ["X-Custom-ID": "header-secret-98765"])
+        let secretRequestID = try summary("{}", headers: ["x-request-id": "header-secret-98765", "Retry-After": "60"],
+                                          remote: configured)
+        #expect(secretRequestID == "retry-after=60; " + Self.noSafeField)
+        let fallback = try summary("{}", headers: ["x-request-id": "https://evil.example/key",
+                                                   "request-id": "req_multi_99", "retry-after": "-1"],
+                                   remote: configured)
+        #expect(fallback == "request-id=req_multi_99; " + Self.noSafeField)
+    }
+
+    @Test func summaryRecognizesWhitelistedPlainTextErrorsWithoutEchoingTheBody() throws {
+        let cases: [(body: String, expected: String)] = [
+            ("Bad Gateway", "message=Bad gateway"),
+            ("502 Bad Gateway\n", "message=Bad gateway"),
+            ("503 Service Unavailable", "message=Service unavailable"),
+            ("429 Too Many Requests", "message=Too many requests"),
+            ("too many requests.", "message=Too many requests"),
+            ("Internal Server Error", "message=Internal server error"),
+            ("504 Gateway Timeout", "message=Gateway timed out"),
+            ("401 Unauthorized", "message=Unauthorized"),
+            ("Bad   Gateway", "message=Bad gateway"),
+            ("upstream connect error or disconnect/reset before headers. reset reason: connection failure",
+             "message=Upstream connection failed")
+        ]
+        for testCase in cases {
+            #expect(try summary(testCase.body, status: 502, contentType: "text/plain") == testCase.expected,
+                    "body: \(testCase.body)")
+        }
+
+        let withHeaders = try summary("502 Bad Gateway\n", status: 502,
+                                      headers: ["request-id": "req_plain_1", "retry-after": "30"], contentType: "text/plain")
+        #expect(withHeaders == "message=Bad gateway; request-id=req_plain_1; retry-after=30")
+
+        // 任意文本（哪怕包含白名单短语、凭据或 HTML）都不会被回显。
+        for body in ["Bad Gateway: upstream returned sk-live-1234567890abcdef",
+                     "Bad Request: token=hidden",
+                     "Bad Gateway today",
+                     "Bad Gateway header-secret-98765",
+                     "<html><body>503 Service Unavailable</body></html>"] {
+            let result = try summary(body, contentType: "text/plain", remote: remote())
+            #expect(result == (body.hasPrefix("<") ? Self.htmlBody : Self.unparsedBody), "body: \(body)")
+            #expect(!result.contains("Bad"), "body: \(body)")
+            #expect(!result.contains("sk-live"), "body: \(body)")
+            #expect(!result.contains("hidden"), "body: \(body)")
+            #expect(!result.contains("header-secret"), "body: \(body)")
+            #expect(!result.contains("<"), "body: \(body)")
+        }
+
+        // 非错误状态不提取纯文本错误，和 JSON 字段一样保持关闭。
+        #expect(try summary("Too Many Requests", status: 200, contentType: "text/plain") == Self.unparsedBody)
+    }
+
+    @Test func summaryClipsLongSafeJsonMessagesOnlyAfterCheckingTheWholeText() throws {
+        let long = Array(repeating: "reduce request size", count: 14).joined(separator: " ") // 279 chars
+
+        let longBody = try JSONSerialization.data(withJSONObject: ["error": ["message": long, "code": "rate_limited"]])
+        let result = UpstreamFailureDetail.summary(response: try response(), body: longBody, remote: noSecrets())
+        #expect(result.hasPrefix("message=reduce request size reduce request size"))
+        #expect(result.hasSuffix("…; code=rate_limited"))
+        #expect(!result.contains(long))
+        #expect(result.count <= 400)
+
+        // 凭据位于截短点之后：必须先检查完整文本再截短，否则半截文本会被误判为安全。
+        let padding = Array(repeating: "reduce request size", count: 12).joined(separator: " ") // 239 chars
+        let unsafe = padding + " api_key=abcdef1234567890"
+        let unsafeBody = try JSONSerialization.data(withJSONObject: ["error": ["message": unsafe, "code": "safe_code"]])
+        #expect(UpstreamFailureDetail.summary(response: try response(), body: unsafeBody, remote: noSecrets())
+                == "code=safe_code")
+        let unsafeOnly = try JSONSerialization.data(withJSONObject: ["error": ["message": unsafe]])
+        #expect(UpstreamFailureDetail.summary(response: try response(), body: unsafeOnly, remote: noSecrets())
+                == Self.noSafeField)
+
+        // 超过长文本上限（标量数或字节数）仍整条丢弃。
+        for tooLong in [Array(repeating: "word", count: 700).joined(separator: " "),   // 3498 scalars
+                        Array(repeating: "word", count: 1000).joined(separator: " ")] { // 4999 bytes
+            let body = try JSONSerialization.data(withJSONObject: ["message": tooLong])
+            #expect(UpstreamFailureDetail.summary(response: try response(), body: body, remote: noSecrets())
+                    == Self.noSafeField)
+        }
+
+        // FastAPI 校验项的 msg 同样先检查后截短；input / ctx 永不读取。
+        let detailMessage = Array(repeating: "word", count: 60).joined(separator: " ") // 299 chars
+        let payload: [String: Any] = ["detail": [
+            ["type": "value_error", "loc": ["body", "prompt"], "msg": detailMessage, "input": "PRIVATE-CHAT-CONTENT"]
+        ]]
+        let detail = UpstreamFailureDetail.summary(
+            response: try response(), body: try JSONSerialization.data(withJSONObject: payload), remote: noSecrets())
+        #expect(detail.hasPrefix("detail=body.prompt: word word word"))
+        #expect(detail.hasSuffix("… (value_error)"))
+        #expect(!detail.contains("PRIVATE-CHAT-CONTENT"))
+        #expect(!detail.contains(detailMessage))
+    }
+
+    @Test func extractKeepsItsStrictMessageLimitWhileSummaryClips() throws {
+        let long = Array(repeating: "reduce request size", count: 14).joined(separator: " ")
+        let body = try JSONSerialization.data(withJSONObject: ["message": long])
+        #expect(UpstreamFailureDetail.extract(response: try response(), body: body, remote: noSecrets()) == nil)
+        let result = UpstreamFailureDetail.summary(response: try response(), body: body, remote: noSecrets())
+        #expect(result.hasPrefix("message=reduce request size"))
+        #expect(result.hasSuffix("…"))
+        #expect(!result.contains(long))
+    }
 }

@@ -108,7 +108,8 @@ struct ActivityViewModelTests {
     /// 两次尝试的回退请求：第一次 429，第二次成功。
     private func makeFallbackModel() -> (ActivityViewModel, UUID) {
         let model = ActivityViewModel()
-        let id = UUID()
+        // 避免随机短 ID 也包含搜索词「429」，导致同组的成功行命中。
+        let id = UUID(uuidString: "ABCD0000-0000-4000-8000-000000000001")!
         let t0 = Date(timeIntervalSince1970: 90_000)
         let first = storedAttempt(1, provider: "OpenAI", model: "gpt-5", startedAt: t0,
                                   endedAt: t0.addingTimeInterval(0.8), durationMS: 800,
@@ -152,11 +153,18 @@ struct ActivityViewModelTests {
         #expect(row(phase: .cancelled).statusText == "已取消")
         #expect(row(phase: .cancelled).tone == .neutral)
 
-        // 逐次尝试行：旧尝试保留并标记为已回退，能带出 HTTP 状态码。
-        #expect(row(phase: .fallenBack, statusCode: 429).statusText == "429 已切换")
-        #expect(row(phase: .fallenBack).statusText == "↩ 已切换")
-        #expect(row(phase: .fallenBack, attemptResult: .networkError).statusText == "↩ 连接失败")
-        #expect(row(phase: .fallenBack).tone == .warn)
+        // 逐次尝试行：失败的旧尝试显示失败与 HTTP 码，不被「已切换」覆盖。
+        #expect(row(phase: .fallenBack, statusCode: 429).statusText == "! 失败 429")
+        #expect(row(phase: .fallenBack).statusText == "! 失败")
+        #expect(row(phase: .fallenBack, attemptResult: .networkError).statusText == "! 连接失败")
+        #expect(row(phase: .fallenBack, attemptResult: .streamError).statusText == "! 传输中断")
+        #expect(row(phase: .fallenBack, attemptResult: .cancelled).statusText == "已取消")
+        #expect(row(phase: .fallenBack).tone == .fail)
+        #expect(row(phase: .fallenBack, attemptResult: .cancelled).tone == .warn)
+        #expect(row(phase: .failed, statusCode: 503).statusText == "! 失败 503")
+        // 尝试结局优先于 HTTP 状态：响应头 2xx 但传输中断，不会写成「失败 200」。
+        #expect(row(phase: .failed, statusCode: 200, attemptResult: .streamError).statusText == "! 传输中断")
+        #expect(row(phase: .fallenBack, statusCode: 200, attemptResult: .streamError).graphStatusText == "传输中断")
     }
 
     @Test("receiving 视为进行中，终态不再活跃")
@@ -181,6 +189,20 @@ struct ActivityViewModelTests {
         for phase in [ActivityPhase.inFlight, .receiving] {
             #expect(!row(phase: phase, didFallback: true).graphStatusText.contains("正在切换"))
         }
+        // 逐次尝试行只陈述本次尝试：所属请求切换过也不写「切换后」，成功不写成「切换成功」。
+        var liveAttempt = row(phase: .inFlight, didFallback: true)
+        liveAttempt.requestID = UUID()
+        #expect(liveAttempt.graphStatusText == "等待响应")
+        #expect(liveAttempt.statusText == "等待响应")
+        var succeededAttempt = row(phase: .succeeded, didFallback: true)
+        succeededAttempt.requestID = UUID()
+        #expect(succeededAttempt.statusText == "✓ 已完成")
+        #expect(succeededAttempt.graphStatusText == "已完成")
+        #expect(succeededAttempt.tone == .ok)
+        // 失败尝试行的时间线状态带 HTTP 码，不写「已切换」。
+        var failedAttempt = row(phase: .fallenBack, statusCode: 403, attemptResult: .httpError)
+        failedAttempt.requestID = UUID()
+        #expect(failedAttempt.graphStatusText == "失败 403")
     }
 
     // MARK: - token 不伪造
@@ -210,6 +232,64 @@ struct ActivityViewModelTests {
         #expect(ActivityStatusPhrase.phrase(statusCode: nil, outcome: .networkError) == "连接失败")
         #expect(ActivityStatusPhrase.phrase(statusCode: 429, outcome: .httpError) == "限流")
         #expect(ActivityStatusPhrase.phrase(statusCode: 503, outcome: .httpError) == "服务不可用")
+        // 403 只说明被拒绝（WAF、地区限制、额度都可能），不断言为鉴权失败；401 仍是鉴权失败。
+        #expect(ActivityStatusPhrase.phrase(statusCode: 403, outcome: .httpError) == "禁止访问")
+        #expect(ActivityStatusPhrase.phrase(statusCode: 403, outcome: .httpError) != "鉴权失败")
+        #expect(ActivityStatusPhrase.phrase(statusCode: 401, outcome: .httpError) == "鉴权失败")
+    }
+
+    // MARK: - 失败详情行
+
+    @Test("失败尝试展开：首句只写失败与 HTTP 码，失败日志单独一行原样保留脱敏 reason；403 不写成鉴权失败")
+    func failedAttemptDetailKeepsSanitizedReasonOnItsOwnLine() {
+        let reason = "message=balance billing is disabled for this key; redeem or upgrade a plan to continue; "
+            + "type=forbidden_error; request-id=req-1"
+        var forbidden = row(phase: .fallenBack, failureReason: reason, statusCode: 403, attemptResult: .httpError)
+        forbidden.requestID = UUID()
+        forbidden.attemptIndex = 1
+        forbidden.attemptCount = 2
+        forbidden.fallbackTo = "DeepSeek · deepseek-chat"
+        let lines = forbidden.detailLines
+        #expect(lines[0] == "第 1/2 次尝试失败（HTTP 403），已切换到 DeepSeek · deepseek-chat。")
+        // 分号不截断、不拆行：整条脱敏 reason 原样跟在「失败日志：」后面。
+        #expect(lines[1] == "失败日志：\(reason)")
+        let detail = lines.joined(separator: "\n")
+        #expect(!detail.contains("鉴权失败"))
+        #expect(forbidden.statusText == "! 失败 403")
+        #expect(forbidden.displayStatusText == "! 失败 403")
+        #expect(forbidden.graphStatusText == "失败 403")
+        #expect(forbidden.tone == .fail)
+        #expect(forbidden.emphasis == .alert)
+
+        // 旧核心的连接失败 reason（如 NSURLErrorDomain(-1004)）同样原样保留。
+        var network = row(phase: .fallenBack, failureReason: "NSURLErrorDomain(-1004)", attemptResult: .networkError)
+        network.requestID = UUID()
+        #expect(network.detailLines[0] == "本次尝试失败（连接失败），已切换到 下一个候选模型。")
+        #expect(network.detailLines[1] == "失败日志：NSURLErrorDomain(-1004)")
+        #expect(network.statusText == "! 连接失败")
+
+        // 最终失败的尝试行同样：首句 + 独立失败日志行。
+        var final = row(phase: .failed, failureReason: "HTTP 503 Service Unavailable",
+                        statusCode: 503, attemptResult: .httpError)
+        final.requestID = UUID()
+        #expect(final.detailLines[0] == "本次尝试失败（HTTP 503），没有可用的候选模型。")
+        #expect(final.detailLines[1] == "失败日志：HTTP 503 Service Unavailable")
+
+        // 旧核心只有 HTTP 状态（reason 为空或就是裸 `HTTP 403`）：如实提示未提供详情，不猜测原因。
+        for legacyReason in [String?.none, "HTTP 403", "   "] {
+            var legacy = row(phase: .fallenBack, failureReason: legacyReason, statusCode: 403, attemptResult: .httpError)
+            legacy.requestID = UUID()
+            #expect(legacy.detailLines.contains("未提供失败详情（仅记录了 HTTP 403）。"))
+            #expect(!legacy.detailLines.joined(separator: "\n").contains("鉴权失败"))
+        }
+        var noStatus = row(phase: .failed, attemptResult: .httpError)
+        noStatus.requestID = UUID()
+        #expect(noStatus.detailLines.contains("未提供失败详情。"))
+
+        // 请求级失败行（没有上游尝试）也把原因放在独立的失败日志行。
+        let requestLevel = row(phase: .failed, failureReason: "connect: connection refused")
+        #expect(requestLevel.detailLines[0] == "上游请求失败，没有可用的候选模型。")
+        #expect(requestLevel.detailLines[1] == "失败日志：connect: connection refused")
     }
 
     // MARK: - 回退链与用量覆盖
@@ -415,8 +495,8 @@ struct ActivityViewModelTests {
         let statuses = [
             row(phase: .inFlight), row(phase: .receiving),
             row(phase: .succeeded), row(phase: .succeeded, didFallback: true),
-            row(phase: .failed), row(phase: .cancelled),
-            row(phase: .fallenBack, statusCode: 429, attemptResult: .httpError),
+            row(phase: .failed), row(phase: .failed, statusCode: 503), row(phase: .cancelled),
+            row(phase: .fallenBack, statusCode: 403, attemptResult: .httpError),
             row(phase: .fallenBack, statusCode: 504, attemptResult: .httpError),
             row(phase: .fallenBack, attemptResult: .networkError),
             row(phase: .fallenBack, attemptResult: .streamError),
@@ -606,6 +686,8 @@ struct ActivityViewModelTests {
         #expect(newest.attemptProgressText == "2/2")
         #expect(newest.phase == .succeeded)
         #expect(newest.statusText == "✓ 已完成")
+        #expect(newest.graphStatusText == "已完成")
+        #expect(newest.tone == .ok)
         #expect(newest.identityModelText == "DeepSeek · deepseek-chat")
         #expect(newest.tokens.output == 20)
         #expect(newest.elapsedMS == 1_200)
@@ -619,7 +701,10 @@ struct ActivityViewModelTests {
         #expect(older.attemptCount == 2)
         #expect(older.attemptProgressText == "1/2")
         #expect(older.phase == .fallenBack)
-        #expect(older.statusText == "429 已切换")
+        // 旧尝试按自身结局陈述：失败 + HTTP 码，红色失败色调，不被「已切换」覆盖。
+        #expect(older.statusText == "! 失败 429")
+        #expect(older.graphStatusText == "失败 429")
+        #expect(older.tone == .fail)
         #expect(older.identityModelText == "OpenAI · gpt-5")
         #expect(older.elapsedMS == 800)
         #expect(older.ttftText == "—")
@@ -627,7 +712,9 @@ struct ActivityViewModelTests {
         #expect(older.groupID == id)
         #expect(newest.groupID == id)
         #expect(older.detailLines.contains(where: { $0.contains("已切换到 DeepSeek · deepseek-chat") }))
-        #expect(older.detailLines.contains(where: { $0.contains("限流") }))
+        #expect(older.detailLines.contains(where: { $0.contains("失败（HTTP 429）") }))
+        // 旧核心的 reason 只有裸 `HTTP 429`：如实提示未提供详情。
+        #expect(older.detailLines.contains("未提供失败详情（仅记录了 HTTP 429）。"))
         #expect(newest.detailLines.contains(where: { $0.contains("第 2/2 次尝试成功完成") }))
         #expect(older.detailFooterText.contains("第 1/2 次尝试"))
         #expect(older.detailFooterText.contains("请求总耗时 2.0 s"))
@@ -635,6 +722,10 @@ struct ActivityViewModelTests {
 
         // 请求级行仍是一请求一条；选中请求会同时高亮它的所有尝试行。
         #expect(model.requestRows.count == 1)
+        // 所属请求切换过：两次尝试行都带 didFallback，「自动切换」筛选按行计数。
+        #expect(newest.didFallback)
+        #expect(older.didFallback)
+        #expect(model.filterCount(for: .fallback) == 2)
         model.toggle(request: id)
         #expect(model.isRowHighlighted(newest))
         #expect(model.isRowHighlighted(older))
@@ -661,44 +752,62 @@ struct ActivityViewModelTests {
                                      capacity: 300, evictedCount: 0, requests: [entry]))
 
         #expect(model.filterCount(for: .failed) == 1)
+        #expect(model.filterCount(for: .all) == 2)
         model.filter = .failed
-        // 整组 attemptRows 保留：最终成功的重试行与失败的已切换行都能点开。
-        #expect(model.visibleRows.map(\.attemptIndex) == [2, 1])
-        #expect(model.lanes.map(\.id) == [id])
+        // 只保留失败的那次尝试行；最终成功的重试行不再跟着出现。
+        #expect(model.visibleRows.map(\.attemptIndex) == [1])
         let failed = try #require(model.visibleRows.first { $0.phase == .fallenBack })
         #expect(failed.attemptIndex == 1)
         #expect(failed.failureReason == summary)
+        #expect(failed.statusText == "! 失败 429")
+        #expect(failed.graphStatusText == "失败 429")
+        #expect(failed.detailLines[0] == "第 1/2 次尝试失败（HTTP 429），已切换到 DeepSeek · deepseek-chat。")
+        #expect(failed.detailLines[1] == "失败日志：\(summary)")
         let detail = failed.detailLines.joined(separator: "\n")
         #expect(detail.contains(summary))
         #expect(detail.contains("已切换到 DeepSeek · deepseek-chat"))
+        // 时间线同样只剩这条失败行：ID 是稳定的尝试行 ID，归属仍是原请求。
+        #expect(model.lanes.map(\.request.id) == [failed.id])
+        #expect(model.lanes.first?.request.groupID == id)
+        #expect(model.lanes.first?.bands.map(\.kind) == [.failed])
+        // 自动切换筛选显示关联的各行（成功重试 + 失败旧尝试），计数按行。
+        model.filter = .fallback
+        #expect(model.filterCount(for: .fallback) == 2)
+        #expect(model.visibleRows.map(\.attemptIndex) == [2, 1])
+        #expect(model.lanes.map(\.request.attemptIndex) == [2, 1])
+        #expect(model.lanes.allSatisfy { $0.request.groupID == id })
         #expect(model.rows.count == 2)
     }
 
-    @Test("失败筛选覆盖 HTTP / 网络 / 传输失败尝试，不把取消与仍在途算作失败")
+    @Test("失败筛选只认失败行：HTTP / 网络 / 传输失败的尝试与最终失败，不含取消、请求无效与仍在途")
     func failedFilterMatchesFailedAttemptOutcomes() {
         for outcome in [ActivityAttemptResult.httpError, .networkError, .streamError] {
-            let request = row(phase: .succeeded, attempts: [
-                attempt(1, status: 429, outcome: outcome, reason: "upstream summary"),
-                attempt(2),
-            ], didFallback: true)
-            #expect(ActivityFilter.failed.includes(request))
+            let code: Int? = outcome == .httpError ? 429 : nil
+            #expect(ActivityFilter.failed.includes(
+                row(phase: .fallenBack, statusCode: code, attemptResult: outcome)))
+            #expect(ActivityFilter.failed.includes(
+                row(phase: .failed, statusCode: code, attemptResult: outcome)))
         }
-        let cancelled = row(phase: .succeeded, attempts: [
-            attempt(1, outcome: .cancelled),
+        // 成功的请求行 / 重试行本身不是失败行，即使所属请求链里出现过失败。
+        let chain = row(phase: .succeeded, attempts: [
+            attempt(1, status: 429, outcome: .httpError, reason: "upstream summary"),
             attempt(2),
         ], didFallback: true)
-        #expect(!ActivityFilter.failed.includes(cancelled))
-        let pending = row(phase: .inFlight, attempts: [
-            attempt(1, outcome: .pending),
-            attempt(2),
-        ], didFallback: true)
-        #expect(!ActivityFilter.failed.includes(pending))
-        #expect(!ActivityFilter.failed.includes(row(phase: .succeeded, attempts: [attempt(1)])))
-        #expect(ActivityFilter.failed.includes(
-            row(phase: .fallenBack, statusCode: 429, attemptResult: .httpError)))
-        #expect(!ActivityFilter.failed.includes(
-            row(phase: .fallenBack, attemptResult: .cancelled)))
+        #expect(!ActivityFilter.failed.includes(chain))
+        #expect(ActivityFilter.fallback.includes(chain))
+        #expect(!ActivityFilter.failed.includes(row(phase: .fallenBack, attemptResult: .cancelled)))
+        #expect(!ActivityFilter.failed.includes(row(phase: .fallenBack, attemptResult: .clientError)))
+        #expect(!ActivityFilter.failed.includes(row(phase: .fallenBack, attemptResult: .pending)))
+        // 旧数据没有尝试结局时保守按失败处理，与「已切换」旧行的显示一致。
+        #expect(ActivityFilter.failed.includes(row(phase: .fallenBack)))
         #expect(ActivityFilter.failed.includes(row(phase: .failed)))
+        #expect(!ActivityFilter.failed.includes(row(phase: .inFlight)))
+        #expect(!ActivityFilter.failed.includes(row(phase: .succeeded)))
+        // 自动切换筛选：请求级行或同请求的每次尝试行都命中；单次尝试不命中。
+        var retry = row(phase: .succeeded)
+        retry.attemptCount = 2
+        #expect(ActivityFilter.fallback.includes(retry))
+        #expect(!ActivityFilter.fallback.includes(row(phase: .succeeded)))
     }
 
     @Test("多次回退全部保留：同请求尝试相邻且按新→旧排列")
@@ -741,11 +850,22 @@ struct ActivityViewModelTests {
         #expect(Array(model.rows[1...3]).map(\.groupID) == [a, a, a])
         let aRows = model.rows.filter { $0.groupID == a }
         #expect(aRows.map(\.attemptIndex) == [3, 2, 1])
-        #expect(aRows.map(\.statusText) == ["✓ 已完成", "503 已切换", "429 已切换"])
+        // 每次尝试独立状态：失败的旧尝试显示失败 + HTTP 码，最新成功尝试仍是「已完成」。
+        #expect(aRows.map(\.statusText) == ["✓ 已完成", "! 失败 503", "! 失败 429"])
+        #expect(aRows.map(\.graphStatusText) == ["已完成", "失败 503", "失败 429"])
+        #expect(aRows.map(\.tone) == [.ok, .fail, .fail])
         #expect(aRows.allSatisfy { $0.attemptCount == 3 })
+        #expect(aRows.allSatisfy { $0.didFallback })
         #expect(aRows[1].detailLines.contains(where: { $0.contains("已切换到 Antigravity · gemini-3-pro") }))
         #expect(model.requestRows.count == 2)
         #expect(model.activeRows.map(\.id) == [b])
+        #expect(model.filterCount(for: .fallback) == 3)
+        // 时间线按尝试行绘制：进行中的 B 在前，A 的三次尝试相邻、各自独立耗时，归属同一请求。
+        #expect(model.lanes.map(\.request.groupID) == [b, a, a, a])
+        #expect(model.lanes.map(\.request.id) == [model.rows[0].id, aRows[0].id, aRows[1].id, aRows[2].id])
+        #expect(model.lanes.map(\.request.statusText) == ["接收响应", "✓ 已完成", "! 失败 503", "! 失败 429"])
+        // 在途的 B 按快照时刻估算（25 s → 30 s = 5.0 s）；A 的三次尝试各用自己的单调时钟耗时。
+        #expect(model.lanes.map(\.request.durationText) == ["5.0 s", "2.4 s", "1.2 s", "0.8 s"])
     }
 
     @Test("回退进行中：旧尝试已回退，新尝试显示当前阶段")
@@ -771,6 +891,7 @@ struct ActivityViewModelTests {
         #expect(model.rows[0].isActive)
         #expect(model.rows[0].elapsedMS == 2_000)
         #expect(model.rows[1].phase == .fallenBack)
+        #expect(model.rows[1].statusText == "! 失败 429")
         #expect(!model.rows[1].isActive)
         #expect(model.activeRows.map(\.id) == [id])
         #expect(model.requestRows.count == 1)
@@ -788,6 +909,8 @@ struct ActivityViewModelTests {
         #expect(model.visibleRows.map(\.attemptIndex) == [2])
         model.query = "已完成"
         #expect(model.visibleRows.map(\.attemptIndex) == [2])
+        model.query = "失败"
+        #expect(model.visibleRows.map(\.attemptIndex) == [1])
     }
 
     @Test("尝试行 ID 跨刷新稳定，新增回退不丢展开状态")
@@ -821,6 +944,7 @@ struct ActivityViewModelTests {
         #expect(model.rows.count == 2)
         #expect(model.rows[1].id == firstRowID)
         #expect(model.rows[1].phase == .fallenBack)
+        #expect(model.rows[1].statusText == "! 失败 429")
         #expect(model.isExpanded(firstRowID))
         #expect(model.rows[0].attemptProgressText == "2/2")
         #expect(model.rows[1].attemptProgressText == "1/2")
@@ -842,6 +966,7 @@ struct ActivityViewModelTests {
         #expect(model.rows[0].phase == .failed)
         #expect(model.rows[0].statusText == "! 失败")
         #expect(model.rows[0].detailLines.contains(where: { $0.contains("没有可用候选") }))
+        #expect(model.rows[0].detailLines.contains("失败日志：没有可用候选"))
         #expect(model.requestRows.count == 1)
     }
 }

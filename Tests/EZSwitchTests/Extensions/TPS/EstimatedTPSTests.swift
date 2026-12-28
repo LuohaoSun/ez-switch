@@ -66,6 +66,24 @@ struct EstimatedTPSTests {
         #expect(history.estimate(frame([request()]), now: now.addingTimeInterval(86_400)).outputTPS == nil)
     }
 
+    /// 自动切换中的请求只按最新一次尝试估算，并只计一个并发；
+    /// 旧尝试的供应商缺少历史样本也不会让合计变成残缺。
+    @Test func fallbackRequestCountsOnceByItsLatestAttempt() {
+        let history = TPSHistory()
+        history.update(sample(60, provider: "B", model: "Y"))
+        var entry = request("B", model: "Y")
+        let failed = ActivityAttempt(id: 1, remoteID: "id", provider: "A", model: "X", label: "X",
+            source: "api", endpoint: "chat", startedAt: entry.startedAt, endedAt: now.addingTimeInterval(-10),
+            durationMS: 10_000, outcome: .httpError, statusCode: 429, reason: nil, tokens: .init(),
+            performance: nil)
+        entry.attempts.insert(failed, at: 0)
+        entry.attempts[1].id = 2
+        let snapshot = frame([entry])
+        #expect(snapshot.activeCount == 1)
+        #expect(history.estimate(snapshot, now: now)
+                == .init(outputTPS: 60, generating: 1, waiting: 0, stalled: 0, unrated: 0))
+    }
+
     @MainActor @Test func coreRestoresHistoryLearnsAfterWritesAndForgetsClearedUsage() async throws {
         let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)

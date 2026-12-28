@@ -173,6 +173,10 @@ struct AutoFallbackNotificationsTests {
         #expect(delivered[0].identifier != delivered[1].identifier)
         #expect(delivered[0].identifier.hasPrefix(first.requestID.uuidString))
         #expect(delivered[1].identifier.hasPrefix(second.requestID.uuidString))
+        // 投递到系统的标题/正文即上述文案函数的输出
+        #expect(delivered.map(\.title) == ["main · 自动切换", "main · 自动切换"])
+        #expect(delivered[0].body == "A · a 返回 HTTP 429\n正在尝试 B · b")
+        #expect(delivered[1].body == "A · a 连接失败\n正在尝试 C · c")
     }
 
     @Test("同一 requestID 的连续两次切换各投递一条，identifier 不同（不被系统替换）")
@@ -349,23 +353,61 @@ struct AutoFallbackNotificationsTests {
         #expect(service.deliveryError != nil)
     }
 
-    @Test("文案：标题、正在尝试措辞、原因数值化、控制字符过滤")
-    func contentIsDescriptiveAndPrivate() {
-        let sample = event(route: "main", from: "OpenAI · gpt\n4", to: "Anthropic · claude-3",
-                           reason: .httpStatus(429))
+    // MARK: - 文案
+
+    @Test("文案：路由名与模型名不同（真实示例 gpt-astra / gpt-6.3-astra），同模型换供应商时双方只显示供应商")
+    func contentIsConcise() {
+        let sample = event(route: "gpt-astra", from: "Provider-A · gpt-6.3-astra", to: "tokenfree-gpt · gpt-6.3-astra",
+                           reason: .httpStatus(403))
+        #expect(AutoFallbackNotificationContent.title(for: sample) == "gpt-astra · 自动切换")
         let body = AutoFallbackNotificationContent.body(for: sample)
-        #expect(AutoFallbackNotificationContent.title == "模型自动切换")
-        #expect(body.hasPrefix("main："))
-        #expect(body.contains("OpenAI · gpt4 → Anthropic · claude-3"))
-        #expect(body.contains("HTTP 429"))
-        #expect(body.contains("正在尝试 Anthropic · claude-3"))
+        #expect(body == "Provider-A 返回 HTTP 403\n正在尝试 tokenfree-gpt")
         #expect(!body.contains("成功"))
-        // 正文里唯一的换行只是“正在尝试”前的分隔，from/to 内的换行被清掉
-        #expect(body.split(separator: "\n", omittingEmptySubsequences: false).count == 2)
-        #expect(!body.contains("\u{0007}"))
+        #expect(!body.contains("gpt-6.3-astra"))
     }
 
-    @Test("文案：连接失败原因与字段清洗/截断")
+    @Test("文案：同模型换供应商且模型名与路由名相同时，双方同样只显示供应商")
+    func contentShowsProvidersOnlyWhenModelMatchesRouteToo() {
+        let sample = event(route: "gpt-6.3-astra", from: "Provider-A · gpt-6.3-astra", to: "tokenfree-gpt · gpt-6.3-astra",
+                           reason: .httpStatus(403))
+        #expect(AutoFallbackNotificationContent.title(for: sample) == "gpt-6.3-astra · 自动切换")
+        #expect(AutoFallbackNotificationContent.body(for: sample)
+                == "Provider-A 返回 HTTP 403\n正在尝试 tokenfree-gpt")
+    }
+
+    @Test("文案：同供应商不同模型要能区分（来源带供应商，目标只留模型）")
+    func contentDistinguishesModelsOfSameProvider() {
+        let sample = event(route: "main", from: "DeepSeek官方 · deepseek-flash", to: "DeepSeek官方 · deepseek-pro",
+                           reason: .httpStatus(503))
+        #expect(AutoFallbackNotificationContent.title(for: sample) == "main · 自动切换")
+        #expect(AutoFallbackNotificationContent.body(for: sample)
+                == "DeepSeek官方 · deepseek-flash 返回 HTTP 503\n正在尝试 deepseek-pro")
+    }
+
+    @Test("文案：模型与路由不同且供应商不同时保留完整标签；无分隔符的标签原样保留")
+    func contentKeepsLabelsWhenNothingIsRepeated() {
+        let sample = event(route: "main", from: "OpenAI · gpt-4o", to: "Anthropic · claude-3",
+                           reason: .httpStatus(429))
+        #expect(AutoFallbackNotificationContent.body(for: sample)
+                == "OpenAI · gpt-4o 返回 HTTP 429\n正在尝试 Anthropic · claude-3")
+
+        let plain = event(route: "main", from: "Krill", to: "tokenfree", reason: .httpStatus(401))
+        #expect(AutoFallbackNotificationContent.body(for: plain)
+                == "Krill 返回 HTTP 401\n正在尝试 tokenfree")
+        #expect(AutoFallbackNotificationContent.title(for: plain) == "main · 自动切换")
+    }
+
+    @Test("文案：路由名为空时标题退回到目标标签；模型等于路由但与来源同供应商同模型时保留完整目标标签")
+    func contentFallsBackWhenRouteOrDistinctionIsMissing() {
+        let blankRoute = event(route: " \u{0007} ", from: "A · x", to: "B · y", reason: .httpStatus(400))
+        #expect(AutoFallbackNotificationContent.title(for: blankRoute) == "B · y · 自动切换")
+
+        let identical = event(route: "x", from: "A · x", to: "A · x", reason: .httpStatus(400))
+        #expect(AutoFallbackNotificationContent.body(for: identical)
+                == "A 返回 HTTP 400\n正在尝试 A · x")
+    }
+
+    @Test("文案：连接失败措辞、控制字符过滤、清洗与截断")
     func contentReasonAndSanitize() {
         #expect(AutoFallbackNotificationContent.reasonText(.httpStatus(503)) == "HTTP 503")
         #expect(AutoFallbackNotificationContent.reasonText(.connectionFailure) == "连接失败")
@@ -376,7 +418,12 @@ struct AutoFallbackNotificationsTests {
         #expect(truncated.count == 41)
         #expect(truncated.hasSuffix("…"))
 
-        let body = AutoFallbackNotificationContent.body(for: event(reason: .connectionFailure))
-        #expect(body.contains("连接失败"))
+        // from/to 内的换行被清掉，正文里唯一的换行是“正在尝试”前的分隔
+        let sample = event(route: "main", from: "OpenAI · gpt\n4", to: "Anthropic · claude-3",
+                           reason: .connectionFailure)
+        let body = AutoFallbackNotificationContent.body(for: sample)
+        #expect(body == "OpenAI · gpt4 连接失败\n正在尝试 Anthropic · claude-3")
+        #expect(body.split(separator: "\n", omittingEmptySubsequences: false).count == 2)
+        #expect(!body.contains("\u{0007}"))
     }
 }

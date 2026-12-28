@@ -108,7 +108,7 @@ struct ActivityListHeader: View {
     }
 }
 
-/// 一行请求。点击展开详情（缓存 / TTFT / 回退链），点时间线行只高亮本行。
+/// 一行尝试。点击展开该次尝试的缓存、TTFT 和失败日志。
 /// 展开状态由 `ActivityViewModel.expandedIDs` 持有，避免 `@State`（仅 CLT 环境不支持其宏）。
 struct ActivityRequestRow: View, Equatable {
     // 回调只捕获当前表持有的模型和行 ID，新快照生成的新闭包不应使历史行失效。
@@ -142,11 +142,11 @@ struct ActivityRequestRow: View, Equatable {
         }
     }
 
-    /// 时间线高亮优先；其次悬停给一层极淡的底，最后是最终失败行的淡玫瑰底。都不改变行高。
+    /// 时间线高亮优先；其次悬停给一层极淡的底，最后是失败行的淡玫瑰底。
     private var rowBackground: Color {
         if isHighlighted { return ActivityTheme.brand.opacity(0.07) }
         if hover.isHovered { return ActivityTheme.hover }
-        return row.phase == .failed ? ActivityTheme.danger.opacity(0.05) : Color.clear
+        return row.isFailureRow ? ActivityTheme.danger.opacity(0.05) : Color.clear
     }
 
     /// 左缘状态轨：高亮为钴蓝；异常（失败 / 回退 / 停顿 / 慢请求）取各自的语义色；
@@ -314,16 +314,14 @@ struct ActivityRequestRow: View, Equatable {
 
     // MARK: 展开详情
 
-    /// 详情文本按性质分成四类块，长文本各自按合适的方式折行，而不是全部堆成同样的整段：
+    /// 详情文本按性质分成三类块：
     /// - `headline`：首句结论，整句折行；异常请求用语义色；
-    /// - `attempts`：回退链，每次尝试单独一行（序号 + 描述），结论另起一行，不再是一条超长的「A → B → C」；
     /// - `segments`：「A · B · C」并列短语（缓存 / 推理 / 首字 / 请求形状等），以短语为单位折行，
     ///   窄了整段换到下一行，不会在短语中间断开；
     /// - `note`：其余说明句，整句折行。
     /// 数据与顺序与 `detailLines` 完全一致，只是版式不同。
     private enum DetailBlock {
         case headline(String)
-        case attempts(conclusion: String?)
         case segments([String])
         case note(String)
     }
@@ -332,13 +330,10 @@ struct ActivityRequestRow: View, Equatable {
         var blocks: [DetailBlock] = []
         for (index, line) in row.detailLines.enumerated() {
             if index == 0 {
-                if let chain = row.attemptChainText, line.hasPrefix(chain) {
-                    let rest = String(line.dropFirst(chain.count))
-                        .trimmingCharacters(in: CharacterSet(charactersIn: "；; "))
-                    blocks.append(.attempts(conclusion: rest.isEmpty ? nil : rest))
-                } else {
-                    blocks.append(.headline(line))
-                }
+                blocks.append(.headline(line))
+            } else if line == row.failureLogLine {
+                // 上游消息可能自带分隔符，保留可整体选取、换行的原文。
+                blocks.append(.note(line))
             } else if line.contains(" · ") {
                 blocks.append(.segments(line.components(separatedBy: " · ")))
             } else {
@@ -394,8 +389,6 @@ struct ActivityRequestRow: View, Equatable {
                 .foregroundStyle(row.emphasis == .alert ? statusTone : Color.secondary)
                 .lineSpacing(2)
                 .fixedSize(horizontal: false, vertical: true)
-        case .attempts(let conclusion):
-            attemptList(conclusion: conclusion)
         case .segments(let parts):
             ActivityFlowLayout(horizontalSpacing: 14, verticalSpacing: 3) {
                 ForEach(Array(parts.enumerated()), id: \.offset) { _, part in
@@ -413,32 +406,6 @@ struct ActivityRequestRow: View, Equatable {
         }
     }
 
-    /// 回退链：每次尝试一行，序号列右对齐；失败的尝试序号用琥珀色，成功与进行中保持淡色。
-    private func attemptList(conclusion: String?) -> some View {
-        VStack(alignment: .leading, spacing: 3) {
-            ForEach(row.attempts) { attempt in
-                HStack(alignment: .firstTextBaseline, spacing: 6) {
-                    Text("\(attempt.attempt)")
-                        .font(ActivityTypeScale.cell)
-                        .monospacedDigit()
-                        .foregroundStyle(attempt.outcome.isFailure ? ActivityTheme.warning : Color.secondary.opacity(0.7))
-                        .frame(width: 14, alignment: .trailing)
-                    Text(attempt.chainPhrase)
-                        .font(ActivityTypeScale.label)
-                        .foregroundStyle(.secondary)
-                        .lineSpacing(2)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-            if let conclusion {
-                Text(conclusion)
-                    .font(ActivityTypeScale.label)
-                    .foregroundStyle(row.emphasis == .alert ? statusTone : Color.secondary)
-                    .padding(.leading, 20)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-        }
-    }
 }
 
 /// 并列短语的流式布局：一行放得下就横排，放不下就整个短语换到下一行；
