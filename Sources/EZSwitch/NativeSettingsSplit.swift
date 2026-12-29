@@ -144,7 +144,8 @@ final class SettingsSplitContainerViewController<Sidebar: View, Detail: View>: N
     }
 }
 
-/// 每个窗口只创建访问过的页面。离开时解除父子关系，防止工具栏、快捷键和布局继续参与当前页。
+/// 每个窗口只创建访问过的页面。缓存宿主移出视图层级后，SwiftUI 场景仍会保留它的工具栏。
+/// 页面须用 settingsPageActive 控制工具栏和搜索框，窗口标题统一由 SettingsView 提供。
 final class SettingsPageContainer<Content: View>: NSViewController {
     private final class Visibility: ObservableObject {
         @Published var active = true
@@ -189,7 +190,7 @@ final class SettingsPageContainer<Content: View>: NSViewController {
         } else {
             host = NSHostingController(rootView: Page(content: detail, visibility: Visibility()))
             host.sizingOptions = []
-            if #available(macOS 14.0, *) { host.sceneBridgingOptions = .all }
+            if #available(macOS 14.0, *) { host.sceneBridgingOptions = .toolbars }
             cache[section] = host
         }
         addChild(host)

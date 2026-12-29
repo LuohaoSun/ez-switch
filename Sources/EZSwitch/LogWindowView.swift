@@ -212,23 +212,29 @@ struct LogWindowView: View {
         }
         // 冷灰画布铺满内容区（含工具栏下方），白色 / 石墨卡片在它上面立起。
         .background(ActivityTheme.canvas)
-        // 活动页也作为独立小窗口显示，保留自己的标题；设置窗口内由 SettingsView 提供窗口标题。
-        .navigationTitle(SettingsSection.activity.title)
-        .searchable(text: $model.query, prompt: "搜索路由、供应商、模型或 #ID")
-        .background { if standalone { WindowActivator().frame(width: 0, height: 0) } }
+        .background {
+            if standalone { WindowActivator().frame(width: 0, height: 0) }
+            // 搜索框随页面激活挂载，保留请求表和查询状态。独立窗口由 Window 场景提供标题。
+            if pageActive {
+                Color.clear.frame(width: 0, height: 0)
+                    .searchable(text: $model.query, prompt: "搜索路由、供应商、模型或 #ID")
+            }
+        }
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button {
-                    model.togglePause()
-                } label: {
-                    Label(model.paused ? "继续" : "暂停", systemImage: model.paused ? "play" : "pause")
+            if pageActive {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button {
+                        model.togglePause()
+                    } label: {
+                        Label(model.paused ? "继续" : "暂停", systemImage: model.paused ? "play" : "pause")
+                    }
+                    Button {
+                        copyText(model.copyText())
+                    } label: {
+                        Label("复制列表", systemImage: "doc.on.doc")
+                    }
+                    .disabled(model.visibleRows.isEmpty)
                 }
-                Button {
-                    copyText(model.copyText())
-                } label: {
-                    Label("复制列表", systemImage: "doc.on.doc")
-                }
-                .disabled(model.visibleRows.isEmpty)
             }
         }
         .background(ActivityWindowVisibility(model: model, pageActive: pageActive).frame(width: 0, height: 0))

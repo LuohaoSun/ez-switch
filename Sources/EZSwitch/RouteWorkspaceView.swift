@@ -155,16 +155,18 @@ struct RouteWorkspaceView: View {
         .frame(minWidth: 0, maxWidth: .infinity, minHeight: 0, maxHeight: .infinity)
         .background(AppDesign.canvas)
         .toolbar {
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
-                    Button("添加供应商") { ui.sheet = .newProvider }
-                    Button("添加路由") { ui.sheet = .route(nil) }
-                } label: {
-                    Image(systemName: "plus")
+            if pageActive {
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button("添加供应商") { ui.sheet = .newProvider }
+                        Button("添加路由") { ui.sheet = .route(nil) }
+                    } label: {
+                        Image(systemName: "plus")
+                    }
+                    .menuIndicator(.hidden)
+                    .help("添加供应商或路由")
+                    .accessibilityLabel("添加")
                 }
-                .menuIndicator(.hidden)
-                .help("添加供应商或路由")
-                .accessibilityLabel("添加")
             }
         }
         .sheet(item: $ui.sheet) { target in

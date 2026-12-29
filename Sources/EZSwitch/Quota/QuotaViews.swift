@@ -6,6 +6,7 @@ import SwiftUI
 struct QuotaPane: View {
     @ObservedObject var model: QuotaMonitor
     @StateObject private var ui = QuotaPaneUI()
+    @Environment(\.settingsPageActive) private var pageActive
 
     /// 订阅卡片的自适应列：常规窗口两列，窄窗口自动收敛为一列。
     private let subscriptionColumns = [GridItem(.adaptive(minimum: 320), spacing: 14, alignment: .top)]
@@ -40,17 +41,19 @@ struct QuotaPane: View {
         .background(AppDesign.canvas)
         .tint(AppDesign.brand)
         .toolbar {
-            ToolbarItemGroup(placement: .primaryAction) {
-                Button { model.refresh() } label: {
-                    Label("刷新全部", systemImage: "arrow.clockwise")
-                }
-                .help("刷新已选供应商的额度")
-                .disabled(model.refreshing || !model.accounts.contains(where: model.isSelected))
+            if pageActive {
+                ToolbarItemGroup(placement: .primaryAction) {
+                    Button { model.refresh() } label: {
+                        Label("刷新全部", systemImage: "arrow.clockwise")
+                    }
+                    .help("刷新已选供应商的额度")
+                    .disabled(model.refreshing || !model.accounts.contains(where: model.isSelected))
 
-                Button { ui.showSettings = true } label: {
-                    Label("额度设置", systemImage: "gearshape")
+                    Button { ui.showSettings = true } label: {
+                        Label("额度设置", systemImage: "gearshape")
+                    }
+                    .help("选择监控供应商、自动刷新与提醒")
                 }
-                .help("选择监控供应商、自动刷新与提醒")
             }
         }
         .sheet(isPresented: $ui.showSettings) {

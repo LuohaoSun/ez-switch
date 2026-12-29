@@ -39,39 +39,41 @@ struct UsageView: View {
         }
         .background(AppDesign.canvas)
         .toolbar {
-            // 主操作保持单个按钮；CSV 与清除放进「更多」，确认弹窗与禁用条件不变。
-            ToolbarItem(placement: .primaryAction) {
-                Button {
-                    Task { await model.refresh(store: store) }
-                } label: {
-                    Label("刷新", systemImage: "arrow.clockwise")
-                }
-                .help("立即刷新统计")
-                .accessibilityLabel("刷新统计")
-            }
-
-            ToolbarItem(placement: .primaryAction) {
-                Menu {
+            if pageActive {
+                // 主操作保持单个按钮；CSV 与清除放进「更多」，确认弹窗与禁用条件不变。
+                ToolbarItem(placement: .primaryAction) {
                     Button {
-                        Task { await model.exportCSV(store: store) }
+                        Task { await model.refresh(store: store) }
                     } label: {
-                        Label("导出 CSV", systemImage: "square.and.arrow.up")
+                        Label("刷新", systemImage: "arrow.clockwise")
                     }
-                    .disabled(model.isEmpty || model.isExporting)
-
-                    Divider()
-
-                    Button(role: .destructive) {
-                        model.confirmClear = true
-                    } label: {
-                        Label("清除历史", systemImage: "trash")
-                    }
-                    .disabled(model.isEmpty || model.isClearing)
-                } label: {
-                    Label("更多", systemImage: "ellipsis.circle")
+                    .help("立即刷新统计")
+                    .accessibilityLabel("刷新统计")
                 }
-                .help("导出 CSV 或清除本机用量历史")
-                .accessibilityLabel("更多操作")
+
+                ToolbarItem(placement: .primaryAction) {
+                    Menu {
+                        Button {
+                            Task { await model.exportCSV(store: store) }
+                        } label: {
+                            Label("导出 CSV", systemImage: "square.and.arrow.up")
+                        }
+                        .disabled(model.isEmpty || model.isExporting)
+
+                        Divider()
+
+                        Button(role: .destructive) {
+                            model.confirmClear = true
+                        } label: {
+                            Label("清除历史", systemImage: "trash")
+                        }
+                        .disabled(model.isEmpty || model.isClearing)
+                    } label: {
+                        Label("更多", systemImage: "ellipsis.circle")
+                    }
+                    .help("导出 CSV 或清除本机用量历史")
+                    .accessibilityLabel("更多操作")
+                }
             }
         }
         .alert("清除用量历史？", isPresented: $model.confirmClear) {
