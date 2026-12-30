@@ -378,7 +378,7 @@ struct RouteWorkspaceView: View {
         return ForEach(section.items) { group in
             supplierGroup(group, usage: usage, icons: icons)
                 .frame(minWidth: 0, maxWidth: .infinity, alignment: .topLeading)
-                .modifier(CardDropTarget(kind: .provider, enabled: enabled) { source, _ in
+                .modifier(CardDropTarget(kind: .provider, enabled: enabled, card: .provider(group.id)) { source, _ in
                     guard case .provider(let name) = source,
                           store.groupID(.provider, member: name) != section.id else { return }
                     do { try store.moveToGroup(.provider, member: name, id: section.id) }

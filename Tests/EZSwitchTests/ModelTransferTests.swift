@@ -22,14 +22,11 @@ final class TempConfigDirectory {
 
 @Suite("Typed model transfer")
 struct ModelTransferTests {
-    @Test func cardIdentityIsDistinctFromModelIdentity() throws {
-        let id = UUID()
-        let cardID = CardReorderID(value: id)
-        #expect(AnyHashable(cardID) != AnyHashable(id))
-        let data = try JSONEncoder().encode(cardID)
-        #expect(try JSONDecoder().decode(CardReorderID<UUID>.self, from: data) == cardID)
-        #expect(throws: (any Error).self) {
-            try JSONDecoder().decode(ModelDragItem.self, from: data)
+    @Test func cardIdentityIsDistinctFromModelIdentity() {
+        for source in [CardDragSource.route(UUID()), .provider("Alpha")] {
+            let marker = NSItemProvider(item: Data("card".utf8) as NSData,
+                                        typeIdentifier: source.pasteboardType.rawValue)
+            #expect(!ModelDragPayload.accepts(marker))
         }
     }
 

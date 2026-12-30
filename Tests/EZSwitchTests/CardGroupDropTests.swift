@@ -3,30 +3,38 @@ import Testing
 @testable import EZSwitch
 
 @MainActor struct CardGroupDropTests {
-    @Test func actualDragProvidersLoadOnlyInTheirOwnColumn() async throws {
-        for card in [CardDragSource.provider("测试 · 供应商"), .route(UUID())] {
-            let item = card.itemProvider()
-            #expect(!ModelDragPayload.accepts(item))
-            #expect(!CardDragSource.load(item, kind: card.kind == .route ? .provider : .route) { _ in
-                Issue.record("不应跨栏接收卡片")
-            })
-            var received: CardDragSource?
-            try #require(CardDragSource.load(item, kind: card.kind) { received = $0 })
-            #expect(await eventually { received == card })
+    @Test func nativeDestinationsOnlyAcceptCardsFromTheirOwnColumn() throws {
+        _ = NSApplication.shared
+        let supplier = CardDragSource.provider("测试 · 供应商")
+        let route = CardDragSource.route(UUID())
+        for source in [supplier, route] {
+            let view = CardDestinationView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+            let other = source.kind == .provider ? route : supplier
+            view.target = CardDropTarget(kind: source.kind, enabled: true) { _, _ in }
+            #expect(view.registeredDraggedTypes == [source.pasteboardType])
+            #expect(view.accepts(source))
+            #expect(!view.accepts(other))
+            #expect(view.hitTest(NSPoint(x: 10, y: 10)) == nil)
+            view.target = CardDropTarget(kind: source.kind, enabled: true, card: source) { _, _ in }
+            #expect(!view.accepts(source))
+            view.target = CardDropTarget(kind: source.kind, enabled: false) { _, _ in }
+            #expect(!view.accepts(source))
         }
     }
 
-    @Test func independentCardPayloadsCannotBeMistakenForModels() throws {
-        let id = UUID()
-        let route = try JSONEncoder().encode(RouteCardDrag(id))
-        let supplier = try JSONEncoder().encode(ProviderCardDrag(provider: id.uuidString))
-        #expect(try JSONDecoder().decode(RouteCardDrag.self, from: route).id.value == id)
-        #expect(try JSONDecoder().decode(ProviderCardDrag.self, from: supplier).provider == id.uuidString)
-        #expect(throws: DecodingError.self) { _ = try JSONDecoder().decode(ProviderCardDrag.self, from: route) }
-        #expect(throws: DecodingError.self) { _ = try JSONDecoder().decode(RouteCardDrag.self, from: supplier) }
-        for data in [route, supplier] {
-            #expect(throws: DecodingError.self) { _ = try JSONDecoder().decode(ModelDragItem.self, from: data) }
+    @Test func nativeDropDeliversCardAndInsertionPosition() {
+        let view = CardDestinationView(frame: NSRect(x: 0, y: 0, width: 300, height: 100))
+        let route = CardDragSource.route(UUID())
+        var received: [Bool] = []
+        view.target = CardDropTarget(kind: .route, enabled: true, card: .route(UUID()), inserting: true) { value, before in
+            #expect(value == route)
+            received.append(before)
         }
+        #expect(view.receiveCard(route, at: NSPoint(x: 50, y: 10)))
+        #expect(view.receiveCard(route, at: NSPoint(x: 50, y: 80)))
+        #expect(!view.receiveCard(.provider("Alpha"), at: NSPoint(x: 50, y: 10)))
+        #expect(!view.receiveCard(route, at: NSPoint(x: 50, y: -5)))
+        #expect(received == [true, false])
     }
 
     @Test func crossGroupDropCommitsOrderAndMembershipTogether() throws {

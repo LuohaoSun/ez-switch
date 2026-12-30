@@ -1,117 +1,192 @@
 import SwiftUI
 import AppKit
 
-struct CardReorderID<Value: Hashable & Codable & Sendable>: Hashable, Codable, Sendable {
-    let value: Value
-}
-
-struct ProviderCardDrag: Codable { let provider: String }
-struct RouteCardDrag: Codable {
-    let id: CardReorderID<UUID>
-    init(_ value: UUID) { id = CardReorderID(value: value) }
-}
-
-/// 卡片与表格里的模型行各用自己的类型。只在本进程注册，不依赖系统的 UTI 声明。
 enum CardDragSource: Equatable, Sendable {
     case provider(String), route(UUID)
-
-    static func type(for kind: OrganizationKind) -> String {
-        kind == .provider ? "local.ezswitch.provider-card" : "local.ezswitch.route-card"
-    }
 
     var kind: OrganizationKind {
         switch self { case .provider: return .provider; case .route: return .route }
     }
 
-    func itemProvider() -> NSItemProvider {
-        let item = NSItemProvider()
-        item.registerDataRepresentation(forTypeIdentifier: Self.type(for: kind), visibility: .ownProcess) { complete in
-            do {
-                switch self {
-                case .provider(let name): complete(try JSONEncoder().encode(ProviderCardDrag(provider: name)), nil)
-                case .route(let id): complete(try JSONEncoder().encode(RouteCardDrag(id)), nil)
-                }
-            } catch { complete(nil, error) }
-            return nil
-        }
-        return item
+    var pasteboardType: NSPasteboard.PasteboardType {
+        Self.type(for: kind)
     }
 
-    static func load(_ provider: NSItemProvider, kind: OrganizationKind,
-                     receive: @escaping @MainActor (CardDragSource) -> Void) -> Bool {
-        let identifier = type(for: kind)
-        guard provider.hasItemConformingToTypeIdentifier(identifier) else { return false }
-        provider.loadDataRepresentation(forTypeIdentifier: identifier) { data, _ in
-            guard let data else { return }
-            let source: CardDragSource
-            switch kind {
-            case .provider:
-                guard let card = try? JSONDecoder().decode(ProviderCardDrag.self, from: data) else { return }
-                source = .provider(card.provider)
-            case .route:
-                guard let card = try? JSONDecoder().decode(RouteCardDrag.self, from: data) else { return }
-                source = .route(card.id.value)
-            }
-            DispatchQueue.main.async { receive(source) }
-        }
-        return true
+    static func type(for kind: OrganizationKind) -> NSPasteboard.PasteboardType {
+        NSPasteboard.PasteboardType(kind == .provider ? "local.ezswitch.provider-card" : "local.ezswitch.route-card")
     }
 }
 
-/// 用同一落点处理分组标题和卡片，避免拖入卡片后被嵌套的系统排序容器接管。
+/// 标题和落点共用 AppKit 的本地拖动会话。剪贴板只传类型标记，身份直接取自源视图。
+struct CardTitleDrag: NSViewRepresentable {
+    let source: CardDragSource
+    let toggle: () -> Void
+
+    func makeNSView(context: Context) -> CardTitleView { CardTitleView() }
+    func updateNSView(_ view: CardTitleView, context: Context) {
+        view.source = source
+        view.toggle = toggle
+    }
+}
+
+final class CardTitleView: NSView, NSDraggingSource {
+    var source: CardDragSource?
+    var toggle: (() -> Void)?
+    private var start: NSPoint?
+    private(set) var draggingCard: CardDragSource?
+    private(set) weak var sourceWindow: NSWindow?
+    private(set) static weak var active: CardTitleView?
+
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        // 右键和 Control 点按仍交给原有的卡片菜单。
+        if NSApp.currentEvent?.type == .rightMouseDown || NSApp.currentEvent?.modifierFlags.contains(.control) == true { return nil }
+        return super.hitTest(point)
+    }
+
+    override func mouseDown(with event: NSEvent) { start = event.locationInWindow }
+    override func mouseUp(with event: NSEvent) {
+        defer { start = nil }
+        if start != nil, bounds.contains(convert(event.locationInWindow, from: nil)) { toggle?() }
+    }
+
+    override func mouseDragged(with event: NSEvent) {
+        guard let start, let source, let window,
+              hypot(event.locationInWindow.x - start.x, event.locationInWindow.y - start.y) >= 4 else { return }
+        self.start = nil
+        let marker = NSPasteboardItem()
+        marker.setString("card", forType: source.pasteboardType)
+        let item = NSDraggingItem(pasteboardWriter: marker)
+        guard let (frame, image) = preview(for: source, in: window) else { return }
+        item.setDraggingFrame(frame, contents: image)
+        beginCardDrag(source, in: window)
+        beginDraggingSession(with: [item], event: event, source: self)
+    }
+
+    func preview(for source: CardDragSource, in window: NSWindow) -> (NSRect, NSImage)? {
+        let target = CardDestinationView.targets.allObjects.first { $0.window === window && $0.card == source }
+        let root = target?.enclosingScrollView?.documentView ?? window.contentView ?? self
+        let cardView: NSView = target ?? self
+        let rect = cardView.convert(cardView.bounds, to: root)
+        // 限制超长卡片的位图大小，避免渲染窗口以外的数百行模型。
+        let visible = rect.intersection(root.visibleRect)
+        guard !visible.isEmpty, let bitmap = root.bitmapImageRepForCachingDisplay(in: visible) else { return nil }
+        root.cacheDisplay(in: visible, to: bitmap)
+        let image = NSImage(size: visible.size)
+        image.addRepresentation(bitmap)
+        return (convert(visible, from: root), image)
+    }
+
+    func beginCardDrag(_ card: CardDragSource, in window: NSWindow) {
+        // 长列表自动滚动时，LazyVStack 可以暂时移除起拖行。
+        sourceWindow = window
+        draggingCard = card
+        Self.active = self
+    }
+
+    func draggingSession(_ session: NSDraggingSession, sourceOperationMaskFor context: NSDraggingContext) -> NSDragOperation {
+        context == .withinApplication ? .move : []
+    }
+
+    func draggingSession(_ session: NSDraggingSession, endedAt point: NSPoint, operation: NSDragOperation) {
+        endCardDrag()
+    }
+
+    func endCardDrag() {
+        sourceWindow = nil
+        draggingCard = nil
+        Self.active = nil
+        for target in CardDestinationView.targets.allObjects { target.clearHighlight() }
+    }
+}
+
 struct CardDropTarget: ViewModifier {
     let kind: OrganizationKind
     let enabled: Bool
+    var card: CardDragSource? = nil
     var inserting = false
     let receive: @MainActor (CardDragSource, Bool) -> Void
-    @StateObject private var hover = Hover()
-    private enum Placement { case before, after }
-    private final class Hover: ObservableObject {
-        @Published var placement: Placement?
-    }
 
     func body(content: Content) -> some View {
         content.overlay {
-            if let placement = hover.placement {
-                if inserting {
-                    Rectangle().fill(AppDesign.brand).frame(height: 3)
-                        .frame(maxHeight: .infinity, alignment: placement == .before ? .top : .bottom)
-                        .allowsHitTesting(false)
-                } else {
-                    RoundedRectangle(cornerRadius: AppDesign.Radius.row)
-                        .strokeBorder(AppDesign.brand, lineWidth: 2).allowsHitTesting(false)
-                }
+            if enabled { CardDestination(target: self).accessibilityHidden(true) }
+        }
+    }
+}
+
+private struct CardDestination: NSViewRepresentable {
+    let target: CardDropTarget
+    func makeNSView(context: Context) -> CardDestinationView { CardDestinationView() }
+    func updateNSView(_ view: CardDestinationView, context: Context) { view.target = target }
+}
+
+final class CardDestinationView: NSView {
+    static let targets = NSHashTable<CardDestinationView>.weakObjects()
+    var card: CardDragSource? { target?.card }
+    var target: CardDropTarget? {
+        didSet {
+            if let target, oldValue?.kind != target.kind {
+                registerForDraggedTypes([CardDragSource.type(for: target.kind)])
             }
         }
-        .contentShape(Rectangle())
-        .onDrop(of: enabled ? [CardDragSource.type(for: kind)] : [], delegate: Target(
-            kind: kind, enabled: enabled, placement: $hover.placement, receive: receive))
+    }
+    override var isFlipped: Bool { true }
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        if window != nil { Self.targets.add(self) }
+        else { Self.targets.remove(self); clearHighlight() }
     }
 
-    private struct Target: DropDelegate {
-        let kind: OrganizationKind
-        let enabled: Bool
-        @Binding var placement: Placement?
-        let receive: @MainActor (CardDragSource, Bool) -> Void
-        var types: [String] { [CardDragSource.type(for: kind)] }
-        func validateDrop(info: DropInfo) -> Bool { enabled && info.hasItemsConforming(to: types) }
-        func dropEntered(info: DropInfo) { update(info) }
-        func dropExited(info: DropInfo) { placement = nil }
-        func dropUpdated(info: DropInfo) -> DropProposal? {
-            update(info)
-            return DropProposal(operation: .move)
+    // 普通点击、表格行拖动和右键操作穿透覆盖层。只有卡片会话才接管整块落点。
+    override func hitTest(_ point: NSPoint) -> NSView? {
+        guard let source = CardTitleView.active, source.sourceWindow === window,
+              let value = source.draggingCard, accepts(value) else { return nil }
+        return super.hitTest(point)
+    }
+
+    func accepts(_ source: CardDragSource) -> Bool {
+        guard let target else { return false }
+        return target.enabled && target.kind == source.kind && source != card
+    }
+
+    private func localCard(_ sender: NSDraggingInfo) -> CardDragSource? {
+        guard let source = sender.draggingSource as? CardTitleView, source === CardTitleView.active,
+              source.sourceWindow === window, let value = source.draggingCard, accepts(value) else { return nil }
+        return value
+    }
+
+    private var before: Bool? { didSet { if oldValue != before { needsDisplay = true } } }
+    func clearHighlight() { before = nil }
+    override func draw(_ dirtyRect: NSRect) {
+        guard let before else { return }
+        NSColor(AppDesign.brand).set()
+        if target?.inserting == true {
+            NSRect(x: 0, y: before ? 0 : bounds.height - 3, width: bounds.width, height: 3).fill()
+        } else {
+            let outline = NSBezierPath(roundedRect: bounds.insetBy(dx: 1, dy: 1), xRadius: 8, yRadius: 8)
+            outline.lineWidth = 2
+            outline.stroke()
         }
-        func update(_ info: DropInfo) {
-            let next: Placement = info.location.y < CollapsibleMetrics.headerMinHeight / 2 ? .before : .after
-            if placement != next { placement = next }
-        }
-        func performDrop(info: DropInfo) -> Bool {
-            placement = nil
-            let items = info.itemProviders(for: types)
-            guard enabled, items.count == 1, let item = items.first else { return false }
-            let before = info.location.y < CollapsibleMetrics.headerMinHeight / 2
-            return CardDragSource.load(item, kind: kind) { source in receive(source, before) }
-        }
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation { draggingUpdated(sender) }
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        guard localCard(sender) != nil else { clearHighlight(); return [] }
+        before = convert(sender.draggingLocation, from: nil).y < bounds.midY
+        if let event = NSApp.currentEvent { autoscroll(with: event) }
+        return .move
+    }
+    override func draggingExited(_ sender: NSDraggingInfo?) { clearHighlight() }
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool { localCard(sender) != nil }
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        clearHighlight()
+        guard let value = localCard(sender) else { return false }
+        return receiveCard(value, at: convert(sender.draggingLocation, from: nil))
+    }
+
+    func receiveCard(_ value: CardDragSource, at point: NSPoint) -> Bool {
+        guard let target, accepts(value), bounds.contains(point) else { return false }
+        target.receive(value, point.y < bounds.midY)
+        return true
     }
 }
 
@@ -134,7 +209,7 @@ struct NativeReorderableCards<Header: View, Row: View>: View {
                             ForEach(section.items) { item in
                                 row(item).frame(minWidth: 0, maxWidth: .infinity)
                                     .padding(.vertical, spacing / 2)
-                                    .modifier(CardDropTarget(kind: .route, enabled: enabled, inserting: true) { source, before in
+                                    .modifier(CardDropTarget(kind: .route, enabled: enabled, card: .route(item.id), inserting: true) { source, before in
                                         guard case .route(let id) = source, id != item.id else { return }
                                         let next = section.items.drop(while: { $0.id != item.id }).dropFirst().first?.id
                                         let anchor = before ? item.id : next

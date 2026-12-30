@@ -39,6 +39,7 @@ struct OrganizationLayoutTests {
             try await Task.sleep(nanoseconds: 180_000_000)
             let view = host.view
             view.layoutSubtreeIfNeeded()
+            try verifyCardTargets(in: view, window: window)
             let fields = searchFields(view)
             #expect(fields.count == 2)
             for field in fields {
@@ -51,6 +52,31 @@ struct OrganizationLayoutTests {
                 view.cacheDisplay(in: view.bounds, to: bitmap)
                 let file = dark ? "groups-dark.png" : "groups.png"
                 try bitmap.representation(using: .png, properties: [:])?.write(to: URL(fileURLWithPath: path).appendingPathComponent(file))
+            }
+        }
+    }
+
+    private func verifyCardTargets(in view: NSView, window: NSWindow) throws {
+        func titles(_ node: NSView) -> [CardTitleView] {
+            if let title = node as? CardTitleView { return [title] }
+            return node.subviews.flatMap(titles)
+        }
+        let targets = CardDestinationView.targets.allObjects.filter { $0.window === window && !$0.visibleRect.isEmpty }
+        for kind in [OrganizationKind.provider, .route] {
+            let source = try #require(titles(view).first { $0.source?.kind == kind && !$0.visibleRect.isEmpty })
+            let value = try #require(source.source)
+            let (frame, image) = try #require(source.preview(for: value, in: window))
+            #expect(image.size == frame.size)
+            #expect(frame.width > source.bounds.width && frame.height > source.bounds.height)
+            let point = source.convert(NSPoint(x: source.bounds.maxX - 5, y: source.bounds.midY), to: view.superview)
+            #expect(view.hitTest(point) === source)
+            source.beginCardDrag(value, in: window)
+            defer { source.endCardDrag() }
+            for isGroup in [true, false] {
+                let destination = try #require(targets.first { $0.accepts(value) && ($0.card == nil) == isGroup })
+                let rect = destination.visibleRect
+                let targetPoint = destination.convert(NSPoint(x: rect.midX, y: rect.midY), to: view.superview)
+                #expect(view.hitTest(targetPoint) === destination)
             }
         }
     }

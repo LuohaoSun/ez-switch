@@ -32,8 +32,13 @@ struct CollapsibleCardHeader<Title: View, Accessory: View>: View {
                 title()
                     .frame(maxWidth: .infinity, minHeight: CollapsibleMetrics.headerMinHeight, alignment: .leading)
                     .contentShape(Rectangle())
-                    .onTapGesture(perform: toggle)
-                    .modifier(CardTitleDrag(source: dragID, enabled: dragEnabled))
+                    .overlay {
+                        if dragEnabled {
+                            CardTitleDrag(source: dragID, toggle: toggle)
+                        } else {
+                            Color.clear.contentShape(Rectangle()).onTapGesture(perform: toggle)
+                        }
+                    }
                     .accessibilityHidden(true)
             }
             .help(help)
@@ -45,14 +50,5 @@ struct CollapsibleCardHeader<Title: View, Accessory: View>: View {
             accessory()
                 .fixedSize(horizontal: true, vertical: false)
         }
-    }
-}
-
-private struct CardTitleDrag: ViewModifier {
-    let source: CardDragSource
-    let enabled: Bool
-    @ViewBuilder func body(content: Content) -> some View {
-        if enabled { content.onDrag { source.itemProvider() } }
-        else { content }
     }
 }
